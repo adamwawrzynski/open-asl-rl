@@ -27,8 +27,8 @@ train  ->  compare  ->  leaderboard  ->  manifest  ->  pick in the game
 2. **Manifest**: `pnpm arena manifest` writes the leaderboard as the bot list (`bots.json`) the game's bot picker loads.
 3. **Serve**: `pnpm arena serve` serves bots over the remote bot HTTP protocol (and the manifest at `/manifest.json`),
    so the game, or another `arena run`, can play them (`--bots random,remote:http://127.0.0.1:8787/heuristic`).
-4. `pnpm arena verify` replays stored records on the current rules; `pnpm arena export` writes one record as JSON
-   (for the game's replay page).
+4. `pnpm arena verify` replays stored records on the current rules; `pnpm arena export` writes one record as the
+   one-line JSON file the game's replay page reads.
 
 ## Requirements and setup
 
@@ -78,23 +78,39 @@ pnpm arena run --bots random,pass,heuristic --scenarios r1 --games 20 --los grid
   `mlflow-pending.json` in the run directory.
 
 A run directory holds `run.json` (id, command, git commits of this repo and of the engine, host, parameters),
-`diffs/<hash>.patch` (uncommitted changes at the time of the run), `games-NNNN.jsonl.gz` (one gzip member per
-record) and the leaderboards.
+`diffs/<hash>.patch` (uncommitted changes at the time of the run; made with fixed `git diff` options, so it applies with
+`git apply` whatever the user's git config says), `games-NNNN.jsonl.gz` (one gzip member per record) and the leaderboards.
+
+**Game files and the replay page.** The writer starts a new `games-NNNN.jsonl.gz` after 2000 records or 128 MiB of
+*uncompressed* data, whichever comes first: the game's replay page decompresses a whole file into one string, and a
+browser (V8) cannot hold more than about 512 MiB in one. A record with a trajectory is about 240 KB, so the byte limit
+is what rotates a baseline run (about 500 records per file). **After a crash** the next run never appends to a file that
+has a damaged last member (the replay page reads a file as one gzip stream and stops at the first damaged member, so
+everything behind the damage would be invisible to it): it starts the next file number and replays only the game that was
+cut. The damaged file is left as it is; `report`, `verify` and `manifest` skip the damage and read the rest of it.
+
+**Memory.** Every command that reads a run (`report`, `verify`, `export`, `manifest`, `serve --manifest-from`, the
+post-processing of `run`) streams the files and keeps only a light summary of each record (key, run, scenario, bots,
+result, progress; no actions, trajectory or events). A record with a trajectory is close to 1 MB of heap, so loading the
+records themselves would run out of memory near 5,000 games; the summaries of the 24,000-game baseline fit in a few
+hundred MB.
 
 ### `arena report`, `verify`, `export`
 
 ```sh
 pnpm arena report --in <dir> [--out <dir>] [--allow-mixed] [--anchor <bot>] [--r1-bot <key>]
 pnpm arena verify --in <dir> [--sample <n>]
-pnpm arena export --in <dir> --key <key> --out <file> [--standalone]
+pnpm arena export --in <dir> --key <key> --out <file> [--standalone] [--strip-trajectory]
 ```
 
 - `report` rebuilds `leaderboard.md` / `leaderboard.html` from `games-*.jsonl.gz` (into `--out`, default `<dir>`).
   `--r1-bot` picks the heuristic variant to judge when several `heuristic` variants occur.
 - `verify` replays every record (or `--sample <n>` of them, spread evenly) on the **current** rules and checks that
-  it ends the same way; it exits 1 when a record fails or a file is damaged.
-- `export` writes one record (by its key or a unique key prefix) as JSON; `--standalone` also embeds the run manifest
-  and the local diff.
+  it ends the same way, one record at a time; it exits 1 when a record fails or a file is damaged.
+- `export` writes one record (by its key or a unique key prefix) as ONE compact line of JSON, which is the file format
+  of the game's replay page (a pretty-printed file would not be readable: the page parses it line by line).
+  `--standalone` adds the run manifest and the local diff as extra fields of that line (the page ignores them);
+  `--strip-trajectory` drops the state trajectory, which the page does not use, to make the file small.
 
 ### `arena manifest` and `arena serve`
 
@@ -137,18 +153,51 @@ not happen is one scenario played under two versions. To compare across a rules 
 ### How to read `leaderboard.md`
 
 - **Rating**: a Bradley-Terry fit on the decided games, anchored at Elo 1000 for the anchor bot, with a bootstrap
-  interval. Capped and undecided games are counted but not rated.
+  interval. Capped and undecided games are counted but not rated. The header says "Rating based on k of N scenarios":
+  see "Limits" below for why some scenarios are left out.
 - **Side term**: scenarios are not balanced, so the model has a per-scenario side advantage (`h`, plus bot-specific
   per-side deviations). Read "Rating by scenario and side", not only the global rating, and look at the self-play side
   balance (a bot against itself) to see how lopsided a scenario is.
 - **Head to head** tables give win rates with Wilson 95% intervals, per pair and per scenario and side. With few games
-  the intervals are wide: 20 games per cell cannot separate two similar bots.
+  the intervals are wide: 20 games per cell cannot separate two similar bots. They always show every game, flagged
+  scenarios included.
 - **R1 verdict** (the heuristic bot against random on the 10 `r1` scenarios). In each scenario the "hard side" is the side
-  that loses at least 60% of the decided random-vs-random games (and at least a minimum number of them). R1 passes when
-  the heuristic's win rate on the hard side has a Wilson lower bound of at least 0.75 in at least 7 of the 10 scenarios,
-  and on the easy side its loss rate has a Wilson upper bound of at most 0.10 in all 10 (a balanced scenario has no
-  easy side and counts as passing). The verdict is informational; the leaderboard prints the exact criteria it applied.
-  It needs random-vs-random and heuristic-vs-random games, so run the three bots `random,pass,heuristic`.
+  that loses at least 60% of the decided random-vs-random games (and at least a minimum number of them). The verdict is
+  one of five states, decided in this order:
+  - `INCOMPLETE`: an R1 scenario has no heuristic-vs-random games (it was not played; run with `--scenarios r1`).
+  - `UNDERPOWERED`: a scenario with an easy side has fewer than 35 decided easy-side games. With fewer, even 0 losses has
+    a Wilson upper bound above 10%, so the easy check cannot pass whatever the bot does. The design asks for 200 games
+    per cell (see the R1 command below).
+  - `INCONCLUSIVE`: fewer than 7 of the 10 scenarios are feasible, that is, have a hard side that any pairing (self-play
+    and random included) ever won in these records. If nobody wins the hard side, no bot can show that it does; the
+    scenarios, not the bot, are the limit. The per-row column "Hard side won by any pairing" shows the numbers.
+  - `PASS` or `FAIL`: the thresholds are applied. Hard side: the heuristic's win rate has a Wilson lower bound of at
+    least 0.75 in at least 7 of the 10 scenarios; easy side: its loss rate has a Wilson upper bound of at most 0.10 in
+    all 10 (a balanced scenario has no easy side and counts as passing).
+
+  The verdict is informational; the leaderboard prints the exact criteria it applied and the reasons for a state that is
+  not PASS or FAIL. It needs random-vs-random and heuristic-vs-random games, so run the three bots `random,pass,heuristic`.
+
+### Limits: what the numbers can and cannot say
+
+Many scenarios are decided by the side alone: in the 14-scenario run that this was written against, 11 were won by the
+same side in 179 to 180 of 180 games whoever played. A win or a loss there says nothing about the bots, and a rating
+fitted on such games is the model's prior, not a measurement (on perfectly separated results the Elo of the winner
+moves by hundreds of points between ridge strength x0.25 and x4). So the leaderboard analyses every scenario (the "Scenario flags" table) and flags it as
+
+- `side-determined`: the other side never won, or the dominant side's win share has a Wilson 95% lower bound of at least
+  0.95 (needs at least 10 decided games); or
+- `non-discriminating`: on neither side do two bots differ in their win rate against the other bots (pooled two-proportion
+  z-test at 95%, bots with at least 10 such games on that side).
+
+Flagged scenarios are **left out of the global rating** (they carry no information about the bots), show `side-determined`
+or `-` instead of a number in "Rating by scenario and side" and in the side advantage column, and are left out of
+`rating.perScenario` of `bots.json` (which feeds the game's bot picker). Head-to-head tables still list their games.
+If every scenario is flagged the global Elo is "not estimable" and says so. The rating also prints the range of each
+bot's Elo when the prior strength is changed (ridge x0.25 and x4) next to the bootstrap interval, and warns when that
+range is wider than the interval: then the number is mostly the prior. A rating from a run with perfectly separated
+results (a bot that wins every game) is always prior-dominated. Treat the global Elo as meaningful only for the
+scenarios it names, and for per-scenario claims read the Wilson intervals of the head-to-head cells.
 
 ## Local MLflow
 
@@ -191,6 +240,11 @@ pnpm arena run --bots random,pass,heuristic --scenarios all --games 100 --los gr
   --out experiments/runs/baseline-grid --workers 30 --mlflow
 pnpm arena verify --in experiments/runs/baseline-grid --sample 200
 
+# R1 verdict: 200 games per cell (the design's number; fewer than 35 decided easy-side games is UNDERPOWERED)
+pnpm arena run --bots random,pass,heuristic --scenarios r1 --games 200 --los grid \
+  --out experiments/runs/r1-grid --workers 30 --mlflow
+pnpm arena verify --in experiments/runs/r1-grid --sample 200
+
 # pixel line-of-sight validation on the R1 set, separate --out (never mix LOS modes in one run)
 pnpm arena run --bots random,pass,heuristic --scenarios r1 --games 40 --los pixel \
   --out experiments/runs/baseline-pixel-r1 --workers 30 --mlflow
@@ -219,13 +273,14 @@ busy with other work): 1800 games on the 10 `r1` scenarios in about 3 minutes, `
 | pass      |  850 | 794 to 906    |
 
 heuristic vs random: 233/400 wins, 58.3% (53.4% to 63.0%)
-R1 verdict: FAIL for heuristic against random (hard side: 0 of 10 scenarios pass, easy side: 0 of 10)
+R1 verdict: UNDERPOWERED for heuristic against random (fewer than 35 decided easy-side games in ...)
 ```
 
-The R1 FAIL here is expected of such a short run: with 20 decided games the Wilson upper bound for 0 losses on the easy
-side is 16.1%, above the 10% limit, so no scenario can pass the easy check with fewer than 35 decided games. The smoke run also shows
-that most scenarios are lopsided (one side wins almost every game whichever bots play, see "Self-play side balance"), which
-is why the rating has a side term. Run the full baseline before drawing any conclusion about the heuristic bot.
+The R1 verdict of such a short run is UNDERPOWERED (before the verdict had states it printed FAIL): with 20 decided games
+the Wilson upper bound for 0 losses on the easy side is 16.1%, above the 10% limit, so no scenario can pass the easy check
+with fewer than 35 decided games. The smoke run also shows
+that most scenarios are lopsided (one side wins almost every game whichever bots play, see "Self-play side balance"); the
+report flags those (see "Limits") and rates on the rest. Run the full baseline before drawing any conclusion about the heuristic bot.
 
 ## Python / model training
 
@@ -268,7 +323,7 @@ Notes on the submodule workspace:
 
 ## Submodule pin
 
-`vendor/open-asl` is pinned to commit `0b1b157` of the `feat/rl-training` branch of
+`vendor/open-asl` is pinned to commit `bb6ec33` of the `feat/rl-training` branch of
 `https://github.com/adamwawrzynski/open-asl.git` (`.gitmodules` carries that URL and branch). Until that branch is
 pushed to GitHub, the pinned commit exists only in the local fork checkout, so a fresh clone cannot fetch the
 submodule from GitHub yet. To work locally, point the submodule at the local fork in your own config only:
