@@ -10,8 +10,8 @@ describe('workspace smoke test', () => {
   });
 
   it('resolves a bot from the vendored registry', () => {
-    // The heuristic bot is not part of the pinned engine commit yet, so the random bot stands in.
     expect(resolveBot('random').id).toBe('random');
+    expect(resolveBot('heuristic').id).toBe('heuristic');
   });
 
   it('exposes the antithetic-dice seed suffix', () => {

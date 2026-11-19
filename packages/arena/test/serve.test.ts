@@ -1,4 +1,4 @@
-import { decide, loadManifest, randomBot, remoteBot, rngFor, type BotRuntime } from '@asl/bots';
+import { decide, loadManifest, makeHeuristicBot, randomBot, remoteBot, rngFor, type BotRuntime } from '@asl/bots';
 import { newGame, scenarioById } from '@asl/content';
 import { deepEqual, type Action, type Engine, type GameState } from '@asl/engine';
 import { redactState } from '@asl/rules';
@@ -9,8 +9,7 @@ import { botFingerprint } from '../src/play';
 import { serveBots, servedDescription } from '../src/serve';
 import { fakeSeries } from './fixtures';
 
-// TODO(T12): switch to the real heuristic bot once the submodule contains it
-const STRONG: BotRuntime = { ...randomBot, id: 'heuristic', name: 'Stand-in for the heuristic bot' };
+const STRONG: BotRuntime = makeHeuristicBot();
 
 // Generous limits: the machine may be loaded. No timing assertions.
 const TIMEOUT = 60_000;
@@ -117,7 +116,8 @@ describe('serveBots', () => {
     expect(res.headers.get('content-type')).toMatch(/application\/json/);
     const d = (await res.json()) as Record<string, unknown>;
     expect(d).toMatchObject({ v: 1, id: 'heuristic', name: STRONG.name, version: STRONG.version, ...servedDescription(STRONG, 'grid') });
-    expect(d['params']).toEqual({ los: 'grid' });
+    expect(d['params']).toEqual(servedDescription(STRONG, 'grid').params);
+    expect((d['params'] as Record<string, unknown>)['los']).toBe('grid');
   });
 
   it('lists only the supported scenarios when a bot does not play them all', { timeout: TIMEOUT }, async () => {

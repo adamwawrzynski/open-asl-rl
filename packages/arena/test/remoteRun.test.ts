@@ -1,15 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadManifest, randomBot, type BotRuntime } from '@asl/bots';
+import { loadManifest, makeHeuristicBot, randomBot, type BotRuntime } from '@asl/bots';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { main, type CliIo } from '../src/cli';
 import { RecordWriter, readRecords, type GameRecord } from '../src/record';
 import { serveBots, servedDescription } from '../src/serve';
 import { fakeSeries } from './fixtures';
 
-// TODO(T12): switch to the real heuristic bot once the submodule contains it
-const STRONG: BotRuntime = { ...randomBot, id: 'heuristic', name: 'Stand-in for the heuristic bot' };
+const STRONG: BotRuntime = makeHeuristicBot();
 
 // Worker threads load the TypeScript sources through tsx, and a loaded machine is slow: no timing assertions, generous limits.
 const TIMEOUT = 120_000;
@@ -83,7 +82,8 @@ describe('remote bots in runs', () => {
       expect(b.endpoint).toBe(`${s.url}/heuristic`);
       expect(b.name).toBe(STRONG.name);
       expect(b.paramsHash).toBe(servedDescription(STRONG, 'grid').paramsHash);
-      expect(b.params).toEqual({ los: 'grid' });
+      expect(b.params).toEqual(servedDescription(STRONG, 'grid').params);
+      expect(b.params['los']).toBe('grid');
     }
     for (const b of records.flatMap((r) => Object.values(r.bots)).filter((b) => b.id === 'random')) expect(b.endpoint).toBeUndefined();
 

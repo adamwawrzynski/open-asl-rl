@@ -1,15 +1,12 @@
-import { BOTS, randomBot, type BotRuntime } from '@asl/bots';
+import { BOTS, makeHeuristicBot, randomBot, type BotRuntime } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { taskKey } from '../src/play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending, type MatchupSpec } from '../src/tasks';
 
-/**
- * Stands in for the heuristic bot, which the engine pin does not carry yet: plays like the random bot under another
- * id. Switch the bot list below to `heuristic` after the submodule bump.
- */
-const THIRD_BOT_ID = 'random-b';
-const thirdBot: BotRuntime = { ...randomBot, id: THIRD_BOT_ID, name: 'Random B' };
+/** A heuristic variant under its own id: the third bot of the 3-bot arithmetic. Only expanded, never played. */
+const THIRD_BOT_ID = 'heuristic-b';
+const thirdBot: BotRuntime = { ...makeHeuristicBot({ wFire: 2 }), id: THIRD_BOT_ID, name: 'Heuristic B' };
 
 beforeAll(() => {
   BOTS[THIRD_BOT_ID] = thirdBot;

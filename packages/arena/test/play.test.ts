@@ -1,4 +1,4 @@
-import { BOTS, randomBot, type BotRuntime } from '@asl/bots';
+import { BOTS, makeHeuristicBot, randomBot, type BotRuntime } from '@asl/bots';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { botFingerprint, playGame, resolveSpec, taskKey, type GameTask, type PlayOptions } from '../src/play';
 import type { RunRef } from '../src/provenance';
@@ -33,12 +33,9 @@ function withoutMs(rec: GameRecord): Omit<GameRecord, 'ms'> {
   return rest;
 }
 
-/** A bot that plays like the random bot but has other parameters, so its `paramsHash` differs. */
-const variantBot: BotRuntime = {
-  ...randomBot,
-  describe: () => ({ params: { variant: 2 }, paramsHash: 'variant-2-hash' }),
-};
-const VARIANT_ID = 'random-variant-for-test';
+/** A heuristic variant with other parameters, so its `paramsHash` differs from the default heuristic's. */
+const variantBot: BotRuntime = { ...makeHeuristicBot({ wFire: 2 }), id: 'heuristic-variant-for-test' };
+const VARIANT_ID = 'heuristic-variant-for-test';
 
 beforeAll(() => {
   BOTS[VARIANT_ID] = variantBot;
