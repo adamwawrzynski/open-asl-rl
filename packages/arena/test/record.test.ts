@@ -139,7 +139,31 @@ describe('verifyRecord', () => {
     bad.actions[12] = { ...original, type: original.type === 'endPhase' ? 'defPass' : 'endPhase' };
     const r = verifyRecord(bad);
     expect(r.ok).toBe(false);
-    expect(r.errors.length).toBeGreaterThan(0);
+    expect(r.errors.some((e) => /seq \d+/.test(e))).toBe(true);
+  });
+
+  it('flags a steps count that disagrees with the actions', async () => {
+    const { rec } = await play('s7-a', 30);
+    const r = verifyRecord({ ...rec, steps: 29 });
+    expect(r.ok).toBe(false);
+    expect(r.errors.some((e) => e.includes('steps'))).toBe(true);
+  });
+
+  it('never throws on malformed records', async () => {
+    const { rec } = await play('s7-a', 10, { withTrajectory: true });
+    const broken: unknown[] = [
+      { ...rec, balance: undefined },
+      { ...rec, actions: undefined },
+      { ...rec, checkpoints: null },
+      { ...rec, trajectory: { initial: rec.trajectory!.initial, steps: [null] } },
+      {},
+      null,
+    ];
+    for (const b of broken) {
+      const r = verifyRecord(b as GameRecord);
+      expect(r.ok).toBe(false);
+      expect(r.errors.length).toBeGreaterThan(0);
+    }
   });
 
   it('flags a changed result', async () => {
@@ -217,6 +241,67 @@ describe('RecordWriter and readRecords', () => {
   it('reads an empty file as no records', () => {
     const path = tmpFile('d.jsonl.gz');
     writeFileSync(path, '');
-    expect(readRecords(path)).toEqual({ records: [], truncated: false });
+    expect(readRecords(path)).toEqual({ records: [], truncated: false, damagedMembers: 0 });
+  });
+  describe('damaged files', () => {
+    /** One record as its own gzip member, exactly as RecordWriter writes it. */
+    function member(rec: GameRecord): Buffer {
+      const path = tmpFile('m.jsonl.gz');
+      const w = new RecordWriter(path);
+      w.append(rec);
+      w.close();
+      return readFileSync(path);
+    }
+    const plain = (r: GameRecord[]) => JSON.parse(JSON.stringify(r)) as GameRecord[];
+
+    it('keeps the intact records after a crash mid-member and a resumed append', async () => {
+      const [r1, r2, r3] = await three();
+      const m1 = member(r1!);
+      const m2 = member(r2!);
+      // Inside the header, early and late in the data, and inside the trailer of member 2.
+      for (const cut of [4, 12, Math.floor(m2.length / 2), m2.length - 12, m2.length - 4, m2.length - 1]) {
+        const path = tmpFile('r.jsonl.gz');
+        writeFileSync(path, Buffer.concat([m1, m2.subarray(0, cut)]));
+        const w = new RecordWriter(path);
+        w.append(r3!);
+        w.close();
+        const out = readRecords(path);
+        expect(out.records, `cut ${cut}`).toEqual(plain([r1!, r3!]));
+        expect(out.truncated).toBe(true);
+        expect(out.damagedMembers).toBe(1);
+      }
+    });
+
+    it('skips a cut member in the middle and keeps the later intact ones', async () => {
+      const [r1, r2, r3] = await three();
+      const path = tmpFile('mid.jsonl.gz');
+      const m2 = member(r2!);
+      writeFileSync(path, Buffer.concat([member(r1!), m2.subarray(0, Math.floor(m2.length / 2)), member(r3!), member(r1!)]));
+      const out = readRecords(path);
+      expect(out.records).toEqual(plain([r1!, r3!, r1!]));
+      expect(out.truncated).toBe(true);
+    });
+
+    it('does not throw on garbage and recovers records after it', async () => {
+      const [r1] = await three();
+      const path = tmpFile('g.jsonl.gz');
+      writeFileSync(path, Buffer.concat([Buffer.from('not gzip at all'), member(r1!), Buffer.from([0x1f, 0x8b, 0x08, 0x00, 1, 2])]));
+      const out = readRecords(path);
+      expect(out.records).toEqual(plain([r1!]));
+      expect(out.truncated).toBe(true);
+    });
+
+    it('reads 300 records quickly and correctly', async () => {
+      const base = (await play('big', 8)).rec;
+      const path = tmpFile('big.jsonl.gz');
+      const w = new RecordWriter(path);
+      for (let i = 0; i < 300; i++) w.append({ ...base, key: `k${i}` });
+      w.close();
+      const t0 = Date.now();
+      const out = readRecords(path);
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(out.truncated).toBe(false);
+      expect(out.records.map((r) => r.key)).toEqual(Array.from({ length: 300 }, (_, i) => `k${i}`));
+    });
   });
 });

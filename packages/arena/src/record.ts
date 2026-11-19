@@ -1,5 +1,5 @@
 import { closeSync, openSync, readFileSync, writeSync } from 'node:fs';
-import { constants, gunzipSync, gzipSync } from 'node:zlib';
+import { crc32, gzipSync, inflateRawSync } from 'node:zlib';
 import { applyBalance, newGame, scenarioById } from '@asl/content';
 import {
   MIRROR,
@@ -60,7 +60,11 @@ export interface GameRecord {
   mirror: boolean;
   bots: Record<SideId, BotSpec>;
   actions: Action[];
-  /** `hash` is `hashValue(state)` of the state whose `seq` is given. */
+  /**
+   * `hash` is `hashValue(state)` of the engine state whose `seq` is given, addressed after an action (or the initial
+   * seq). Writers must always add a final checkpoint at the last action: it is what pins the end state of a capped
+   * game that has no result and no trajectory.
+   */
   checkpoints: { seq: number; hash: string }[];
   trajectory?: Trajectory;
   events?: LoggedEvent[];
@@ -123,42 +127,75 @@ export class RecordWriter {
   }
 }
 
+const GZIP_MAGIC = Buffer.from([0x1f, 0x8b, 0x08]);
+const GZIP_HEADER_BYTES = 10;
+const GZIP_TRAILER_BYTES = 8;
+
 /**
- * Reads every record of a `.jsonl.gz` file. When the file ends inside a gzip member (a killed run), the records before
- * it are returned and `truncated` is true.
+ * Decodes the gzip member that starts at `pos` (a header written by `RecordWriter`: no optional fields) and returns
+ * its text and the offset just after it, or null when the member is damaged or cut short. Never throws.
  */
-export function readRecords(path: string): { records: GameRecord[]; truncated: boolean } {
-  const buf = readFileSync(path);
-  if (buf.length === 0) return { records: [], truncated: false };
-  let text: string;
-  let truncated = false;
+function decodeMember(buf: Buffer, pos: number): { text: string; end: number } | null {
+  if (pos + GZIP_HEADER_BYTES > buf.length || buf[pos + 3] !== 0) return null;
   try {
-    text = gunzipSync(buf).toString('utf8');
+    // With `info: true` zlib returns the buffer and the engine (whose `bytesWritten` is the input consumed), but the typings say Buffer.
+    const r = inflateRawSync(buf.subarray(pos + GZIP_HEADER_BYTES), { info: true }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+    const end = pos + GZIP_HEADER_BYTES + r.engine.bytesWritten + GZIP_TRAILER_BYTES;
+    if (end > buf.length) return null;
+    if (buf.readUInt32LE(end - 8) !== crc32(r.buffer) || buf.readUInt32LE(end - 4) !== r.buffer.length % 2 ** 32) return null;
+    return { text: r.buffer.toString('utf8'), end };
   } catch {
-    // An incomplete last member: Z_SYNC_FLUSH hands back what the damaged member still holds instead of throwing.
-    text = gunzipSync(buf, { finishFlush: constants.Z_SYNC_FLUSH }).toString('utf8');
-    truncated = true;
+    return null;
   }
-  const lines = text.split('\n');
-  // Every record ends with a newline, so what follows the last one is empty unless the last line was cut short.
-  const tail = lines.pop() ?? '';
-  if (tail !== '') truncated = true;
-  const records: GameRecord[] = [];
-  for (const line of lines) {
-    if (line === '') continue;
-    try {
-      records.push(JSON.parse(line) as GameRecord);
-    } catch {
-      truncated = true;
-      break;
-    }
-  }
-  return { records, truncated };
 }
 
-/** Replays a record on the current rules and checks it against what it stored. */
+/**
+ * Reads every record of a `.jsonl.gz` file, decoding it member by member. A damaged or cut-off member (a killed run,
+ * possibly followed by the members a resumed run appended) is skipped: decoding re-syncs at the next gzip header, so
+ * every intact record is returned. `truncated` is true when any damage was seen; `damagedMembers` counts the damaged
+ * stretches. Never throws on file content.
+ */
+export function readRecords(path: string): { records: GameRecord[]; truncated: boolean; damagedMembers: number } {
+  const buf = readFileSync(path);
+  const records: GameRecord[] = [];
+  let damagedMembers = 0;
+  let pos = 0;
+  while (pos < buf.length) {
+    let m = buf.subarray(pos, pos + 3).equals(GZIP_MAGIC) ? decodeMember(buf, pos) : null;
+    if (!m) {
+      damagedMembers++;
+      // Re-sync at the next header that decodes; a header-like byte run inside damaged data fails and is skipped.
+      let next = buf.indexOf(GZIP_MAGIC, pos + 1);
+      while (next !== -1 && !(m = decodeMember(buf, next))) next = buf.indexOf(GZIP_MAGIC, next + 1);
+      if (!m) break;
+    }
+    let intact = true;
+    for (const line of m.text.split('\n')) {
+      if (line === '') continue;
+      try {
+        records.push(JSON.parse(line) as GameRecord);
+      } catch {
+        intact = false;
+      }
+    }
+    if (!intact) damagedMembers++;
+    pos = m.end;
+  }
+  return { records, truncated: damagedMembers > 0, damagedMembers };
+}
+
+/** Replays a record on the current rules and checks it against what it stored. Never throws, even on a malformed record. */
 export function verifyRecord(rec: GameRecord): { ok: boolean; errors: string[] } {
+  try {
+    return verifyRecordUnsafe(rec);
+  } catch (err) {
+    return { ok: false, errors: [`malformed record: ${(err as Error).message}`] };
+  }
+}
+
+function verifyRecordUnsafe(rec: GameRecord): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
+  if (rec.steps !== rec.actions.length) errors.push(`steps is ${rec.steps} but the record holds ${rec.actions.length} actions`);
   const base = scenarioById(rec.scenarioId);
   if (!base) return { ok: false, errors: [`unknown scenario ${rec.scenarioId}`] };
 
