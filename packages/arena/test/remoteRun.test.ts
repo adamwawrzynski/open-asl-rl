@@ -5,7 +5,7 @@ import { loadManifest, randomBot, type BotRuntime } from '@asl/bots';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { main, type CliIo } from '../src/cli';
 import { RecordWriter, readRecords, type GameRecord } from '../src/record';
-import { serveBots } from '../src/serve';
+import { serveBots, servedDescription } from '../src/serve';
 import { fakeSeries } from './fixtures';
 
 // TODO(T12): switch to the real heuristic bot once the submodule contains it
@@ -82,13 +82,14 @@ describe('remote bots in runs', () => {
     for (const b of remoteSpecs) {
       expect(b.endpoint).toBe(`${s.url}/heuristic`);
       expect(b.name).toBe(STRONG.name);
-      expect(b.paramsHash).toBe(STRONG.describe().paramsHash);
+      expect(b.paramsHash).toBe(servedDescription(STRONG, 'grid').paramsHash);
+      expect(b.params).toEqual({ los: 'grid' });
     }
     for (const b of records.flatMap((r) => Object.values(r.bots)).filter((b) => b.id === 'random')) expect(b.endpoint).toBeUndefined();
 
     // The record carries what the run was keyed with.
     const manifest = JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')) as { params: { fingerprints: Record<string, string> } };
-    expect(manifest.params.fingerprints[`remote:${s.url}/heuristic`]).toBe(`remote:heuristic@${STRONG.version}#${STRONG.describe().paramsHash}`);
+    expect(manifest.params.fingerprints[`remote:${s.url}/heuristic`]).toBe(`remote:heuristic@${STRONG.version}#${servedDescription(STRONG, 'grid').paramsHash}`);
 
     // Verification replays the recorded actions; it does not call the bot, so the server may be gone.
     await s.close();
@@ -141,6 +142,21 @@ describe('remote bots in runs', () => {
     expect(await main(runArgs(url, out), io)).toBe(1);
     expect(io.err()).toContain(url);
     expect(existsSync(join(out, 'run.json'))).toBe(false);
+  });
+
+  it('warns, without failing, when a remote bot is served with another LOS than the run uses', { timeout: TIMEOUT }, async () => {
+    const s = await serveBots({ bots: [STRONG], port: 0, los: 'pixel' });
+    open.push(s);
+    const out = tmp();
+    const io = capture();
+    expect(await main(runArgs(s.url, out), io)).toBe(0);
+    expect(io.err()).toMatch(/warning: remote:http:\/\/127\.0\.0\.1:\d+\/heuristic is served with los pixel, but this run uses --los grid/);
+    // The run's fingerprint carries the LOS the bot was served with.
+    const m = JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')) as { params: { fingerprints: Record<string, string> } };
+    expect(Object.values(m.params.fingerprints).find((f) => f.startsWith('remote:heuristic'))).toBeDefined();
+    const quiet = capture();
+    expect(await main([...runArgs(s.url, tmp()), '--los', 'pixel'], quiet)).toBe(0);
+    expect(quiet.err()).not.toMatch(/is served with los/);
   });
 
   it('plays only the scenarios a remote bot supports', { timeout: TIMEOUT }, async () => {
@@ -216,5 +232,38 @@ describe('arena serve and arena manifest', () => {
     stop.abort();
     expect(await running).toBe(0);
     await expect(fetch(`${url}/pass/describe`)).rejects.toThrow();
+  });
+
+  it('validates --los, and the manifest options that need --manifest-from', { timeout: TIMEOUT }, async () => {
+    expect(await main(['serve', '--bots', 'random', '--los', 'sphere'], capture())).toBe(2);
+    expect(await main(['serve', '--bots', 'random', '--levels', 'random=easy'], capture())).toBe(2);
+  });
+
+  it('serves only the bots it was given in the manifest, with the LOS and a warning for a non-loopback host', { timeout: TIMEOUT }, async () => {
+    const dir = fakeRun();
+    const stop = new AbortController();
+    const io = capture(stop.signal);
+    const running = main(
+      ['serve', '--bots', 'random', '--host', '0.0.0.0', '--port', '0', '--los', 'pixel', '--manifest-from', dir, '--base-url', 'http://127.0.0.1:8787', '--levels', 'random=easy,ghost=hard'],
+      io,
+    );
+    await vi.waitFor(() => expect(io.out()).toMatch(/at http:\/\/0\.0\.0\.0:\d+/), { timeout: 30_000 });
+    expect(io.out()).toMatch(/\(los pixel\)/);
+    expect(io.err()).toMatch(/warning: serving on 0\.0\.0\.0/);
+    expect(io.err()).toMatch(/--levels names "ghost"/);
+    const url = /at (http:\/\/0\.0\.0\.0:\d+)/.exec(io.out())![1]!.replace('0.0.0.0', '127.0.0.1');
+    const manifest = (await (await fetch(`${url}/manifest.json`)).json()) as { bots: { id: string; level?: string; rating?: unknown }[] };
+    expect(manifest.bots.map((b) => b.id)).toEqual(['random']);
+    expect(manifest.bots[0]!.level).toBe('easy');
+    const d = (await (await fetch(`${url}/random/describe`)).json()) as { params: { los: string } };
+    expect(d.params.los).toBe('pixel');
+    stop.abort();
+    expect(await running).toBe(0);
+  });
+
+  it('warns about --levels ids that are not in the manifest', { timeout: TIMEOUT }, async () => {
+    const io = capture();
+    expect(await main(['manifest', '--in', fakeRun(), '--base-url', 'http://127.0.0.1:8787', '--out', join(tmp(), 'b.json'), '--levels', 'ghost=hard'], io)).toBe(0);
+    expect(io.err()).toMatch(/--levels names "ghost"/);
   });
 });

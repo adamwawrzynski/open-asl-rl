@@ -188,3 +188,30 @@ describe('resolveSpec and botFingerprint', () => {
     await expect(playGame(task(), { ...OPTS, fingerprints: { pass: 'pass@9#stale' } })).rejects.toThrow(/keyed with pass@9#stale/);
   });
 });
+
+describe('balance reaches the bots', () => {
+  const seen: (string[] | undefined)[] = [];
+  const spyId = 'balance-spy-for-test';
+  beforeAll(() => {
+    BOTS[spyId] = {
+      ...randomBot,
+      id: spyId,
+      start: async (init) => {
+        seen.push(init.balance);
+        return randomBot.start(init);
+      },
+    };
+  });
+  afterAll(() => {
+    delete BOTS[spyId];
+  });
+
+  it('passes a non-empty balance to bot.start and nothing when there is none', async () => {
+    const bots = { am: spyId, ge: spyId } as GameTask['bots'];
+    await playGame(task({ bots, balance: ['ge'] }), { ...OPTS, maxSteps: 3 });
+    expect(seen).toEqual([['ge'], ['ge']]);
+    seen.length = 0;
+    await playGame(task({ bots }), { ...OPTS, maxSteps: 3 });
+    expect(seen).toEqual([undefined, undefined]);
+  });
+});

@@ -1,4 +1,4 @@
-import { loadManifest } from '@asl/bots';
+import { loadManifest, randomBot, type BotRuntime } from '@asl/bots';
 import { describe, expect, it } from 'vitest';
 import { buildManifest } from '../src/manifest';
 import { buildLeaderboard, type LeaderboardData } from '../src/report';
@@ -87,5 +87,63 @@ describe('buildManifest', () => {
     expect(entries.map((e) => e.id).sort()).toEqual(['mid', 'strong', 'weak']);
     expect(entries.find((e) => e.id === 'strong')!.endpoint).toBe(`${BASE}/strong`);
     expect(entries.find((e) => e.id === 'strong')!.level).toBe('hard');
+  });
+
+  describe('with served bots', () => {
+    /** A served bot with the identity `fakeRecord` gives its bots (version 1, paramsHash `hash-<id>`), unless overridden. */
+    const served = (id: string, over: Partial<BotRuntime> = {}): BotRuntime => ({
+      ...randomBot,
+      id,
+      name: `Served ${id}`,
+      version: '1',
+      describe: () => ({ params: {}, paramsHash: `hash-${id}` }),
+      ...over,
+    });
+
+    it('lists exactly the served bots, with the rating of the variant that is served', () => {
+      const m = buildManifest(threeBots(), { baseUrl: BASE, served: [served('strong'), served('weak')] });
+      expect(m.bots.map((b) => b.id)).toEqual(['strong', 'weak']);
+      const strong = m.bots.find((b) => b.id === 'strong')!;
+      expect(strong.name).toBe('Served strong');
+      expect(strong.rating!.global!).toBeGreaterThan(m.bots.find((b) => b.id === 'weak')!.rating!.global!);
+      expect(strong.endpoint).toBe(`${BASE}/strong`);
+    });
+
+    it('prefers the served variant over a higher-rated historical one', () => {
+      const records = [
+        ...fakeSeries('sk-s7', 'strong', 'weak', 20, () => 'a'),
+        ...fakeSeries('sk-s7', 'weak', 'strong', 20, () => 'b'),
+        // An older version of "weak" that beat everything.
+        ...fakeSeries('sk-s7', 'weak', 'strong', 40, () => 'a', { specs: { a: { version: '0', paramsHash: 'old-hash' } } }),
+      ];
+      const d = buildLeaderboard(records, { resamples: 3, anchor: 'strong', allowMixed: true });
+      const current = buildManifest(d, { baseUrl: BASE, served: [served('weak')] }).bots[0]!;
+      const historical = buildManifest(d, { baseUrl: BASE }).bots.find((b) => b.id === 'weak')!;
+      expect(historical.version).toBe('0');
+      expect(current.version).toBe('1');
+      expect(current.rating!.global!).toBeLessThan(historical.rating!.global!);
+    });
+
+    it('lists a served bot without a rating or level when the leaderboard has no such variant', () => {
+      const d = threeBots();
+      const m = buildManifest(d, { baseUrl: BASE, served: [served('mid', { version: '2' }), served('strong'), served('brand-new')] });
+      expect(m.bots.map((b) => b.id)).toEqual(['brand-new', 'mid', 'strong']);
+      for (const id of ['mid', 'brand-new']) {
+        const e = m.bots.find((b) => b.id === id)!;
+        expect(e.rating).toBeUndefined();
+        expect(e.level).toBeUndefined();
+      }
+      expect(m.bots.find((b) => b.id === 'mid')!.version).toBe('2');
+      expect(m.bots.find((b) => b.id === 'strong')!.rating).toBeDefined();
+    });
+
+    it('still takes explicit levels for a bot without a rating, and validates with loadManifest', async () => {
+      const m = buildManifest(threeBots(), { baseUrl: BASE, served: [served('strong'), served('new')], levels: { new: 'easy' } });
+      expect(m.bots.find((b) => b.id === 'new')!.level).toBe('easy');
+      const fetchImpl = (async () => new Response(JSON.stringify(m))) as typeof fetch;
+      const entries = await loadManifest(`${BASE}/manifest.json`, fetchImpl);
+      expect(entries.warnings).toEqual([]);
+      expect(entries.map((e) => e.id).sort()).toEqual(['new', 'strong']);
+    });
   });
 });

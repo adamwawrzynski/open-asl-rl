@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { rngFor, type BotManifest, type BotRuntime, type BotSession } from '@asl/bots';
+import { paramsHash, rngFor, type BotManifest, type BotRuntime, type BotSession } from '@asl/bots';
 import { PLAYABLE_SCENARIOS, applyBalance, engineFor, scenarioById } from '@asl/content';
 import { deepEqual, type Action, type GameState, type SideId } from '@asl/engine';
 import { BOT_ID_PATTERN } from './manifest';
+import type { LosMode } from './record';
 
 export interface ServeOptions {
   bots: BotRuntime[];
@@ -11,6 +12,12 @@ export interface ServeOptions {
   port: number;
   /** Default `127.0.0.1`: the bots see the game views they are sent, so they are not exposed to the network unasked. */
   host?: string;
+  /**
+   * Line-of-sight mode of the engine each session's bot evaluates in (the protocol does not carry it). Default `grid`,
+   * the arena's default, so a served bot sees the game model of a local run. It is part of the bot's served
+   * description (`params.los`, and so of its `paramsHash` and fingerprint).
+   */
+  los?: LosMode;
   /** Served at `/manifest.json` when given. */
   manifest?: BotManifest;
   /** The clock sessions expire by (ms); a test hook. Default `Date.now`. */
@@ -68,16 +75,24 @@ function supportedScenarios(bot: BotRuntime): string[] | null {
   return ids.length === PLAYABLE_SCENARIOS.length ? null : ids;
 }
 
+/** What `/describe` answers: the bot's parameters plus the LOS mode it is served with, and the hash of both. */
+export function servedDescription(bot: BotRuntime, los: LosMode): { params: Record<string, unknown>; paramsHash: string } {
+  const params = { ...bot.describe().params, los };
+  return { params, paramsHash: paramsHash(params) };
+}
+
 interface Session {
   bot: string;
+  /** Set while a `/choose` of this session is being answered. */
+  busy: boolean;
   session: BotSession;
   rand: () => number;
   expires: number;
 }
 
-function disposeQuietly(s: Session): void {
+function disposeQuietly(session: BotSession): void {
   try {
-    s.session.dispose();
+    session.dispose();
   } catch {
     /* a bot that fails to clean up must not take the server down */
   }
@@ -98,6 +113,7 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
     bots.set(bot.id, bot);
   }
   const scenarios = new Map(opts.bots.map((b) => [b.id, supportedScenarios(b)] as const));
+  const los = opts.los ?? 'grid';
   const now = opts.now ?? Date.now;
   const ttl = opts.sessionTtlMs ?? DEFAULT_TTL_MS;
   const maxBody = opts.maxBodyBytes ?? DEFAULT_MAX_BODY;
@@ -109,7 +125,7 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
     const s = sessions.get(key);
     if (!s) return;
     sessions.delete(key);
-    disposeQuietly(s);
+    disposeQuietly(s.session);
   };
   const sweep = (): void => {
     const t = now();
@@ -167,8 +183,14 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
     const key = sessionKey(bot.id, id);
     drop(key); // a repeated /start replaces the session
     if (sessions.size >= maxSessions) throw new HttpError(503, 'too many open sessions');
-    const session = await bot.start({ scenario, side, engine: engineFor(scenario), seed, ...(balance ? { balance } : {}) });
-    sessions.set(key, { bot: bot.id, session, // The stream the harness gives this bot locally, so a served bot plays as it does in a run.
+    const session = await bot.start({ scenario, side, engine: engineFor(scenario, { los }), seed, ...(balance ? { balance } : {}) });
+    // Another /start may have finished while this one awaited: the newer session wins, the cap holds.
+    drop(key);
+    if (sessions.size >= maxSessions) {
+      disposeQuietly(session);
+      throw new HttpError(503, 'too many open sessions');
+    }
+    sessions.set(key, { bot: bot.id, busy: false, session, // The stream the harness gives this bot locally, so a served bot plays as it does in a run.
       rand: rngFor(seed, side, bot.id), expires: now() + ttl });
   };
 
@@ -187,13 +209,17 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
     const key = sessionKey(bot.id, id);
     const s = sessions.get(key);
     if (!s) throw new HttpError(404, 'unknown session (it may have expired): start it again');
+    if (s.busy) throw new HttpError(409, 'this session is already choosing: wait for the answer');
     s.expires = now() + ttl;
     const actions = legal as Action[];
     let picked: Action;
+    s.busy = true;
     try {
       picked = await s.session.choose({ view: view as unknown as GameState, legal: actions, rand: s.rand, ...(budget !== undefined ? { budgetMs: budget } : {}), signal });
     } catch (e) {
       throw new HttpError(500, `the bot failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      s.busy = false;
     }
     s.expires = now() + ttl;
     const index = actions.findIndex((a) => deepEqual(a, picked));
@@ -204,7 +230,14 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     sweep();
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, { ...CORS, 'access-control-max-age': '600' });
+      // Echo what the browser asks to send (a bot client may add headers), and answer a Private Network Access preflight.
+      const asked = req.headers['access-control-request-headers'];
+      res.writeHead(204, {
+        ...CORS,
+        'access-control-allow-headers': typeof asked === 'string' && asked.length > 0 ? asked : CORS['access-control-allow-headers'],
+        ...(req.headers['access-control-request-private-network'] === 'true' ? { 'access-control-allow-private-network': 'true' } : {}),
+        'access-control-max-age': '600',
+      });
       res.end();
       return;
     }
@@ -223,7 +256,7 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
     const action = parts[1];
     if (action === 'describe') {
       if (req.method !== 'GET') throw new HttpError(405, 'use GET');
-      const d = bot.describe();
+      const d = servedDescription(bot, los);
       const list = scenarios.get(bot.id);
       return send(res, 200, {
         v: 1,
@@ -284,7 +317,7 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
   sweeper.unref();
 
   const { port } = server.address() as AddressInfo;
-  const shown = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '[::1]' : host.includes(':') ? `[${host}]` : host;
+  const shown = host.includes(':') ? `[${host}]` : host;
   let closing: Promise<void> | null = null;
   return {
     url: `http://${shown}:${port}`,

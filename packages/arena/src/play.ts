@@ -152,7 +152,7 @@ export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameR
         paramsHash: d.paramsHash,
         ...(spec.startsWith(REMOTE_PREFIX) ? { endpoint: spec.slice(REMOTE_PREFIX.length) } : {}),
       };
-      const session = await bot.start({ scenario, side, engine, seed: task.seed });
+      const session = await bot.start({ scenario, side, engine, seed: task.seed, ...(task.balance.length > 0 ? { balance: task.balance } : {}) });
       opened.push(session);
       sessions.set(side, session);
       // One generator per side and game, so a bot's choices form a single deterministic stream.

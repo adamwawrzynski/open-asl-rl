@@ -85,12 +85,16 @@ Commands:
       Writes one record (found by its key or a unique key prefix) as JSON. With --standalone the
       file also embeds the run manifest and the local diff of the run that played it.
 
-  arena serve --bots <id,id,...> [--port 8787] [--host 127.0.0.1] [--manifest-from <dir> --base-url <url>]
+  arena serve --bots <id,id,...> [--port 8787] [--host 127.0.0.1] [--los <grid|pixel>] [--manifest-from <dir> --base-url <url>
+              [--levels id=hard,...] [--allow-mixed] [--anchor <bot>]]
       Serves registered bots over the remote bot HTTP protocol (v1) at http://<host>:<port>/<id>, until
       interrupted. --port 0 picks a free port. Anyone who can reach the server can play against the bots;
-      keep the default host unless you mean to expose them. With --manifest-from the leaderboard of a run
-      <dir> is also served at /manifest.json, with each bot's endpoint under --base-url (both are required
-      together).
+      keep the default host unless you mean to expose them. The bots evaluate in --los (default ${DEFAULTS.los}, like
+      "arena run"; the protocol does not carry it), which /describe reports in the bot's params, so it is part of
+      the fingerprint a run records. With --manifest-from the leaderboard of a run <dir> is also served at
+      /manifest.json: it lists the served bots only, each with its endpoint under --base-url and the rating of
+      the leaderboard variant that is the one served (none when there is none). --levels, --allow-mixed and
+      --anchor work as in "arena manifest" (both flags are required together).
 
   arena manifest --in <dir> --base-url <url> --out <file> [--levels id=hard,id=easy] [--allow-mixed] [--anchor <bot>]
       Writes the bot list of a run's leaderboard (ratings, levels, endpoints under --base-url) as the
@@ -387,6 +391,10 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   await Promise.all(remoteSpecs.map(async (spec) => void (runtimes[spec] = await resolveSpec(spec))));
   // Only now is it known which scenarios a remote bot plays.
   if (remoteSpecs.length > 0) tasks = expandTasks({ scenarios, bots, games, los, seedPrefix, runtimes });
+  for (const spec of remoteSpecs) {
+    const served = runtimes[spec]!.describe().params['los'];
+    if (typeof served === 'string' && served !== los) io.stderr.write(`warning: ${spec} is served with los ${served}, but this run uses --los ${los}\n`);
+  }
   const fingerprints: Record<string, string> = {};
   for (const spec of bots) fingerprints[spec] = botFingerprint(runtimes[spec] ?? (await resolveSpec(spec)));
 
@@ -623,7 +631,7 @@ function port(v: Values, fallback: number): number {
 }
 
 /** The manifest of the leaderboard of the records in `dir`, with a warning for each endpoint a browser would refuse. */
-function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo): ReturnType<typeof buildManifest> {
+function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo, served?: BotRuntime[]): ReturnType<typeof buildManifest> {
   const { records, damaged } = readDir(dir);
   warnDamaged(io, damaged);
   if (records.length === 0) throw new Error(`no records in ${dir}`);
@@ -632,7 +640,11 @@ function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo): ReturnT
   const anchor = optional(v, 'anchor');
   if (anchor !== undefined) opts.anchor = anchor;
   const levelsArg = optional(v, 'levels');
-  const manifest = buildManifest(buildLeaderboard(records, opts), { baseUrl, ...(levelsArg !== undefined ? { levels: parseLevels(levelsArg) } : {}) });
+  const levels = levelsArg !== undefined ? parseLevels(levelsArg) : undefined;
+  const manifest = buildManifest(buildLeaderboard(records, opts), { baseUrl, ...(levels ? { levels } : {}), ...(served ? { served } : {}) });
+  for (const id of Object.keys(levels ?? {})) {
+    if (!manifest.bots.some((b) => b.id === id)) io.stderr.write(`warning: --levels names "${id}", which is not in the manifest\n`);
+  }
   for (const b of manifest.bots) {
     const refused = checkEndpointUrl(b.endpoint);
     if (refused) io.stderr.write(`warning: ${b.id}: ${refused}\n`);
@@ -640,13 +652,21 @@ function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo): ReturnT
   return manifest;
 }
 
+function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
 async function cmdServe(argv: string[], io: CliIo): Promise<number> {
   const v = parse(argv.slice(1), {
     bots: { type: 'string' },
     port: { type: 'string' },
     host: { type: 'string' },
+    los: { type: 'string' },
     'manifest-from': { type: 'string' },
     'base-url': { type: 'string' },
+    levels: { type: 'string' },
+    'allow-mixed': { type: 'boolean' },
+    anchor: { type: 'string' },
   });
   const ids = list(required(v, 'bots'), 'bots');
   const bots = ids.map((id) => {
@@ -657,10 +677,19 @@ async function cmdServe(argv: string[], io: CliIo): Promise<number> {
   const from = optional(v, 'manifest-from');
   const baseUrl = optional(v, 'base-url');
   if ((from === undefined) !== (baseUrl === undefined)) throw new UsageError('--manifest-from and --base-url go together');
-  const manifest = from !== undefined && baseUrl !== undefined ? manifestOf(resolve(from), baseUrl, {}, io) : undefined;
+  if (from === undefined && (v['levels'] !== undefined || v['allow-mixed'] !== undefined || v['anchor'] !== undefined)) {
+    throw new UsageError('--levels, --allow-mixed and --anchor only apply with --manifest-from');
+  }
+  const los = oneOf(v, 'los', LOS_MODES, DEFAULTS.los);
+  const host = optional(v, 'host');
+  if (host !== undefined && !isLoopback(host)) {
+    io.stderr.write(`warning: serving on ${host}: anyone who can reach it can play against the bots, and every game view they are sent is theirs to read\n`);
+  }
+  // Only the bots served here are listed, each with the rating of the leaderboard variant that is the one served.
+  const manifest = from !== undefined && baseUrl !== undefined ? manifestOf(resolve(from), baseUrl, v, io, bots) : undefined;
 
-  const server = await serveBots({ bots, port: port(v, 8787), ...(optional(v, 'host') !== undefined ? { host: optional(v, 'host')! } : {}), ...(manifest ? { manifest } : {}) });
-  io.stdout.write(`serving ${ids.join(', ')} at ${server.url}/<id>${manifest ? ` (manifest: ${server.url}/manifest.json)` : ''}\n`);
+  const server = await serveBots({ bots, port: port(v, 8787), los, ...(host !== undefined ? { host } : {}), ...(manifest ? { manifest } : {}) });
+  io.stdout.write(`serving ${ids.join(', ')} (los ${los}) at ${server.url}/<id>${manifest ? ` (manifest: ${server.url}/manifest.json)` : ''}\n`);
 
   const stop = io.signal ?? stopSignal();
   if (!stop.aborted) await new Promise<void>((done) => stop.addEventListener('abort', () => done(), { once: true }));
