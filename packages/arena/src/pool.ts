@@ -1,0 +1,222 @@
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { hashValue } from '@asl/engine';
+import { taskKey, type GameTask, type PlayOptions } from './play';
+import type { RunRef } from './provenance';
+import { RecordWriter, readRecords, type GameRecord, type RecordMode } from './record';
+import type { WorkerJob } from './worker';
+
+export interface PoolOptions {
+  /** Worker threads to run; clamped to the number of tasks that are left to play. */
+  workers: number;
+  /** Directory of the `games-NNNN.jsonl.gz` files; created when missing. */
+  outDir: string;
+  run: RunRef;
+  record: RecordMode;
+  maxSteps?: number;
+  /** Called after each task settles (written or failed) with the number settled in this run and the number to play. */
+  onProgress?(done: number, total: number): void;
+  /** Records per file before the writer moves on to the next one. Default 2000. */
+  recordsPerFile?: number;
+  /** The worker module to run. Default `./worker.ts`; a test hook for workers that misbehave. */
+  workerScript?: URL;
+}
+
+export interface PoolResult {
+  written: number;
+  skipped: number;
+  failed: { key: string; error: string }[];
+}
+
+const RECORDS_PER_FILE = 2000;
+
+/**
+ * `--import tsx` makes a worker load TypeScript sources and the workspace packages that point at them. A bare `tsx`
+ * is resolved from the process's working directory, so it fails when the run starts outside the repo: pass the
+ * loader's absolute URL, resolved from this module.
+ */
+const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+const FILE_PATTERN = /^games-(\d+)\.jsonl\.gz$/;
+
+function fileName(n: number): string {
+  return `games-${String(n).padStart(4, '0')}.jsonl.gz`;
+}
+
+/** The output files of `outDir` as `[number, path]`, in number order. A missing directory has none. */
+function outputFiles(outDir: string): [number, string][] {
+  if (!existsSync(outDir)) return [];
+  const found: [number, string][] = [];
+  for (const name of readdirSync(outDir)) {
+    const m = FILE_PATTERN.exec(name);
+    if (m) found.push([Number(m[1]), join(outDir, name)]);
+  }
+  return found.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * The keys of every record in all `games-*.jsonl.gz` of `outDir`, so a resumed run skips finished tasks. A game cut by
+ * a crash left no intact record, so its key is absent and the game is played again. A `capped` game is a complete
+ * record and counts as done: a later run with a larger `maxSteps` does not replay it (use another output directory).
+ */
+export function doneKeys(outDir: string): Set<string> {
+  const keys = new Set<string>();
+  for (const [, path] of outputFiles(outDir)) for (const r of readRecords(path).records) keys.add(r.key);
+  return keys;
+}
+
+/** The key of a task; one that cannot be keyed (an unknown scenario) gets a stand-in, and fails in the worker as it should. */
+function keyOf(task: GameTask): string {
+  try {
+    return taskKey(task);
+  } catch {
+    return `unkeyed:${hashValue(task)}`;
+  }
+}
+
+/** The only writer: appends records to `games-NNNN.jsonl.gz`, continuing the last file and rotating when it is full. */
+class RotatingWriter {
+  private writer: RecordWriter | null = null;
+  private number: number;
+  private count: number;
+
+  constructor(
+    private readonly outDir: string,
+    private readonly perFile: number,
+  ) {
+    const last = outputFiles(outDir).at(-1);
+    this.number = last ? last[0] : 0;
+    this.count = last ? readRecords(last[1]).records.length : 0;
+  }
+
+  append(rec: GameRecord): void {
+    if (!this.writer || this.count >= this.perFile) {
+      this.writer?.close();
+      if (this.number === 0 || this.count >= this.perFile) {
+        this.number++;
+        this.count = 0;
+      }
+      this.writer = new RecordWriter(join(this.outDir, fileName(this.number)));
+    }
+    this.writer.append(rec);
+    this.count++;
+  }
+
+  close(): void {
+    this.writer?.close();
+    this.writer = null;
+  }
+}
+
+type WorkerReply = { record: GameRecord } | { error: string };
+
+/**
+ * Plays the tasks that are not yet in `outDir` on a pool of worker threads and appends each finished game to the
+ * output files. The calling thread is the only writer. A game that throws in a worker, or a worker that dies
+ * mid-task, is reported in `failed` (no record is written, so a resumed run tries it again) and the pool carries on,
+ * with a fresh worker in the place of a dead one. Tasks are not validated up front.
+ */
+export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> {
+  const done = doneKeys(opts.outDir);
+  const result: PoolResult = { written: 0, skipped: 0, failed: [] };
+  const queue: { task: GameTask; key: string }[] = [];
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    const key = keyOf(task);
+    if (done.has(key)) result.skipped++;
+    else if (!seen.has(key)) {
+      seen.add(key);
+      queue.push({ task, key });
+    }
+  }
+  const total = queue.length;
+  if (total === 0) return result;
+
+  mkdirSync(opts.outDir, { recursive: true });
+  const writer = new RotatingWriter(opts.outDir, opts.recordsPerFile ?? RECORDS_PER_FILE);
+  const playOpts: PlayOptions = { run: opts.run, record: opts.record, ...(opts.maxSteps !== undefined ? { maxSteps: opts.maxSteps } : {}) };
+  const script = opts.workerScript ?? new URL('./worker.ts', import.meta.url);
+  const live = new Set<Worker>();
+  let next = 0;
+  let settled = 0;
+
+  const settle = (): void => {
+    settled++;
+    opts.onProgress?.(settled, total);
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    const finishIfIdle = (): void => {
+      if (live.size === 0) resolve();
+    };
+
+    const startWorker = (): void => {
+      const worker = new Worker(script, { execArgv: ['--import', TSX_LOADER] });
+      live.add(worker);
+      let job: { task: GameTask; key: string } | null = null;
+      let over = false;
+
+      const dispatch = (): void => {
+        const item = queue[next++];
+        if (!item) {
+          job = null;
+          over = true;
+          live.delete(worker);
+          void worker.terminate().then(finishIfIdle, finishIfIdle);
+          return;
+        }
+        job = item;
+        const msg: WorkerJob = { task: item.task, opts: playOpts };
+        worker.postMessage(msg);
+      };
+
+      worker.on('message', (reply: WorkerReply) => {
+        const current = job;
+        if (!current) return;
+        try {
+          if ('record' in reply) {
+            writer.append(reply.record);
+            result.written++;
+          } else {
+            result.failed.push({ key: current.key, error: reply.error });
+          }
+          settle();
+        } catch (e) {
+          // The output cannot be written: nothing more can be done for the run.
+          over = true;
+          reject(e);
+          return;
+        }
+        dispatch();
+      });
+
+      // A worker that dies takes its task with it; a replacement picks up the rest of the queue.
+      const died = (error: string): void => {
+        if (over) return;
+        over = true;
+        live.delete(worker);
+        if (job) {
+          result.failed.push({ key: job.key, error });
+          job = null;
+          settle();
+        }
+        if (next < queue.length) startWorker();
+        else finishIfIdle();
+      };
+      worker.on('error', (e) => died(e instanceof Error ? e.message : String(e)));
+      worker.on('exit', (code) => died(`worker exited with code ${code}`));
+
+      dispatch();
+    };
+
+    const count = Math.max(1, Math.min(opts.workers, total));
+    for (let i = 0; i < count; i++) startWorker();
+  }).finally(() => {
+    for (const w of live) void w.terminate();
+    writer.close();
+  });
+
+  return result;
+}
