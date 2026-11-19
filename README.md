@@ -162,9 +162,9 @@ uv run --with mlflow mlflow server --host 127.0.0.1 --port 5000 \
 
 `--serve-artifacts` is required: the harness uploads `run.json`, the diff patch and `leaderboard.md` through the
 tracking server. `--artifacts-destination` keeps the uploaded files under `experiments/mlflow/` (without it MLflow
-writes them to `./mlartifacts` in the directory the server was started from). Then `pnpm arena run ... --mlflow` (or `MLFLOW_TRACKING_URI=http://127.0.0.1:5000`). The experiment
-is `open-asl/arena`, one MLflow run per `arena run` invocation, named by the run id; the UI is at
-`http://127.0.0.1:5000`.
+writes them to `./mlartifacts` in the directory the server was started from). Then run
+`pnpm arena run ... --mlflow` (or set `MLFLOW_TRACKING_URI=http://127.0.0.1:5000`). The experiment is `open-asl/arena`,
+with one MLflow run per `arena run` invocation, named by the run id; the UI is at `http://127.0.0.1:5000`.
 
 **macOS note:** on recent macOS versions the AirPlay Receiver listens on port 5000 (`ControlCenter`), and a request to
 `127.0.0.1:5000` then answered `403` here even though MLflow was started on that port. Use another free port, for example
@@ -207,7 +207,7 @@ pnpm arena serve --bots heuristic,random --manifest-from experiments/runs/baseli
 
 ### Example output (smoke run, 20 games per cell)
 
-This is the output of the smoke command above on a 10-core Apple Silicon Mac (8 worker threads, a machine that was also
+This is the (abridged) output of the smoke command above on a 10-core Apple Silicon Mac (8 worker threads, a machine that was also
 busy with other work): 1800 games on the 10 `r1` scenarios in about 3 minutes, `verify` replayed all 1800 records with
 0 failures. It is a test of the pipeline, **not a result**: with 20 games per cell the Wilson intervals are wide (for
 0 of 20 the upper bound is already 16.1%), so the numbers below say nothing about the strength of any bot.
@@ -241,10 +241,14 @@ manifest like any other bot.
 - The protocol has no line-of-sight field. The mode a served bot evaluates in is reported by the bot itself in the
   `params` of `/describe` (`arena serve --los`, default `grid`); a Python server should do the same, because
   `params` and `paramsHash` fingerprint the bot in every record.
-- The `seed` field of `/start` and `/choose` is the game's seed string, the same for both sides. It is not a random
-  stream: a bot that needs randomness must derive its own per (seed, side, bot id), as `arena serve` does with
-  `rngFor(seed, side, botId)` from `@asl/bots` (a hash of the triple seeds the generator), rather than use an unseeded
-  generator, so that games stay reproducible and the two sides do not share a stream.
+- The `seed` field of `/start` and `/choose` is not the game's seed: it is already a per-bot value derived from it
+  (a SHA-256 hash of game seed, side and `remote:<bot id>`), so it differs per side and per bot. It is not a random stream
+  either: a bot that needs randomness seeds its own generator from it (`arena serve` does so with
+  `rngFor(seed, side, botId)` from `@asl/bots`) rather than use an unseeded one, so that games stay reproducible. A served
+  bot therefore does not replay a game exactly as the same bot does in a local run. The derivation has no secret key, so
+  a guessable game seed (such as the default `--seed-prefix arena`) can be brute-forced by a hostile remote bot, which
+  could then recover the dice. For bots you do not trust, pass a random `--seed-prefix`; see "Trust and limits" in
+  [`vendor/open-asl/packages/bots/README.md`](vendor/open-asl/packages/bots/README.md).
 - `BotSpec.model` (`mlflowRunId`, `artifact`, `sha256`) in a record is the place to tie a game to the training run and
   the weights file that produced the bot.
 

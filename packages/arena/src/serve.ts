@@ -188,8 +188,10 @@ export async function serveBots(opts: ServeOptions): Promise<BotServer> {
       disposeQuietly(session);
       throw new HttpError(503, 'too many open sessions');
     }
-    sessions.set(key, { bot: bot.id, busy: false, session, // The stream the harness gives this bot locally, so a served bot plays as it does in a run.
-      rand: rngFor(seed, side, bot.id), expires: now() + ttl });
+    // `seed` is already the per-bot value the protocol sends (derived from the game seed, side and `remote:<bot id>`), not
+    // the game seed itself, so this stream is rngFor(derivedSeed, side, botId): deterministic per game, but it is not the
+    // stream the bot gets in a local run (rngFor(gameSeed, side, botId)), so a served bot does not replay a local game exactly.
+    sessions.set(key, { bot: bot.id, busy: false, session, rand: rngFor(seed, side, bot.id), expires: now() + ttl });
   };
 
   const choose = async (bot: BotRuntime, body: Record<string, unknown>, signal: AbortSignal): Promise<number> => {
