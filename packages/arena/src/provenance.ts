@@ -51,21 +51,38 @@ export interface RunRef {
   mlflowRunId?: string;
 }
 
-/** Runs git and returns stdout, or null on any failure (never throws). */
-function runGit(dir: string, args: string[], okStatuses: number[] = [0]): string | null {
+/**
+ * Options that make `git diff` output independent of the user's git configuration: no colour (a `color.ui=always`
+ * would put escape codes in the patch), no external diff or textconv program, the standard `a/` and `b/` prefixes (a
+ * `diff.noprefix` or `diff.mnemonicPrefix` would make `git apply` strip the wrong number of components) and unquoted
+ * paths. The patch then applies with `git apply`, and its hash is the same on every machine.
+ */
+const DIFF_OPTIONS = ['--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** Runs git; `out` is stdout, or null when git failed, in which case `reason` says why. Never throws. */
+function gitResult(dir: string, args: string[], okStatuses: number[] = [0]): { out: string | null; reason: string | null } {
   try {
-    const r = spawnSync('git', args, {
+    const r = spawnSync('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=never', ...args], {
       cwd: dir,
       encoding: 'utf8',
       maxBuffer: GIT_MAX_BUFFER,
       timeout: GIT_TIMEOUT_MS,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    if (r.error || r.status === null || !okStatuses.includes(r.status)) return null;
-    return r.stdout;
-  } catch {
-    return null;
+    if (r.error) return { out: null, reason: r.error.message };
+    if (r.status === null || !okStatuses.includes(r.status)) {
+      const detail = (r.stderr ?? '').trim().split('\n')[0] ?? '';
+      return { out: null, reason: `git exited with status ${r.status ?? r.signal}${detail ? `: ${detail}` : ''}` };
+    }
+    return { out: r.stdout, reason: null };
+  } catch (e) {
+    return { out: null, reason: (e as Error).message };
   }
+}
+
+/** Runs git and returns stdout, or null on any failure (never throws). */
+function runGit(dir: string, args: string[], okStatuses: number[] = [0]): string | null {
+  return gitResult(dir, args, okStatuses).out;
 }
 
 function looksBinary(path: string): boolean {
@@ -104,7 +121,7 @@ function buildDiff(dir: string, hasHead: boolean): string {
   const annotations: string[] = [];
 
   if (hasHead) {
-    const changed = splitNul(runGit(dir, ['diff', 'HEAD', '--name-only', '-z']));
+    const changed = splitNul(runGit(dir, ['diff', 'HEAD', '--name-only', '-z', '--no-ext-diff']));
     const excludes: string[] = [];
     for (const rel of changed) {
       const reason = skipReason(dir, rel);
@@ -113,8 +130,9 @@ function buildDiff(dir: string, hasHead: boolean): string {
         annotations.push(`# skipped ${rel}: ${reason}\n`);
       }
     }
-    const tracked = runGit(dir, ['diff', 'HEAD', '--', '.', ...excludes]);
-    if (tracked) parts.push(tracked);
+    const tracked = gitResult(dir, ['diff', 'HEAD', ...DIFF_OPTIONS, '--', '.', ...excludes]);
+    if (tracked.out === null) annotations.push(`# diff failed: ${tracked.reason ?? 'unknown reason'}\n`);
+    else if (tracked.out) parts.push(tracked.out);
   }
 
   const untracked = splitNul(runGit(dir, ['ls-files', '--others', '--exclude-standard', '-z']));
@@ -125,8 +143,9 @@ function buildDiff(dir: string, hasHead: boolean): string {
       continue;
     }
     // --no-index exits with status 1 when the files differ.
-    const patch = runGit(dir, ['diff', '--no-index', '--', '/dev/null', rel], [0, 1]);
-    if (patch) parts.push(patch);
+    const patch = gitResult(dir, ['diff', '--no-index', ...DIFF_OPTIONS, '--', '/dev/null', rel], [0, 1]);
+    if (patch.out === null) annotations.push(`# diff failed for untracked ${rel}: ${patch.reason ?? 'unknown reason'}\n`);
+    else if (patch.out) parts.push(patch.out);
   }
   return parts.join('') + annotations.join('');
 }

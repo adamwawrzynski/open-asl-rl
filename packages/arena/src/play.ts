@@ -36,6 +36,11 @@ export interface PlayOptions {
    * built from the bots the game resolved.
    */
   fingerprints?: Record<string, string>;
+  /**
+   * Called with a message when something went wrong after the game was played, such as a bot session whose `dispose`
+   * threw. The game is still a good record; without a handler the message is emitted as a process warning.
+   */
+  onWarning?(message: string): void;
 }
 
 const DEFAULT_MAX_STEPS = 6000;
@@ -199,6 +204,15 @@ export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameR
       progress: progressOf(observeVictory(engine.env(state)), sides),
     };
   } finally {
-    for (const s of opened) s.dispose();
+    // A bot that cannot clean up must neither skip the other sessions nor turn a finished game into an error.
+    for (const s of opened) {
+      try {
+        s.dispose();
+      } catch (e) {
+        const message = `a bot session of ${key} did not dispose cleanly: ${e instanceof Error ? e.message : String(e)}`;
+        if (opts.onWarning) opts.onWarning(message);
+        else process.emitWarning(message);
+      }
+    }
   }
 }

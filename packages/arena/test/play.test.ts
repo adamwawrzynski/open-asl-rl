@@ -136,6 +136,40 @@ describe('playGame', () => {
   });
 });
 
+describe('playGame with a bot whose session cannot dispose', () => {
+  const ID = 'throwing-dispose-for-test';
+  const disposed: string[] = [];
+  beforeAll(() => {
+    BOTS[ID] = {
+      ...randomBot,
+      id: ID,
+      start: async (ctx) => {
+        const session = await randomBot.start(ctx);
+        return {
+          ...session,
+          dispose: () => {
+            disposed.push(ctx.side);
+            throw new Error('dispose blew up');
+          },
+        };
+      },
+    };
+  });
+  afterAll(() => {
+    delete BOTS[ID];
+  });
+
+  it('disposes every session, keeps the finished game and reports the failures as warnings', async () => {
+    disposed.length = 0;
+    const warnings: string[] = [];
+    const rec = await playGame(task({ bots: { am: ID, ge: ID } as GameTask['bots'], seed: 'dispose-1' }), { ...OPTS, maxSteps: 30, onWarning: (m) => warnings.push(m) });
+    expect(rec.steps).toBeGreaterThan(0);
+    expect(disposed.sort()).toEqual(['am', 'ge']);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('dispose blew up');
+  });
+});
+
 describe('taskKey', () => {
   it('is stable and depends on los, mirror, seed and the bot version', () => {
     const base = task();

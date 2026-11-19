@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256Hex } from '@asl/engine';
@@ -155,6 +155,86 @@ describe('collectGit', () => {
     const g = collectGit(dir);
     expect(g.commit).toBeNull();
     expect(g.dirty).toBe(true);
+  });
+});
+
+describe('collectGit diff options', () => {
+  /** Runs `fn` with extra git configuration in the environment, as a user's own settings would be. */
+  function withGitConfig<T>(pairs: [string, string][], fn: () => T): T {
+    const keys = ['GIT_CONFIG_COUNT', ...pairs.flatMap((_, i) => [`GIT_CONFIG_KEY_${i}`, `GIT_CONFIG_VALUE_${i}`])];
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    process.env['GIT_CONFIG_COUNT'] = String(pairs.length);
+    pairs.forEach(([k, v], i) => {
+      process.env[`GIT_CONFIG_KEY_${i}`] = k;
+      process.env[`GIT_CONFIG_VALUE_${i}`] = v;
+    });
+    try {
+      return fn();
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  }
+
+  function dirtyRepo(): string {
+    const dir = makeRepo();
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n');
+    writeFileSync(join(dir, 'new.txt'), 'fresh\n');
+    return dir;
+  }
+
+  it('is the same patch whatever the user has configured: no colour, no noprefix, standard prefixes', () => {
+    const plain = collectGit(dirtyRepo());
+    const hostile = withGitConfig(
+      [
+        ['color.ui', 'always'],
+        ['color.diff', 'always'],
+        ['diff.noprefix', 'true'],
+        ['diff.mnemonicPrefix', 'true'],
+        ['diff.external', 'false'],
+      ],
+      () => collectGit(dirtyRepo()),
+    );
+    expect(hostile.diff).not.toContain('\u001b[');
+    expect(hostile.diff).toContain('diff --git a/a.txt b/a.txt');
+    expect(hostile.diff).toContain('--- a/a.txt');
+    expect(hostile.diff).toContain('+++ b/a.txt');
+    // The two repos have different commits, so compare the patch bodies, which are what the hash covers.
+    const body = (d: string | null): string => (d ?? '').replace(/^index .*$/gm, '');
+    expect(body(hostile.diff)).toBe(body(plain.diff));
+  });
+
+  it('writes a patch that git apply accepts on a clean checkout, also when the user colours diffs', () => {
+    const dir = dirtyRepo();
+    const g = withGitConfig([['color.ui', 'always'], ['diff.noprefix', 'true']], () => collectGit(dir));
+    const clean = mkdtempSync(join(tmpdir(), 'arena-apply-'));
+    execFileSync('git', ['clone', '-q', dir, clean]);
+    const patch = join(clean, '..', `${g.diffHash}.patch`);
+    writeFileSync(patch, g.diff ?? '');
+    execFileSync('git', ['apply', '--check', patch], { cwd: clean });
+    execFileSync('git', ['apply', patch], { cwd: clean });
+    expect(readFileSync(join(clean, 'a.txt'), 'utf8')).toBe('one\ntwo\n');
+    expect(readFileSync(join(clean, 'new.txt'), 'utf8')).toBe('fresh\n');
+  });
+
+  it('does not quote the paths of files with non-ASCII names', () => {
+    const dir = makeRepo();
+    writeFileSync(join(dir, 'zażółć.txt'), 'x\n');
+    expect(collectGit(dir).diff).toContain('zażółć.txt');
+    expect(collectGit(dir).diff).not.toContain('\\305');
+  });
+
+  it('says in the patch when the tracked diff could not be made', () => {
+    const dir = makeRepo();
+    writeFileSync(join(dir, 'a.txt'), 'one\ntwo\n');
+    const blob = execFileSync('git', ['rev-parse', 'HEAD:a.txt'], { cwd: dir, encoding: 'utf8' }).trim();
+    rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+    const g = collectGit(dir);
+    expect(g.dirty).toBe(true);
+    expect(g.diff).toContain('# diff failed: ');
+    expect(g.diffHash).toBe(sha256Hex(g.diff ?? ''));
   });
 });
 
