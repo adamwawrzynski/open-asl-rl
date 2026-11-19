@@ -1,5 +1,5 @@
 import type { RunRef } from './provenance';
-import { bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
+import { DEFAULT_RIDGE, bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
 import type { BotSpec, LosMode, RecordSummary } from './record';
 import { R1_SCENARIOS } from './tasks';
 
@@ -35,7 +35,20 @@ export interface R1Row {
    * (an undecided game is not a loss); `undecided` is the number of capped, result-less or drawn games of that cell.
    */
   easy: { losses: number; n: number; hi: number; undecided: number } | null;
+  /** Heuristic-vs-random games of the scenario, on both sides, undecided ones included; 0 means the scenario was not played for R1. */
+  games: number;
+  /**
+   * Whether the hard side was ever won, by ANY pairing in the data (self-play and random-vs-random included): the
+   * decided games won by the hard side and all decided games of the scenario. For a balanced scenario (`hardSide` null) it is
+   * the weaker side. A scenario whose hard side nobody ever wins cannot show that a bot beats it.
+   */
+  hardSideWon: { wins: number; n: number };
+  /** `hardSideWon.wins > 0` (for a balanced scenario: every side was won at least once). */
+  feasible: boolean;
 }
+
+/** The R1 outcome; see `r1Verdict` for the order in which the states are decided. */
+export type R1State = 'PASS' | 'FAIL' | 'INCOMPLETE' | 'INCONCLUSIVE' | 'UNDERPOWERED';
 
 export interface R1Verdict {
   rows: R1Row[];
@@ -46,7 +59,37 @@ export interface R1Verdict {
    * counts as passing when the heuristic played games there; renderers show it as n/a.
    */
   easyPass: number;
+  /** Rows whose hard side was ever won (`R1Row.feasible`). */
+  feasibleRows: number;
+  /** PASS and FAIL judge the heuristic; the other states say the data cannot (yet). */
+  state: R1State;
+  /** Every reason the data could not judge (INCOMPLETE, UNDERPOWERED, INCONCLUSIVE all apply independently); empty for PASS and FAIL. */
+  reasons: string[];
+  /** `state === 'PASS'`. */
   pass: boolean;
+}
+
+/** Why a scenario's games say nothing about the bots, see `ScenarioFlag`. */
+export type ScenarioFlagKind = 'side-determined' | 'non-discriminating';
+
+/** How well one scenario separates the bots; computed over its decided games, whoever played them. */
+export interface ScenarioFlag {
+  scenarioId: string;
+  /** Decided games of the scenario, every pairing (self-play included). */
+  decided: number;
+  /** The side that won most of them (the alphabetically first on a tie); null without decided games. */
+  dominantSide: string | null;
+  dominantWins: number;
+  /** Wilson interval of the dominant side's share of the decided games. */
+  dominantShare: { p: number; lo: number; hi: number };
+  /**
+   * `side-determined`: the other side never won, or the dominant side's Wilson lower bound is >= 0.95 (needs at least
+   * `MIN_FLAG_GAMES` decided games). `non-discriminating`: on no side do two bots differ in their win rate against the
+   * other bots (a two-proportion z-test, see `scenarioFlags`); the first one wins when both hold.
+   */
+  flag: ScenarioFlagKind | null;
+  /** Flagged scenarios carry no information about the bots: their games are left out of the global rating. */
+  excluded: boolean;
 }
 
 export interface LeaderboardBot extends BotSpec {
@@ -67,8 +110,25 @@ export interface LeaderboardData {
   matrix: MatrixCell[];
   /** Key of the anchor bot (strength 0); null when nothing was rated. */
   anchor: string | null;
+  /**
+   * The Bradley-Terry fit over the games of the scenarios that are not flagged (`ratedScenarios`). The per-scenario
+   * parts hold those scenarios only; `global` is empty when every scenario is flagged (not estimable).
+   */
   fit: BtFit;
   ci: BtCi;
+  /** One entry per scenario with decided games, sorted by id. */
+  scenarioFlags: ScenarioFlag[];
+  /** The scenarios whose games went into the fit (k of the `scenarioFlags.length` scenarios). */
+  ratedScenarios: string[];
+  /**
+   * Global strength (logit scale) of every rated bot as [lowest, highest] over the fits at ridge x0.25, x1 and x4:
+   * how much the prior alone moves it.
+   */
+  ridgeRange: Record<string, [number, number]>;
+  /** Set when `ridgeRange` of some bot is wider than its bootstrap interval, i.e. the rating is dominated by the prior; else null. */
+  ridgeWarning: string | null;
+  /** Why the anchor is not the one asked for, or what else limits the rating; else null. */
+  ratingNote: string | null;
   /** Scenario -> side -> mean fraction of achieved goals. */
   progress: Record<string, Record<string, number>>;
   /** Key of the heuristic variant R1 was evaluated for; null when R1 was not evaluated. */
@@ -96,6 +156,18 @@ export interface LeaderboardOptions {
 const R1_HARD_LOWER = 0.75;
 const R1_EASY_UPPER = 0.1;
 const R1_HARD_SCENARIOS_NEEDED = 7;
+/** Fewest decided easy-side games for which 0 losses can pass: wilson(0, 35).hi <= 0.10 < wilson(0, 34).hi. */
+export const R1_MIN_EASY_DECIDED = 35;
+/** A scenario needs this many decided games before it is flagged (below it nothing is claimed either way). */
+export const MIN_FLAG_GAMES = 10;
+/** The dominant side of a scenario is "determined" when its win share has a Wilson lower bound of at least this. */
+const SIDE_DETERMINED_LOWER = 0.95;
+/** The two-sided 95% normal quantile. */
+const Z_95 = 1.96;
+/** A bot's win rate on one side needs this many decided games against other bots to enter the discrimination test. */
+export const MIN_BOT_SIDE_GAMES = 10;
+/** The ridge multipliers of the sensitivity refits (the prior weaker and stronger than the default). */
+const RIDGE_FACTORS = [0.25, 4];
 /** A side is "hard" when it loses at least this share of the decided random-vs-random games. */
 const HARD_SIDE_LOSS_SHARE = 0.6;
 /** Fewest decided random-vs-random games needed to name a hard side; below it both sides count as hard. */
@@ -218,12 +290,18 @@ interface HvrTally {
 function r1Tally(records: RecordSummary[], heuristic: string, keyOf: Keyer) {
   const sides = new Set<string>();
   const rvrLosses = new Map<string, number>();
+  const sideWins = new Map<string, number>();
   let rvrDecided = 0;
+  let decided = 0;
   const hvr = new Map<string, HvrTally>();
   for (const rec of records) {
     for (const side of Object.keys(rec.bots)) sides.add(side);
     const [first, second] = canonicalEntries(rec, keyOf);
     const winner = decidedWinner(rec);
+    if (winner !== null) {
+      decided += 1;
+      sideWins.set(winner, (sideWins.get(winner) ?? 0) + 1);
+    }
     if (first.id === RANDOM && second.id === RANDOM) {
       if (winner === null) continue;
       rvrDecided += 1;
@@ -239,12 +317,13 @@ function r1Tally(records: RecordSummary[], heuristic: string, keyOf: Keyer) {
     else if (winner === r.side) acc.losses += 1;
     hvr.set(h.side, acc);
   }
-  return { sides: [...sides].sort(cmp), rvrLosses, rvrDecided, hvr };
+  return { sides: [...sides].sort(cmp), rvrLosses, rvrDecided, hvr, sideWins, decided };
 }
 
 function r1Row(scenarioId: string, records: RecordSummary[], heuristic: string, keyOf: Keyer): R1Row {
-  const { sides, rvrLosses, rvrDecided, hvr } = r1Tally(records, heuristic, keyOf);
+  const { sides, rvrLosses, rvrDecided, hvr, sideWins, decided } = r1Tally(records, heuristic, keyOf);
   const tally = (side: string): HvrTally => hvr.get(side) ?? { n: 0, wins: 0, losses: 0 };
+  const games = [...hvr.values()].reduce((sum, t) => sum + t.n, 0);
   const hardStat = (side: string): { wins: number; n: number; lo: number } => {
     const t = tally(side);
     return { wins: t.wins, n: t.n, lo: wilson(t.wins, t.n).lo };
@@ -258,16 +337,27 @@ function r1Row(scenarioId: string, records: RecordSummary[], heuristic: string, 
     let easy: R1Row['easy'] = null;
     if (easySide !== null) {
       const t = tally(easySide);
-      const decided = t.wins + t.losses;
-      easy = { losses: t.losses, n: decided, hi: wilson(t.losses, decided).hi, undecided: t.n - decided };
+      const decidedEasy = t.wins + t.losses;
+      easy = { losses: t.losses, n: decidedEasy, hi: wilson(t.losses, decidedEasy).hi, undecided: t.n - decidedEasy };
     }
-    return { scenarioId, hardSide, easySide, hard: hardStat(hardSide), easy };
+    const wins = sideWins.get(hardSide) ?? 0;
+    return { scenarioId, hardSide, easySide, hard: hardStat(hardSide), easy, games, hardSideWon: { wins, n: decided }, feasible: wins > 0 };
   }
   // No clearly hard side: both sides count as hard, so the weaker one decides.
   const weakest = sides
     .map(hardStat)
     .reduce<{ wins: number; n: number; lo: number } | null>((w, s) => (w === null || s.lo < w.lo ? s : w), null);
-  return { scenarioId, hardSide: null, easySide: null, hard: weakest ?? { wins: 0, n: 0, lo: 0 }, easy: null };
+  const leastWon = sides.length === 0 ? 0 : Math.min(...sides.map((side) => sideWins.get(side) ?? 0));
+  return {
+    scenarioId,
+    hardSide: null,
+    easySide: null,
+    hard: weakest ?? { wins: 0, n: 0, lo: 0 },
+    easy: null,
+    games,
+    hardSideWon: { wins: leastWon, n: decided },
+    feasible: sides.length > 0 && leastWon > 0,
+  };
 }
 
 /** True when the row passes the easy check; a balanced scenario with heuristic games passes vacuously. */
@@ -275,6 +365,15 @@ function easyOk(r: R1Row): boolean {
   return r.easy ? r.easy.hi <= R1_EASY_UPPER : r.hardSide === null && (r.hard?.n ?? 0) > 0;
 }
 
+/**
+ * The R1 verdict. The states are decided in this order, and `reasons` lists every one that applies:
+ *  - INCOMPLETE: an R1 scenario has no heuristic-vs-random games at all (it was not played).
+ *  - UNDERPOWERED: a scenario with an easy side has fewer than `R1_MIN_EASY_DECIDED` decided easy-side games, so
+ *    even 0 losses cannot reach a Wilson upper bound of `R1_EASY_UPPER`.
+ *  - INCONCLUSIVE: fewer than `R1_HARD_SCENARIOS_NEEDED` scenarios are feasible (their hard side is won by somebody
+ *    in the data), so no bot could pass: the scenarios, not the bot, are the limit.
+ *  - otherwise PASS when the thresholds hold, else FAIL.
+ */
 function r1Verdict(records: RecordSummary[], heuristic: string, keyOf: Keyer): R1Verdict | null {
   const byScenario = new Map<string, RecordSummary[]>();
   for (const rec of records) {
@@ -284,16 +383,113 @@ function r1Verdict(records: RecordSummary[], heuristic: string, keyOf: Keyer): R
     byScenario.set(rec.scenarioId, list);
   }
   const rows = R1_SCENARIOS.map((id) => r1Row(id, byScenario.get(id) ?? [], heuristic, keyOf));
-  const anyGame = [...byScenario.values()].some((list) =>
-    list.some((rec) => {
-      const [x, y] = canonicalEntries(rec, keyOf);
-      return (x.bot === heuristic && y.id === RANDOM) || (y.bot === heuristic && x.id === RANDOM);
-    }),
-  );
+  const anyGame = rows.some((r) => r.games > 0);
   if (!anyGame) return null;
   const hardPass = rows.filter((r) => r.hard !== null && r.hard.lo >= R1_HARD_LOWER).length;
   const easyPass = rows.filter(easyOk).length;
-  return { rows, hardPass, easyPass, pass: hardPass >= R1_HARD_SCENARIOS_NEEDED && easyPass === rows.length };
+  const feasibleRows = rows.filter((r) => r.feasible).length;
+
+  const reasons: string[] = [];
+  const missing = rows.filter((r) => r.games === 0).map((r) => r.scenarioId);
+  if (missing.length > 0) reasons.push(`no heuristic-vs-random games in ${missing.join(', ')}`);
+  const thin = rows.filter((r) => r.easy !== null && r.easy.n < R1_MIN_EASY_DECIDED && r.games > 0);
+  if (thin.length > 0) {
+    reasons.push(`fewer than ${R1_MIN_EASY_DECIDED} decided easy-side games in ${thin.map((r) => `${r.scenarioId} (${r.easy?.n ?? 0})`).join(', ')}`);
+  }
+  if (feasibleRows < R1_HARD_SCENARIOS_NEEDED) {
+    reasons.push(`only ${feasibleRows} of ${rows.length} scenarios have a hard side that anyone ever wins (${R1_HARD_SCENARIOS_NEEDED} needed)`);
+  }
+  let state: R1State;
+  if (missing.length > 0) state = 'INCOMPLETE';
+  else if (thin.length > 0) state = 'UNDERPOWERED';
+  else if (feasibleRows < R1_HARD_SCENARIOS_NEEDED) state = 'INCONCLUSIVE';
+  else {
+    state = hardPass >= R1_HARD_SCENARIOS_NEEDED && easyPass === rows.length ? 'PASS' : 'FAIL';
+    reasons.length = 0;
+  }
+  return { rows, hardPass, easyPass, feasibleRows, state, reasons, pass: state === 'PASS' };
+}
+
+interface Tally {
+  wins: number;
+  n: number;
+}
+
+/** Two-sided pooled two-proportion z-test at 95%: do the two win rates differ? Equal and all-or-nothing rates do not. */
+function ratesDiffer(x: Tally, y: Tally): boolean {
+  const pooled = (x.wins + y.wins) / (x.n + y.n);
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / x.n + 1 / y.n));
+  return se > 0 && Math.abs(x.wins / x.n - y.wins / y.n) / se >= Z_95;
+}
+
+/**
+ * Per-scenario discriminability, over the decided games of each scenario (every pairing, self-play included for the
+ * side counts; the bot test uses games against other bots only):
+ *  - `side-determined`: the other side never won, or the dominant side's win share has a Wilson lower bound of at least
+ *    0.95 (the same side wins whoever plays, so the games say nothing about the bots).
+ *  - `non-discriminating`: for each side take every bot's win rate on that side against OTHER bots (at least
+ *    `MIN_BOT_SIDE_GAMES` decided games); the scenario discriminates when on some side two bots differ in that rate
+ *    (pooled two-proportion z-test, |z| >= 1.96). It is flagged when no side does, and at least one side had two
+ *    bots to compare. (Non-overlapping Wilson intervals would be the stricter test: they need a larger difference.)
+ * A scenario with fewer than `MIN_FLAG_GAMES` decided games is never flagged.
+ */
+export function scenarioFlags(records: RecordSummary[], keyOf: Keyer): ScenarioFlag[] {
+  interface Acc {
+    sideWins: Map<string, number>;
+    decided: number;
+    /** side -> bot key -> win rate tally against other bots. */
+    bots: Map<string, Map<string, { wins: number; n: number }>>;
+  }
+  const byScenario = new Map<string, Acc>();
+  for (const rec of records) {
+    const winner = decidedWinner(rec);
+    if (winner === null) continue;
+    let acc = byScenario.get(rec.scenarioId);
+    if (!acc) byScenario.set(rec.scenarioId, (acc = { sideWins: new Map(), decided: 0, bots: new Map() }));
+    acc.decided += 1;
+    acc.sideWins.set(winner, (acc.sideWins.get(winner) ?? 0) + 1);
+    for (const side of Object.keys(rec.bots)) if (!acc.sideWins.has(side)) acc.sideWins.set(side, 0);
+    const [x, y] = canonicalEntries(rec, keyOf);
+    if (x.bot === y.bot) continue;
+    for (const e of [x, y]) {
+      let bySide = acc.bots.get(e.side);
+      if (!bySide) acc.bots.set(e.side, (bySide = new Map()));
+      const t = bySide.get(e.bot) ?? { wins: 0, n: 0 };
+      t.n += 1;
+      if (winner === e.side) t.wins += 1;
+      bySide.set(e.bot, t);
+    }
+  }
+  const out: ScenarioFlag[] = [];
+  for (const scenarioId of [...byScenario.keys()].sort(cmp)) {
+    const acc = byScenario.get(scenarioId) as Acc;
+    const ranked = [...acc.sideWins].sort((p, q) => q[1] - p[1] || cmp(p[0], q[0]));
+    const [dominantSide, dominantWins] = ranked[0] ?? [null, 0];
+    const share = wilson(dominantWins, acc.decided);
+    const enough = acc.decided >= MIN_FLAG_GAMES;
+    const otherWins = acc.decided - dominantWins;
+    const sideDetermined = enough && (otherWins === 0 || share.lo >= SIDE_DETERMINED_LOWER);
+
+    let assessed = false;
+    let discriminates = false;
+    for (const bySide of acc.bots.values()) {
+      const tallies = [...bySide.values()].filter((t) => t.n >= MIN_BOT_SIDE_GAMES);
+      if (tallies.length < 2) continue;
+      assessed = true;
+      for (let i = 0; i < tallies.length && !discriminates; i++) {
+        for (let j = i + 1; j < tallies.length; j++) {
+          if (ratesDiffer(tallies[i] as Tally, tallies[j] as Tally)) {
+            discriminates = true;
+            break;
+          }
+        }
+      }
+    }
+    const nonDiscriminating = enough && assessed && !discriminates;
+    const flag: ScenarioFlagKind | null = sideDetermined ? 'side-determined' : nonDiscriminating ? 'non-discriminating' : null;
+    out.push({ scenarioId, decided: acc.decided, dominantSide, dominantWins, dominantShare: share, flag, excluded: flag !== null });
+  }
+  return out;
 }
 
 /** Resolves the anchor (a key or an id) among the rated bot keys. */
@@ -355,13 +551,47 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
   );
   for (const cell of matrix) cell.wilson = wilson(cell.winsA, cell.games);
 
+  const flags = scenarioFlags(records, keyOf);
+  const excluded = new Set(flags.filter((f) => f.excluded).map((f) => f.scenarioId));
+  const kept = rated.filter((g) => !excluded.has(g.scenarioId));
+  const ratedScenarios = flags.filter((f) => !f.excluded).map((f) => f.scenarioId);
+
   let fit = emptyFit();
   let ci: BtCi = { global: {}, perScenarioSide: {} };
   let anchor: string | null = null;
+  let ratingNote: string | null = null;
+  const ridgeRange: Record<string, [number, number]> = {};
+  let ridgeWarning: string | null = null;
   if (rated.length > 0) {
-    anchor = resolveAnchor(sortedUnique(rated.flatMap((g) => [g.botA, g.botB])), keyIds, opts);
-    fit = fitBradleyTerry(rated, { anchor });
-    ci = bootstrapBt(rated, { anchor }, opts.resamples ?? DEFAULT_RESAMPLES);
+    // The anchor is validated against every rated game, so a bad one is an error whatever the flags are.
+    const requested = resolveAnchor(sortedUnique(rated.flatMap((g) => [g.botA, g.botB])), keyIds, opts);
+    if (kept.length > 0) {
+      const keptKeys = sortedUnique(kept.flatMap((g) => [g.botA, g.botB]));
+      let chosen = requested;
+      if (!keptKeys.includes(requested)) {
+        // An anchor that plays only in flagged scenarios cannot anchor the fit: use the first bot that is rated, and say so.
+        chosen = keptKeys[0] as string;
+        ratingNote = `The anchor "${requested}" plays only in scenarios that are left out of the rating (see "Scenario flags"); "${chosen}" is the anchor (Elo 1000) instead.`;
+      }
+      anchor = chosen;
+      fit = fitBradleyTerry(kept, { anchor: chosen });
+      ci = bootstrapBt(kept, { anchor: chosen }, opts.resamples ?? DEFAULT_RESAMPLES);
+      // Prior sensitivity: the same global fit with a weaker and a stronger ridge.
+      const refits = RIDGE_FACTORS.map((factor) => fitBradleyTerry(kept, { anchor: chosen, ridge: DEFAULT_RIDGE * factor }).global);
+      const wide: string[] = [];
+      for (const bot of Object.keys(fit.global)) {
+        const values = [fit.global[bot] ?? 0, ...refits.map((g) => g[bot] ?? 0)];
+        const range: [number, number] = [Math.min(...values), Math.max(...values)];
+        ridgeRange[bot] = range;
+        const interval = ci.global[bot];
+        if (interval && range[1] - range[0] > interval[1] - interval[0] + 1e-9) wide.push(bot);
+      }
+      if (wide.length > 0) {
+        ridgeWarning =
+          `The global Elo of ${wide.join(', ')} moves by more than its bootstrap interval when the prior strength changes (ridge x${RIDGE_FACTORS.join(' to x')}): ` +
+          'the rating is dominated by the prior, not by the games.';
+      }
+    }
   } else if (opts.anchor !== undefined) {
     throw new Error(`anchor "${opts.anchor}" does not occur in the rated games`);
   }
@@ -402,6 +632,11 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
     anchor,
     fit,
     ci,
+    scenarioFlags: flags,
+    ratedScenarios,
+    ridgeRange,
+    ridgeWarning,
+    ratingNote,
     progress: meanProgress(records),
     r1Bot: r1 === null ? null : r1Bot,
     r1Note,
@@ -425,38 +660,62 @@ const elo = (r: number): string => toElo(r).toFixed(0);
 
 const paramsText = (b: LeaderboardBot): string => `v${b.version} ${JSON.stringify(b.params)}`;
 
+const DASH = '\u2014';
+
 function ratingTable(d: LeaderboardData): Block {
+  const rated = Object.keys(d.fit.global).sort((x, y) => (d.fit.global[y] ?? 0) - (d.fit.global[x] ?? 0) || cmp(x, y));
+  // Bots without a global rating (they play only in scenarios that are left out) come last, with a dash.
+  const ids = [...rated, ...d.bots.map((b) => b.key).filter((k) => !(k in d.fit.global))];
   const bySpec = new Map(d.bots.map((b) => [b.key, b]));
-  const ids = Object.keys(d.fit.global).sort((x, y) => (d.fit.global[y] ?? 0) - (d.fit.global[x] ?? 0) || cmp(x, y));
   const rows = ids.map((key) => {
-    const r = d.fit.global[key] ?? 0;
-    const interval = d.ci.global[key];
     const spec = bySpec.get(key);
+    const r = d.fit.global[key];
+    const interval = d.ci.global[key];
+    const range = d.ridgeRange[key];
     return [
       key,
       spec?.name ?? key,
       spec ? paramsText(spec) : '-',
-      elo(r),
-      interval ? `${elo(interval[0])} to ${elo(interval[1])}` : '-',
-      r.toFixed(3),
+      r === undefined ? DASH : elo(r),
+      interval ? `${elo(interval[0])} to ${elo(interval[1])}` : DASH,
+      range ? `${elo(range[0])} to ${elo(range[1])}` : DASH,
+      r === undefined ? DASH : r.toFixed(3),
     ];
   });
-  return { kind: 'table', head: ['Bot', 'Name', 'Params', 'Elo', 'Elo 95% CI', 'Logit r'], rows };
+  return { kind: 'table', head: ['Bot', 'Name', 'Params', 'Elo', 'Elo 95% CI', 'Elo range, prior x0.25 to x4', 'Logit r'], rows };
 }
+
+const flagOf = (d: LeaderboardData, scenarioId: string): ScenarioFlag | undefined => d.scenarioFlags.find((f) => f.scenarioId === scenarioId);
 
 function sideRatingTable(d: LeaderboardData): Block {
   const rows: string[][] = [];
+  const left = new Set(d.scenarioFlags.filter((f) => f.excluded).map((f) => f.scenarioId));
   for (const scenario of Object.keys(d.fit.perScenarioSide).sort(cmp)) {
+    if (left.has(scenario)) continue;
     const byBot = d.fit.perScenarioSide[scenario] ?? {};
     for (const bot of Object.keys(byBot).sort(cmp)) {
       for (const side of Object.keys(byBot[bot] ?? {}).sort(cmp)) {
         const r = byBot[bot]?.[side] ?? 0;
         const interval = d.ci.perScenarioSide[scenario]?.[bot]?.[side];
-        rows.push([scenario, bot, side, elo(r), interval ? `${elo(interval[0])} to ${elo(interval[1])}` : '-']);
+        rows.push([scenario, bot, side, elo(r), interval ? `${elo(interval[0])} to ${elo(interval[1])}` : '-', '']);
       }
     }
   }
-  return { kind: 'table', head: ['Scenario', 'Bot', 'Side', 'Elo', 'Elo 95% CI'], rows };
+  // A flagged scenario has no rating: its (bot, side) pairs are listed with a dash and the reason.
+  for (const scenario of [...left].sort(cmp)) {
+    const pairs = new Set<string>();
+    for (const c of d.matrix) {
+      if (c.scenarioId !== scenario) continue;
+      pairs.add(`${c.botA}\u0000${c.sideA}`);
+      pairs.add(`${c.botB}\u0000${c.sideB}`);
+    }
+    for (const pair of [...pairs].sort(cmp)) {
+      const [bot, side] = pair.split('\u0000') as [string, string];
+      rows.push([scenario, bot, side, DASH, DASH, flagOf(d, scenario)?.flag ?? '']);
+    }
+  }
+  rows.sort((x, y) => cmp(x[0] ?? '', y[0] ?? '') || cmp(x[1] ?? '', y[1] ?? '') || cmp(x[2] ?? '', y[2] ?? ''));
+  return { kind: 'table', head: ['Scenario', 'Bot', 'Side', 'Elo', 'Elo 95% CI', 'Note'], rows };
 }
 
 function pairTable(d: LeaderboardData): Block {
@@ -505,14 +764,31 @@ function selfPlayTable(d: LeaderboardData): Block | null {
 }
 
 function scenarioTable(d: LeaderboardData): Block {
-  const ids = sortedUnique([...Object.keys(d.fit.sideAdvantage), ...Object.keys(d.progress)]);
+  const ids = sortedUnique([...Object.keys(d.fit.sideAdvantage), ...Object.keys(d.progress), ...d.scenarioFlags.map((f) => f.scenarioId)]);
   const fmt = (rec: Record<string, number> | undefined, f: (x: number) => string): string =>
     Object.entries(rec ?? {})
       .sort(([x], [y]) => cmp(x, y))
       .map(([side, v]) => `${side}: ${f(v)}`)
       .join(', ') || '-';
-  const rows = ids.map((id) => [id, fmt(d.fit.sideAdvantage[id], signed), fmt(d.progress[id], pct)]);
+  // The side term of a flagged scenario is not a measurement of a side advantage: the games are decided by the side alone.
+  const advantage = (id: string): string => {
+    const flag = flagOf(d, id)?.flag;
+    return flag !== null && flag !== undefined ? flag : fmt(d.fit.sideAdvantage[id], signed);
+  };
+  const rows = ids.map((id) => [id, advantage(id), fmt(d.progress[id], pct)]);
   return { kind: 'table', head: ['Scenario', 'Side advantage (logit)', 'Mean goals achieved'], rows };
+}
+
+function flagTable(d: LeaderboardData): Block {
+  const rows = d.scenarioFlags.map((f) => [
+    f.scenarioId,
+    String(f.decided),
+    f.dominantSide ?? '-',
+    f.dominantSide === null ? '-' : `${f.dominantWins}/${f.decided} ${pct(f.dominantShare.p)} (${pct(f.dominantShare.lo)} to ${pct(f.dominantShare.hi)})`,
+    f.flag ?? '-',
+    f.excluded ? 'no' : 'yes',
+  ]);
+  return { kind: 'table', head: ['Scenario', 'Decided games', 'Dominant side', 'Dominant side wins (Wilson 95%)', 'Flag', 'In the global rating'], rows };
 }
 
 function r1Blocks(d: LeaderboardData): Block[] {
@@ -528,23 +804,43 @@ function r1Blocks(d: LeaderboardData): Block[] {
   blocks.push({
     kind: 'para',
     text:
-      `R1 verdict: ${r1.pass ? 'PASS' : 'FAIL'} for ${d.r1Bot ?? HEURISTIC} against random. Hard side (the side that loses random vs random): heuristic win rate Wilson lower bound >= ${R1_HARD_LOWER} ` +
+      `R1 verdict: ${r1.state} for ${d.r1Bot ?? HEURISTIC} against random. ` +
+      `PASS or FAIL judge the bot: hard side (the side that loses random vs random): heuristic win rate Wilson lower bound >= ${R1_HARD_LOWER} ` +
       `in at least ${R1_HARD_SCENARIOS_NEEDED} of ${r1.rows.length} scenarios (got ${r1.hardPass}); easy side: heuristic loss Wilson upper bound <= ${R1_EASY_UPPER} ` +
       `in ${r1.rows.length} of ${r1.rows.length} (got ${r1.easyPass}; balanced scenarios have no easy side and count as passing). ` +
-      `A hard side needs at least ${MIN_RVR_DECIDED} decided random-vs-random games. This verdict is informational: M1 is complete regardless of the thresholds.`,
+      `A hard side needs at least ${MIN_RVR_DECIDED} decided random-vs-random games. ` +
+      `The other states say the data cannot judge: INCOMPLETE (an R1 scenario has no heuristic-vs-random games), ` +
+      `UNDERPOWERED (a scenario with an easy side has fewer than ${R1_MIN_EASY_DECIDED} decided easy-side games, so even 0 losses stays above the ${R1_EASY_UPPER} limit), ` +
+      `INCONCLUSIVE (fewer than ${R1_HARD_SCENARIOS_NEEDED} of ${r1.rows.length} scenarios have a hard side that any pairing ever won in these records, so no bot could pass; got ${r1.feasibleRows}); ` +
+      `they are decided in that order. This verdict is informational: M1 is complete regardless of the thresholds.`,
   });
-  const rows = r1.rows.map((r) => [
-    r.scenarioId,
-    r.hardSide ?? 'both',
-    r.hard ? `${r.hard.wins}/${r.hard.n} (lo ${pct(r.hard.lo)})` : '-',
-    r.easySide ?? '-',
-    r.easy ? `${r.easy.losses}/${r.easy.n} (hi ${pct(r.easy.hi)}), ${r.easy.undecided} undecided` : '-',
-    r.hard && r.hard.lo >= R1_HARD_LOWER ? 'yes' : 'no',
-    r.easy === null && r.hardSide === null && easyOk(r) ? 'n/a' : easyOk(r) ? 'yes' : 'no',
-  ]);
+  if (r1.reasons.length > 0) blocks.push({ kind: 'para', text: `Why ${r1.state}: ${r1.reasons.join('; ')}.`, warn: r1.state !== 'INCONCLUSIVE' });
+  const rows = r1.rows.map((r) => {
+    const won = r.hardSideWon;
+    const rate = won.n > 0 ? ` (${pct(won.wins / won.n)})` : '';
+    return [
+      r.scenarioId,
+      r.hardSide ?? 'both',
+      r.hard ? `${r.hard.wins}/${r.hard.n} (lo ${pct(r.hard.lo)})` : '-',
+      r.easySide ?? '-',
+      r.easy ? `${r.easy.losses}/${r.easy.n} (hi ${pct(r.easy.hi)}), ${r.easy.undecided} undecided` : '-',
+      `${r.feasible ? 'yes' : 'no'}: ${won.wins}/${won.n}${rate}${r.hardSide === null ? ' (weaker side)' : ''}`,
+      r.hard && r.hard.lo >= R1_HARD_LOWER ? 'yes' : 'no',
+      r.easy === null && r.hardSide === null && easyOk(r) ? 'n/a' : easyOk(r) ? 'yes' : 'no',
+    ];
+  });
   blocks.push({
     kind: 'table',
-    head: ['Scenario', 'Hard side', 'Heuristic wins (hard)', 'Easy side', 'Heuristic losses (easy, decided games)', 'Hard ok', 'Easy ok'],
+    head: [
+      'Scenario',
+      'Hard side',
+      'Heuristic wins (hard)',
+      'Easy side',
+      'Heuristic losses (easy, decided games)',
+      'Hard side won by any pairing (wins/decided games)',
+      'Hard ok',
+      'Easy ok',
+    ],
     rows,
   });
   return blocks;
@@ -568,13 +864,34 @@ function blocks(d: LeaderboardData): Block[] {
     });
   }
   out.push({ kind: 'heading', text: 'Rating' });
+  const flagged = d.scenarioFlags.filter((f) => f.excluded);
+  if (d.scenarioFlags.length > 0) {
+    const k = d.ratedScenarios.length;
+    out.push({
+      kind: 'para',
+      text:
+        `Rating based on ${k} of ${d.scenarioFlags.length} scenarios (${d.ratedScenarios.join(', ') || DASH}).` +
+        (flagged.length > 0
+          ? ` Left out because their games do not separate the bots: ${flagged.map((f) => `${f.scenarioId} (${f.flag})`).join(', ')}; see "Scenario flags".`
+          : ''),
+    });
+  }
+  if (d.scenarioFlags.length > 0 && d.ratedScenarios.length === 0) {
+    out.push({
+      kind: 'para',
+      warn: true,
+      text: 'WARNING: the global Elo is not estimable: every scenario with decided games is flagged, so these games carry no information about the strength of the bots.',
+    });
+  }
+  if (d.ratingNote !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ratingNote}` });
+  if (d.ridgeWarning !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ridgeWarning}` });
   if (d.anchor !== null) out.push({ kind: 'para', text: `Anchor (Elo 1000): ${d.anchor}.` });
   out.push(ratingTable(d));
   out.push({ kind: 'heading', text: 'Rating by scenario and side' }, sideRatingTable(d));
   out.push({ kind: 'heading', text: 'Head to head' }, pairTable(d), { kind: 'subheading', text: 'Per scenario and side' }, cellTable(d));
   const self = selfPlayTable(d);
   if (self) out.push({ kind: 'subheading', text: 'Self-play side balance' }, self);
-  out.push({ kind: 'heading', text: 'Scenarios' }, scenarioTable(d));
+  out.push({ kind: 'heading', text: 'Scenarios' }, scenarioTable(d), { kind: 'subheading', text: 'Scenario flags' }, flagTable(d));
   out.push(...r1Blocks(d));
   return out;
 }

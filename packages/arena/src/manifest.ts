@@ -26,10 +26,16 @@ function mean(xs: number[]): number {
   return xs.reduce((s, x) => s + x, 0) / xs.length;
 }
 
-/** Per-scenario Elo of a bot: its rating in each scenario, averaged over the sides it played. */
+/**
+ * Per-scenario Elo of a bot: its rating in each scenario, averaged over the sides it played. A scenario that is flagged
+ * (`side-determined` or `non-discriminating`, see `LeaderboardData.scenarioFlags`) is left out: its numbers are the
+ * prior, not a measurement, and the game's bot picker would show them as if they were.
+ */
 function perScenario(d: LeaderboardData, key: string): Record<string, number> {
   const out: Record<string, number> = {};
+  const flagged = new Set(d.scenarioFlags.filter((f) => f.excluded).map((f) => f.scenarioId));
   for (const scenario of Object.keys(d.fit.perScenarioSide).sort()) {
+    if (flagged.has(scenario)) continue;
     const bySide = Object.values(d.fit.perScenarioSide[scenario]?.[key] ?? {}).filter(Number.isFinite);
     const r = bySide.length > 0 ? mean(bySide) : d.fit.perScenario[scenario]?.[key];
     if (r !== undefined && Number.isFinite(r)) out[scenario] = toElo(r);

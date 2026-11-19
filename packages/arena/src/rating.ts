@@ -54,7 +54,10 @@ export interface BtCi {
   perScenarioSide: Record<string, Record<string, Record<string, [number, number]>>>;
 }
 
-const DEFAULT_OPTIONS: BtOptions = { ridge: 0.5, anchor: 'random' };
+/** The default strength of the ridge prior (logit scale). */
+export const DEFAULT_RIDGE = 0.5;
+
+const DEFAULT_OPTIONS: BtOptions = { ridge: DEFAULT_RIDGE, anchor: 'random' };
 
 /**
  * Non-anchor global strengths get a very weak ridge (this fraction of `ridge`) purely so that a

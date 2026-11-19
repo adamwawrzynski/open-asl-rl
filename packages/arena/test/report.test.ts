@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { buildManifest } from '../src/manifest';
 import { wilson } from '../src/rating';
-import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from '../src/report';
+import {
+  MIN_FLAG_GAMES,
+  R1_MIN_EASY_DECIDED,
+  buildLeaderboard,
+  renderHtml,
+  renderMarkdown,
+  type LeaderboardData,
+  type LeaderboardOptions,
+} from '../src/report';
 import { R1_SCENARIOS } from '../src/tasks';
 import { fakeRecord, fakeSeries } from './fixtures';
 
@@ -137,7 +146,7 @@ describe('R1 verdict', () => {
     expect(row?.easy).toBeNull();
   });
 
-  it('counts scenarios without data as failing', () => {
+  it('is INCOMPLETE, not FAIL, when R1 scenarios have no games', () => {
     const records = R1_SCENARIOS.slice(0, 5).flatMap((scenarioId) => [
       ...fakeSeries(scenarioId, 'random', 'random', 100, (i) => (i % 5 === 0 ? 'b' : 'a')),
       ...fakeSeries(scenarioId, 'heuristic', 'random', 100, () => 'a'),
@@ -146,7 +155,87 @@ describe('R1 verdict', () => {
     const r1 = build(records).r1;
     expect(r1?.hardPass).toBe(5);
     expect(r1?.easyPass).toBe(5);
+    expect(r1?.state).toBe('INCOMPLETE');
     expect(r1?.pass).toBe(false);
+    expect(r1?.reasons.join(' ')).toContain(R1_SCENARIOS[5]);
+    expect(r1?.rows.filter((r) => r.games === 0)).toHaveLength(5);
+    expect(renderMarkdown(build(records))).toContain('R1 verdict: INCOMPLETE');
+  });
+});
+
+/**
+ * Ten R1 scenarios. In each, side b is hard (random loses 100 of 100 random-vs-random games on it unless `hardWon`
+ * says some pairing wins it); the heuristic plays `easyN` games on the easy side a against random and wins them all.
+ */
+function r1Set(o: { easyN?: number; hardWon?: (id: string) => boolean } = {}) {
+  const easyN = o.easyN ?? 100;
+  return R1_SCENARIOS.flatMap((id) => {
+    const won = o.hardWon?.(id) ?? true;
+    return [
+      ...fakeSeries(id, 'random', 'random', 100, (i) => (won && i % 5 === 0 ? 'b' : 'a')),
+      ...fakeSeries(id, 'heuristic', 'random', easyN, () => 'a'),
+      ...fakeSeries(id, 'random', 'heuristic', 100, () => (won ? 'b' : 'a')),
+    ];
+  });
+}
+
+describe('R1 states', () => {
+  it('PASS and FAIL judge the bot once the data can', () => {
+    expect(build(r1Set()).r1?.state).toBe('PASS');
+    expect(build(r1Records(false)).r1?.state).toBe('FAIL');
+    expect(build(r1Set()).r1?.reasons).toEqual([]);
+  });
+
+  it('is UNDERPOWERED when an easy side has fewer than 35 decided games, and the boundary is exact', () => {
+    expect(wilson(0, R1_MIN_EASY_DECIDED).hi).toBeLessThanOrEqual(0.1);
+    expect(wilson(0, R1_MIN_EASY_DECIDED - 1).hi).toBeGreaterThan(0.1);
+    const at34 = build(r1Set({ easyN: R1_MIN_EASY_DECIDED - 1 })).r1;
+    expect(at34?.state).toBe('UNDERPOWERED');
+    expect(at34?.reasons.join(' ')).toContain('34');
+    expect(build(r1Set({ easyN: R1_MIN_EASY_DECIDED })).r1?.state).toBe('PASS');
+  });
+
+  it('is INCONCLUSIVE when fewer than 7 scenarios have a hard side that anyone wins', () => {
+    const six = new Set(R1_SCENARIOS.slice(0, 6));
+    const r1 = build(r1Set({ hardWon: (id) => six.has(id) })).r1;
+    expect(r1?.state).toBe('INCONCLUSIVE');
+    expect(r1?.feasibleRows).toBe(6);
+    expect(r1?.pass).toBe(false);
+    expect(r1?.rows.filter((r) => !r.feasible)).toHaveLength(4);
+    expect(r1?.rows.find((r) => !r.feasible)?.hardSideWon).toEqual({ wins: 0, n: 300 });
+    const seven = new Set(R1_SCENARIOS.slice(0, 7));
+    expect(build(r1Set({ hardWon: (id) => seven.has(id) })).r1?.state).not.toBe('INCONCLUSIVE');
+  });
+
+  it('shows the feasibility of the hard side per row, counting self-play and every pairing', () => {
+    const id = R1_SCENARIOS[0] as string;
+    // Only a self-play game ever wins the hard side b.
+    const records = [
+      ...fakeSeries(id, 'random', 'random', 100, () => 'a'),
+      ...fakeSeries(id, 'heuristic', 'heuristic', 40, (i) => (i === 0 ? 'b' : 'a')),
+      ...fakeSeries(id, 'heuristic', 'random', 40, () => 'a'),
+    ];
+    const d = build(records);
+    const row = d.r1?.rows[0];
+    expect(row?.hardSide).toBe('b');
+    expect(row?.hardSideWon).toEqual({ wins: 1, n: 180 });
+    expect(row?.feasible).toBe(true);
+    const md = renderMarkdown(d);
+    expect(md).toContain('Hard side won by any pairing');
+    expect(md).toContain('yes: 1/180');
+  });
+
+  it('puts INCOMPLETE before UNDERPOWERED before INCONCLUSIVE and lists every reason', () => {
+    const records = R1_SCENARIOS.slice(0, 5).flatMap((id) => [
+      ...fakeSeries(id, 'random', 'random', 100, () => 'a'),
+      ...fakeSeries(id, 'heuristic', 'random', 10, () => 'a'),
+    ]);
+    const r1 = build(records).r1;
+    expect(r1?.state).toBe('INCOMPLETE');
+    expect(r1?.reasons).toHaveLength(3);
+    const md = renderMarkdown(build(records));
+    expect(md).toContain('Why INCOMPLETE');
+    expect(md).toContain('UNDERPOWERED (a scenario with an easy side has fewer than 35');
   });
 });
 
@@ -159,7 +248,8 @@ describe('renderMarkdown', () => {
     for (const id of R1_SCENARIOS) expect(md).toContain(id);
     expect(md).toContain('PASS');
     expect(md).toContain('informational');
-    expect(md).not.toContain('WARNING');
+    // These records are perfectly separated (the heuristic wins every game), so the prior warning is expected; the fit itself converged.
+    expect(md).not.toContain('did not converge');
   });
 
   it('states when R1 could not be evaluated and shows FAIL on failure', () => {
@@ -259,8 +349,8 @@ describe('bot variants', () => {
 
   it('refuses an ambiguous anchor id', () => {
     const records = [
-      ...fakeSeries('sk-s7', 'heuristic', 'random', 6, () => 'a', { specs: { b: { paramsHash: 'r1r1r1r1' } } }),
-      ...fakeSeries('sk-s7', 'heuristic', 'random', 6, () => 'a', { specs: { b: { paramsHash: 'r2r2r2r2' } } }),
+      ...fakeSeries('sk-s7', 'heuristic', 'random', 6, (i) => (i % 2 === 0 ? 'a' : 'b'), { specs: { b: { paramsHash: 'r1r1r1r1' } } }),
+      ...fakeSeries('sk-s7', 'heuristic', 'random', 6, (i) => (i % 2 === 0 ? 'a' : 'b'), { specs: { b: { paramsHash: 'r2r2r2r2' } } }),
     ];
     expect(() => build(records)).toThrow(/ambiguous anchor/);
     expect(build(records, { anchor: 'random@1#r1r1r1r1' }).anchor).toBe('random@1#r1r1r1r1');
@@ -335,5 +425,154 @@ describe('report sections', () => {
     const md = renderMarkdown(d);
     expect(md).toContain('a\\|b');
     expect(md).not.toMatch(/\| a\|b \|/);
+  });
+});
+
+/** Bots alpha, beta, gamma in every ordered pairing, `perCell` games each; `winner(i)` decides each game. */
+function roundRobin(scenarioId: string, perCell: number, winner: (i: number, a: string, b: string) => 'a' | 'b') {
+  const bots = ['alpha', 'beta', 'gamma'];
+  return bots.flatMap((x) =>
+    bots.filter((y) => y !== x).flatMap((y) => fakeSeries(scenarioId, x, y, perCell, (i) => winner(i, x, y))),
+  );
+}
+
+const STRENGTH: Record<string, number> = { alpha: 3, beta: 2, gamma: 1 };
+/** The stronger bot wins every game, on whichever side it plays: a scenario that separates the bots. */
+const skilled = (_i: number, x: string, y: string): 'a' | 'b' => ((STRENGTH[x] ?? 0) > (STRENGTH[y] ?? 0) ? 'a' : 'b');
+
+describe('scenario flags', () => {
+  const flagOf = (d: LeaderboardData, id: string) => d.scenarioFlags.find((f) => f.scenarioId === id);
+
+  it('flags a scenario as side-determined when the other side never won', () => {
+    const d = build(roundRobin('sk-x', 10, () => 'a'));
+    expect(flagOf(d, 'sk-x')).toMatchObject({ flag: 'side-determined', excluded: true, dominantSide: 'a', dominantWins: 60, decided: 60 });
+  });
+
+  it('flags a scenario as side-determined when the dominant side has a Wilson lower bound >= 0.95', () => {
+    // 3 of 300 games go to the other side: not "never", but the lower bound of 297/300 is above 0.95.
+    const d = build(roundRobin('sk-x', 50, (i, x, y) => (x === 'alpha' && y === 'beta' && i < 3 ? 'b' : 'a')));
+    const f = flagOf(d, 'sk-x');
+    expect(f?.dominantWins).toBe(297);
+    expect(f?.dominantShare.lo).toBeGreaterThanOrEqual(0.95);
+    expect(f?.flag).toBe('side-determined');
+  });
+
+  it('does not flag a lopsided scenario whose dominant lower bound is below 0.95 and that still separates the bots', () => {
+    // alpha and beta lose a few games, so the dominant share is about 0.93 and the bots still differ.
+    const d = build(roundRobin('sk-x', 50, (i, x, y) => (STRENGTH[x]! > STRENGTH[y]! ? 'a' : i < 40 ? 'a' : 'b')));
+    expect(flagOf(d, 'sk-x')?.flag).toBeNull();
+  });
+
+  it('never flags with fewer than MIN_FLAG_GAMES decided games', () => {
+    const d = build(fakeSeries('sk-x', 'alpha', 'beta', MIN_FLAG_GAMES - 1, () => 'a'));
+    expect(flagOf(d, 'sk-x')).toMatchObject({ flag: null, excluded: false });
+    expect(build(fakeSeries('sk-x', 'alpha', 'beta', MIN_FLAG_GAMES, () => 'a')).scenarioFlags[0]?.flag).toBe('side-determined');
+  });
+
+  it('flags a scenario as non-discriminating when no bot does better than another on any side', () => {
+    // Side a wins 3 of every 4 games whoever plays: lopsided, but not deterministic, and the bots do not matter.
+    const d = build(roundRobin('sk-x', 40, (i) => (i % 4 === 3 ? 'b' : 'a')));
+    expect(flagOf(d, 'sk-x')).toMatchObject({ flag: 'non-discriminating', excluded: true });
+  });
+
+  it('does not flag a scenario in which the stronger bot wins', () => {
+    const d = build(roundRobin('sk-x', 20, skilled));
+    expect(flagOf(d, 'sk-x')).toMatchObject({ flag: null, excluded: false });
+  });
+
+  it('cannot judge discrimination without two bots with enough games on a side', () => {
+    const d = build(fakeSeries('sk-x', 'alpha', 'beta', 40, (i) => (i % 4 === 3 ? 'b' : 'a')));
+    expect(flagOf(d, 'sk-x')?.flag).toBeNull();
+  });
+
+  it('leaves flagged scenarios out of the global fit but keeps them in the raw tables', () => {
+    const good = roundRobin('sk-good', 20, skilled);
+    // A scenario decided by the side, in which the ranking is the opposite of the real strength.
+    const trap = roundRobin('sk-trap', 20, () => 'a');
+    const d = build([...good, ...trap]);
+    const alone = build(good);
+    expect(d.ratedScenarios).toEqual(['sk-good']);
+    expect(d.scenarioFlags.map((f) => [f.scenarioId, f.flag])).toEqual([
+      ['sk-good', null],
+      ['sk-trap', 'side-determined'],
+    ]);
+    expect(d.fit.global).toEqual(alone.fit.global);
+    expect(Object.keys(d.fit.perScenarioSide)).toEqual(['sk-good']);
+    // Head to head still shows every game.
+    expect(d.matrix.filter((c) => c.scenarioId === 'sk-trap')).toHaveLength(6);
+    expect(d.games).toBe(good.length + trap.length);
+
+    const md = renderMarkdown(d);
+    expect(md).toContain('Rating based on 1 of 2 scenarios (sk-good).');
+    expect(md).toContain('sk-trap (side-determined)');
+    expect(md).toContain('### Scenario flags');
+    // Per-scenario Elo and side advantage of the flagged scenario are not numbers.
+    expect(md).toMatch(/\| sk-trap \| alpha \| a \| — \| — \| side-determined \|/);
+    expect(md).toMatch(/\| sk-trap \| side-determined \|/);
+    expect(md).not.toMatch(/\| sk-trap \| alpha \| a \| \d/);
+    expect(md).toMatch(/\| sk-good \| alpha \| a \| \d+ \|/);
+    const html = renderHtml(d);
+    expect(html).toContain('side-determined');
+    expect(html).toContain('Rating based on 1 of 2 scenarios');
+  });
+
+  it('says the global Elo is not estimable when every scenario is flagged', () => {
+    const d = build([...roundRobin('sk-a', 20, () => 'a'), ...roundRobin('sk-b', 20, () => 'b')]);
+    expect(d.ratedScenarios).toEqual([]);
+    expect(d.fit.global).toEqual({});
+    expect(d.anchor).toBeNull();
+    expect(d.ridgeRange).toEqual({});
+    const md = renderMarkdown(d);
+    expect(md).toContain('Rating based on 0 of 2 scenarios');
+    expect(md).toContain('not estimable');
+    expect(md).toMatch(/\| alpha \| alpha \| v1 \{\} \| — \|/);
+    expect(buildManifest(d, { baseUrl: 'http://127.0.0.1:1' }).bots.every((b) => b.rating === undefined)).toBe(true);
+  });
+
+  it('keeps an explicit anchor that plays in no rated scenario out of the way and says so', () => {
+    const good = roundRobin('sk-good', 20, skilled);
+    // gamma-only anchor "delta" plays only in a flagged scenario.
+    const trap = fakeSeries('sk-trap', 'delta', 'alpha', 20, () => 'a').concat(fakeSeries('sk-trap', 'alpha', 'delta', 20, () => 'a'));
+    const d = build([...good, ...trap], { anchor: 'delta' });
+    expect(d.anchor).not.toBe('delta');
+    expect(d.ratingNote).toContain('"delta"');
+    expect(renderMarkdown(d)).toContain('WARNING: The anchor "delta"');
+    expect(() => build([...good, ...trap], { anchor: 'nobody' })).toThrow(/anchor "nobody"/);
+  });
+
+  it('omits flagged scenarios from rating.perScenario of the manifest', () => {
+    const d = build([...roundRobin('sk-good', 20, skilled), ...roundRobin('sk-trap', 20, () => 'a')]);
+    const m = buildManifest(d, { baseUrl: 'http://127.0.0.1:8787' });
+    for (const b of m.bots) expect(Object.keys(b.rating?.perScenario ?? {})).toEqual(['sk-good']);
+  });
+});
+
+describe('ridge sensitivity', () => {
+  it('reports the range of the global rating over a weaker and a stronger prior, containing the estimate', () => {
+    const d = build(roundRobin('sk-good', 20, skilled));
+    for (const [bot, r] of Object.entries(d.fit.global)) {
+      const range = d.ridgeRange[bot]!;
+      expect(range[0]).toBeLessThanOrEqual(r);
+      expect(range[1]).toBeGreaterThanOrEqual(r);
+    }
+    expect(d.ridgeRange['beta']![1]).toBeGreaterThan(d.ridgeRange['beta']![0]);
+    expect(renderMarkdown(d)).toContain('Elo range, prior x0.25 to x4');
+  });
+
+  it('warns when the range is wider than the bootstrap interval (perfect separation is all prior)', () => {
+    const d = build(roundRobin('sk-good', 20, skilled));
+    expect(d.ridgeWarning).toContain('dominated by the prior');
+    expect(renderMarkdown(d)).toContain('WARNING: The global Elo of');
+    expect(renderHtml(d)).toContain('class="warn"');
+  });
+
+  it('does not warn when the games pin the ratings down', () => {
+    // Noisy results: the stronger bot wins 3 of 4 games, so the strengths are finite and well determined.
+    const d = build(
+      roundRobin('sk-good', 400, (i, x, y) => ((STRENGTH[x]! > STRENGTH[y]! ? i % 4 !== 3 : i % 4 === 3) ? 'a' : 'b')),
+      { resamples: 60 },
+    );
+    expect(d.scenarioFlags[0]?.flag).toBeNull();
+    expect(d.ridgeWarning).toBeNull();
   });
 });
