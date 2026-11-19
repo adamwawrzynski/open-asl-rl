@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { paramsHash, rngFor, type BotManifest, type BotRuntime, type BotSession } from '@asl/bots';
+import { isRecord, paramsHash, rngFor, type BotManifest, type BotRuntime, type BotSession } from '@asl/bots';
 import { PLAYABLE_SCENARIOS, applyBalance, engineFor, scenarioById } from '@asl/content';
 import { deepEqual, type Action, type GameState, type SideId } from '@asl/engine';
 import { BOT_ID_PATTERN } from './manifest';
@@ -60,8 +60,6 @@ class HttpError extends Error {
     super(message);
   }
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function str(body: Record<string, unknown>, field: string, max = 1000): string {
   const v = body[field];

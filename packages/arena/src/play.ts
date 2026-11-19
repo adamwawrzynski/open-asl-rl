@@ -1,4 +1,4 @@
-import { decide, remoteBot, resolveBot, rngFor, type BotRuntime, type BotSession } from '@asl/bots';
+import { REMOTE_PREFIX, decide, remoteBot, resolveBot, rngFor, type BotRuntime, type BotSession } from '@asl/bots';
 import { applyBalance, newGame, rulesetFor, scenarioById } from '@asl/content';
 import { hashValue, type Action, type GameState, type LoggedEvent, type SideId } from '@asl/engine';
 import { observeVictory } from '@asl/rules';
@@ -46,9 +46,6 @@ function scenarioFor(task: GameTask) {
   if (!base) throw new Error(`unknown scenario ${task.scenarioId}`);
   return task.balance.length > 0 ? applyBalance(base, task.balance) : base;
 }
-
-/** Bot specs with this prefix name a bot served over HTTP: `remote:<base URL>` (see `@asl/bots` `remoteBot`). */
-export const REMOTE_PREFIX = 'remote:';
 
 /** What identifies a bot in a task key and in the run: id, version and a hash of its parameters. */
 export function botFingerprint(bot: BotRuntime): string {

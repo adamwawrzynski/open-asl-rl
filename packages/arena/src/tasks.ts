@@ -1,8 +1,8 @@
-import { BOTS, resolveBot, type BotRuntime } from '@asl/bots';
+import { BOTS, REMOTE_PREFIX, resolveBot, type BotRuntime } from '@asl/bots';
 import { PLAYABLE_SCENARIOS, scenarioById } from '@asl/content';
 import { scenarioRuleset } from '@asl/rules';
 import type { SideId } from '@asl/engine';
-import { REMOTE_PREFIX, taskKey, type GameTask } from './play';
+import { taskKey, type GameTask } from './play';
 import type { LosMode } from './record';
 
 /** A matchup request: every pair of the bots plays every scenario, `games` times per pair and side assignment. */

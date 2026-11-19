@@ -3,7 +3,7 @@ import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkEndpointUrl, findBot, type BotLevel, type BotRuntime } from '@asl/bots';
+import { REMOTE_PREFIX, checkEndpointUrl, findBot, type BotLevel, type BotRuntime } from '@asl/bots';
 import { rulesetFor, scenarioById } from '@asl/content';
 import { buildManifest } from './manifest';
 import { MlflowClient, logRunSafely, type RunArtifact, type RunSummary } from './mlflow';
@@ -12,7 +12,7 @@ import { serveBots } from './serve';
 import { collectEnv, collectGit, newRunId, toRunRef, type RunManifest } from './provenance';
 import { readRecords, verifyRecord, type GameRecord, type LosMode, type RecordMode } from './record';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
-import { REMOTE_PREFIX, botFingerprint, resolveSpec, type GameTask } from './play';
+import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
 
 /** Where the CLI writes; `env` stands in for `process.env` (tests pass their own). */
