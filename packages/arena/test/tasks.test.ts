@@ -81,8 +81,32 @@ describe('expandTasks', () => {
     expect(() => expandTasks(spec({ bots: ['random', 'no-such-bot'] }))).toThrow('unknown bot "no-such-bot"');
   });
 
-  it('lets remote bot ids through (resolved by a later task)', () => {
+  it('lets remote bot ids through (the caller resolves them)', () => {
     expect(() => expandTasks(spec({ scenarios: ['sk-s7'], bots: ['remote:http://localhost:1'], games: 2 }))).not.toThrow();
+  });
+
+  it('plays a remote bot only where its resolved runtime supports the side', () => {
+    const url = 'remote:http://127.0.0.1:1/picky';
+    const s7 = scenarioById('sk-s7')!;
+    const none: BotRuntime = { ...randomBot, supports: () => false };
+    const firstSideOnly: BotRuntime = { ...randomBot, supports: (_s, side) => side === s7.sides[0]!.side };
+    const plan = (runtimes: Record<string, BotRuntime>) => expandTasks(spec({ scenarios: ['sk-s7'], bots: ['random', url], games: 2, runtimes }));
+    const withBot = (tasks: ReturnType<typeof plan>) => tasks.filter((t) => Object.values(t.bots).includes(url));
+    expect(withBot(plan({}))).toHaveLength(6); // unknown runtime: assumed to play every side
+    expect(withBot(plan({ [url]: none }))).toHaveLength(0);
+    // Only the assignment that puts the remote bot on the first side (against random) survives: 1 seed, plain and mirrored.
+    const first = withBot(plan({ [url]: firstSideOnly }));
+    expect(first).toHaveLength(2);
+    expect(first.every((t) => t.bots[s7.sides[0]!.side] === url)).toBe(true);
+  });
+
+  it('takes fingerprints for the keys that `pending` skips', () => {
+    const url = 'remote:http://127.0.0.1:1/x';
+    const tasks = expandTasks(spec({ scenarios: ['sk-s7'], bots: ['random', url], games: 2 }));
+    const prints = { random: 'random@1#h', [url]: 'remote:x@1#h' };
+    const done = new Set([taskKey(tasks[0]!, prints)]);
+    expect(pending(tasks, done, prints)).toHaveLength(tasks.length - 1);
+    expect(() => pending(tasks, done)).toThrow(/fingerprint for remote bot/);
   });
 
   it('rejects an unknown scenario id', () => {

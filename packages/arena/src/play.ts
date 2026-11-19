@@ -1,4 +1,4 @@
-import { decide, resolveBot, rngFor, type BotRuntime, type BotSession } from '@asl/bots';
+import { decide, remoteBot, resolveBot, rngFor, type BotRuntime, type BotSession } from '@asl/bots';
 import { applyBalance, newGame, rulesetFor, scenarioById } from '@asl/content';
 import { hashValue, type Action, type GameState, type LoggedEvent, type SideId } from '@asl/engine';
 import { observeVictory } from '@asl/rules';
@@ -30,6 +30,12 @@ export interface PlayOptions {
   maxSteps?: number;
   /** A checkpoint is written every this many actions (and always at the last one). Default 50. */
   checkpointEvery?: number;
+  /**
+   * Fingerprints (`botFingerprint`) by bot spec, as the caller keyed the task with. A bot that resolves to another
+   * fingerprint than the one given fails the game, so a record never disagrees with its key. Without it the key is
+   * built from the bots the game resolved.
+   */
+  fingerprints?: Record<string, string>;
 }
 
 const DEFAULT_MAX_STEPS = 6000;
@@ -41,16 +47,39 @@ function scenarioFor(task: GameTask) {
   return task.balance.length > 0 ? applyBalance(base, task.balance) : base;
 }
 
-/** What identifies a bot in a task key: id, version and a hash of its parameters. */
-function botPrint(bot: BotRuntime): string {
+/** Bot specs with this prefix name a bot served over HTTP: `remote:<base URL>` (see `@asl/bots` `remoteBot`). */
+export const REMOTE_PREFIX = 'remote:';
+
+/** What identifies a bot in a task key and in the run: id, version and a hash of its parameters. */
+export function botFingerprint(bot: BotRuntime): string {
   return `${bot.id}@${bot.version}#${bot.describe().paramsHash}`;
+}
+
+/**
+ * The bot a spec names: `remote:<URL>` connects to the bot served there (one `/describe` request), anything else is
+ * a registered bot id (`resolveBot`). Specs are plain strings, so they travel to worker threads, which resolve them
+ * again for themselves.
+ */
+export async function resolveSpec(spec: string): Promise<BotRuntime> {
+  return spec.startsWith(REMOTE_PREFIX) ? remoteBot(spec.slice(REMOTE_PREFIX.length)) : resolveBot(spec);
+}
+
+/** The fingerprint a task key uses for `spec`: the supplied one, else a local bot's own. A remote bot needs one. */
+function fingerprintOf(spec: string, fingerprints: Record<string, string> | undefined): string {
+  const given = fingerprints !== undefined && Object.hasOwn(fingerprints, spec) ? fingerprints[spec] : undefined;
+  if (given !== undefined) return given;
+  if (spec.startsWith(REMOTE_PREFIX)) throw new Error(`fingerprint for remote bot ${spec} required`);
+  return botFingerprint(resolveBot(spec));
 }
 
 /**
  * Identifies a game task: a hash of its canonical fields, the scenario's rules version and the fingerprint of each
  * bot (`id@version#paramsHash`). Two tasks with one key play the same game, so a resumed run can skip finished keys.
+ * `fingerprints` maps bot specs to fingerprints; a local bot without an entry is resolved from the registry, a remote
+ * one (which cannot be resolved synchronously) must have one. A remote bot is identified by its fingerprint alone,
+ * so a key does not depend on the address it was served from.
  */
-export function taskKey(task: GameTask): string {
+export function taskKey(task: GameTask, fingerprints?: Record<string, string>): string {
   const scenario = scenarioFor(task);
   return hashValue({
     scenarioId: task.scenarioId,
@@ -61,7 +90,10 @@ export function taskKey(task: GameTask): string {
     rulesVersion: rulesetFor(scenario).versionHash,
     bots: Object.entries(task.bots)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([side, botId]) => [side, botId, botPrint(resolveBot(botId))]),
+      .map(([side, spec]) => {
+        const print = fingerprintOf(spec, fingerprints);
+        return [side, spec.startsWith(REMOTE_PREFIX) ? print : spec, print];
+      }),
   });
 }
 
@@ -81,7 +113,6 @@ function progressOf(observations: ReturnType<typeof observeVictory>, sides: Side
 export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameRecord> {
   const started = performance.now();
   const scenario = scenarioFor(task);
-  const key = taskKey(task);
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
   const every = opts.checkpointEvery ?? DEFAULT_CHECKPOINT_EVERY;
   const seed = gameSeed(task);
@@ -89,18 +120,38 @@ export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameR
   const { engine } = game;
   const sides = [...game.state.sides];
 
+  const resolved = new Map<SideId, BotRuntime>();
+  const prints: Record<string, string> = {};
+  for (const side of sides) {
+    const spec = task.bots[side];
+    if (spec === undefined) throw new Error(`no bot given for side ${side}`);
+    const bot = await resolveSpec(spec);
+    const print = botFingerprint(bot);
+    const expected = opts.fingerprints?.[spec];
+    if (expected !== undefined && expected !== print) throw new Error(`bot ${spec} is now ${print}, but the run was keyed with ${expected}`);
+    resolved.set(side, bot);
+    prints[spec] = print;
+  }
+  const key = taskKey(task, { ...prints, ...opts.fingerprints });
+
   const bots = {} as Record<SideId, BotSpec>;
   const sessions = new Map<SideId, BotSession>();
   const rands = new Map<SideId, () => number>();
   const opened: BotSession[] = [];
   try {
     for (const side of sides) {
-      const botId = task.bots[side];
-      if (botId === undefined) throw new Error(`no bot given for side ${side}`);
-      const bot = resolveBot(botId);
+      const spec = task.bots[side]!;
+      const bot = resolved.get(side)!;
       if (!bot.supports(scenario, side)) throw new Error(`bot ${bot.id} does not support side ${side} of ${task.scenarioId}`);
       const d = bot.describe();
-      bots[side] = { id: bot.id, version: bot.version, name: bot.name, params: d.params, paramsHash: d.paramsHash };
+      bots[side] = {
+        id: bot.id,
+        version: bot.version,
+        name: bot.name,
+        params: d.params,
+        paramsHash: d.paramsHash,
+        ...(spec.startsWith(REMOTE_PREFIX) ? { endpoint: spec.slice(REMOTE_PREFIX.length) } : {}),
+      };
       const session = await bot.start({ scenario, side, engine, seed: task.seed });
       opened.push(session);
       sessions.set(side, session);

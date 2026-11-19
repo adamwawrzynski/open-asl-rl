@@ -202,7 +202,9 @@ describe('arena CLI usage errors', () => {
   it('rejects an unknown scenario', () => usage(['run', '--bots', 'random', '--scenarios', 'sk-s7,nope', '--out', '<out>'], /unknown scenario "nope"/));
   it('rejects duplicate bots', () => usage(['run', '--bots', 'random,pass,random', '--scenarios', 'sk-s7', '--out', '<out>'], /duplicate bot "random"/));
   it('rejects an unknown bot', () => usage(['run', '--bots', 'random,nobody', '--scenarios', 'sk-s7', '--out', '<out>'], /unknown bot "nobody"/));
-  it('rejects remote bots', () => usage(['run', '--bots', 'random,remote:http://x', '--scenarios', 'sk-s7', '--out', '<out>'], /remote bots are not supported yet/));
+  it('rejects a remote bot at a plain-http address that is not local', () =>
+    usage(['run', '--bots', 'random,remote:http://example.com/x', '--scenarios', 'sk-s7', '--out', '<out>'], /bad remote bot "remote:http:\/\/example.com\/x".*plain http/));
+  it('rejects a remote bot that has no address', () => usage(['run', '--bots', 'random,remote:nonsense', '--scenarios', 'sk-s7', '--out', '<out>'], /bad remote bot "remote:nonsense".*not a valid URL/));
   it('rejects an odd game count', () => usage(['run', '--bots', 'random', '--scenarios', 'sk-s7', '--games', '3', '--out', '<out>'], /even/));
   it('rejects a bad --record mode', () => usage(['run', '--bots', 'random', '--scenarios', 'sk-s7', '--record', 'all', '--out', '<out>'], /--record/));
   it('rejects a bad --workers value', () => usage(['run', '--bots', 'random', '--scenarios', 'sk-s7', '--workers', '0', '--out', '<out>'], /--workers/));

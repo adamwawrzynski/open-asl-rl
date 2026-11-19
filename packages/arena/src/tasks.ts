@@ -1,8 +1,8 @@
-import { BOTS, resolveBot } from '@asl/bots';
+import { BOTS, resolveBot, type BotRuntime } from '@asl/bots';
 import { PLAYABLE_SCENARIOS, scenarioById } from '@asl/content';
 import { scenarioRuleset } from '@asl/rules';
 import type { SideId } from '@asl/engine';
-import { taskKey, type GameTask } from './play';
+import { REMOTE_PREFIX, taskKey, type GameTask } from './play';
 import type { LosMode } from './record';
 
 /** A matchup request: every pair of the bots plays every scenario, `games` times per pair and side assignment. */
@@ -14,6 +14,11 @@ export interface MatchupSpec {
   los: LosMode;
   seedPrefix: string;
   balance?: string[];
+  /**
+   * The bots behind remote specs (`remote:<URL>`), resolved by the caller: only a pair whose bots support their side is
+   * played. A remote spec without an entry is assumed to support every side (the game then fails if it does not).
+   */
+  runtimes?: Record<string, BotRuntime>;
 }
 
 /** Ids of the playable scenarios that use the starter-kit ruleset. */
@@ -21,9 +26,6 @@ export const ALL_STARTER_KIT: string[] = PLAYABLE_SCENARIOS.filter((s) => scenar
 
 /** The scenarios of the first evaluation round. */
 export const R1_SCENARIOS: string[] = ['sk-s7', 'sk-s8', 'sk-s18', 'sk-s19', 'sk-s29', 'sk-s31', 'lma-6', 'lma-7', 'lma-9', 'demo-crossroads'];
-
-/** Bot ids with this prefix name a remote bot; they are resolved by a later task, so the registry cannot vouch for them. */
-const REMOTE_PREFIX = 'remote:';
 
 /** `resolveBot` falls back to the random bot for unknown ids, which would silently mislabel a result: refuse them here. */
 function assertKnownBot(id: string): void {
@@ -51,7 +53,11 @@ export function expandTasks(spec: MatchupSpec): GameTask[] {
     if (!first || !second) throw new Error(`scenario "${scenarioId}" does not have two sides`);
     const sides: [SideId, SideId] = [first.side, second.side];
 
-    const supported = (botId: string, side: SideId): boolean => botId.startsWith(REMOTE_PREFIX) || resolveBot(botId).supports(scenario, side);
+    const supported = (botId: string, side: SideId): boolean => {
+      if (!botId.startsWith(REMOTE_PREFIX)) return resolveBot(botId).supports(scenario, side);
+      const runtime = spec.runtimes?.[botId];
+      return runtime === undefined || runtime.supports(scenario, side);
+    };
 
     for (let i = 0; i < spec.bots.length; i++) {
       for (let j = i; j < spec.bots.length; j++) {
@@ -79,7 +85,7 @@ export function expandTasks(spec: MatchupSpec): GameTask[] {
   return tasks;
 }
 
-/** The tasks whose key is not in `done`, so a resumed run plays only what is left. */
-export function pending(tasks: GameTask[], done: Set<string>): GameTask[] {
-  return tasks.filter((t) => !done.has(taskKey(t)));
+/** The tasks whose key (built with `fingerprints`, see `taskKey`) is not in `done`, so a resumed run plays only what is left. */
+export function pending(tasks: GameTask[], done: Set<string>, fingerprints?: Record<string, string>): GameTask[] {
+  return tasks.filter((t) => !done.has(taskKey(t, fingerprints)));
 }

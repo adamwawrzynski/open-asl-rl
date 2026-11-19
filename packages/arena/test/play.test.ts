@@ -1,6 +1,6 @@
 import { BOTS, randomBot, type BotRuntime } from '@asl/bots';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { playGame, taskKey, type GameTask, type PlayOptions } from '../src/play';
+import { botFingerprint, playGame, resolveSpec, taskKey, type GameTask, type PlayOptions } from '../src/play';
 import type { RunRef } from '../src/provenance';
 import { verifyRecord, type GameRecord } from '../src/record';
 
@@ -139,5 +139,52 @@ describe('taskKey', () => {
   it('depends on the scenario and the balance', () => {
     expect(taskKey(task({ scenarioId: 'sk-s8' }))).not.toBe(taskKey(task()));
     expect(taskKey(task({ balance: ['ge'] }))).not.toBe(taskKey(task()));
+  });
+});
+
+describe('taskKey with fingerprints', () => {
+  const prints = { random: botFingerprint(randomBot), pass: botFingerprint(BOTS['pass']!) };
+
+  it('takes the fingerprints given instead of resolving the bots', () => {
+    const base = task();
+    expect(taskKey(base, prints)).toBe(taskKey(base));
+    expect(taskKey(base, { ...prints, pass: 'pass@2#other' })).not.toBe(taskKey(base));
+  });
+
+  it('falls back to the registry for a local bot without an entry', () => {
+    expect(taskKey(task(), { random: prints.random })).toBe(taskKey(task()));
+  });
+
+  it('refuses a remote bot without a fingerprint, with a clear message', () => {
+    const t = task({ bots: { am: 'random', ge: 'remote:http://127.0.0.1:1/x' } as GameTask['bots'] });
+    expect(() => taskKey(t)).toThrow('fingerprint for remote bot remote:http://127.0.0.1:1/x required');
+    expect(() => taskKey(t, prints)).toThrow(/fingerprint for remote bot/);
+  });
+
+  it('keys a remote bot by its fingerprint, not by the address it is served from', () => {
+    const at = (url: string): GameTask => task({ bots: { am: 'random', ge: `remote:${url}` } as GameTask['bots'] });
+    const f = (url: string, print: string) => ({ ...prints, [`remote:${url}`]: print });
+    const a = taskKey(at('http://127.0.0.1:1/x'), f('http://127.0.0.1:1/x', 'remote:x@1#h'));
+    expect(taskKey(at('http://127.0.0.1:2/x'), f('http://127.0.0.1:2/x', 'remote:x@1#h'))).toBe(a);
+    expect(taskKey(at('http://127.0.0.1:1/x'), f('http://127.0.0.1:1/x', 'remote:x@2#h'))).not.toBe(a);
+  });
+});
+
+describe('resolveSpec and botFingerprint', () => {
+  it('resolves a plain spec through the registry', async () => {
+    expect(await resolveSpec('random')).toBe(randomBot);
+  });
+
+  it('fingerprints a bot as id@version#paramsHash', () => {
+    const d = randomBot.describe();
+    expect(botFingerprint(randomBot)).toBe(`random@${randomBot.version}#${d.paramsHash}`);
+  });
+
+  it('rejects a remote spec that cannot be reached, naming the address', async () => {
+    await expect(resolveSpec('remote:http://127.0.0.1:1/nobody')).rejects.toThrow(/127\.0\.0\.1:1\/nobody/);
+  });
+
+  it('fails a game whose bot no longer matches the fingerprint it was keyed with', async () => {
+    await expect(playGame(task(), { ...OPTS, fingerprints: { pass: 'pass@9#stale' } })).rejects.toThrow(/keyed with pass@9#stale/);
   });
 });

@@ -7,3 +7,5 @@ export * from './rating';
 export * from './report';
 export * from './mlflow';
 export { main as arenaMain, type CliIo } from './cli';
+export * from './manifest';
+export * from './serve';

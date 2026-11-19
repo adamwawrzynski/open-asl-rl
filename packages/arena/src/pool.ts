@@ -17,6 +17,12 @@ export interface PoolOptions {
   run: RunRef;
   record: RecordMode;
   maxSteps?: number;
+  /**
+   * Fingerprints (`botFingerprint`) of the bot specs the tasks use, as the caller resolved them. Task keys, and so
+   * resuming, are built from them; they are the only way to key a task with a remote bot. Workers resolve the specs
+   * again and fail a game whose bot no longer matches.
+   */
+  fingerprints?: Record<string, string>;
   /** Called after each task settles (written or failed) with the number settled in this run and the number to play. */
   onProgress?(done: number, total: number): void;
   /** Records per file before the writer moves on to the next one. Default 2000. */
@@ -70,9 +76,9 @@ export function doneKeys(outDir: string): Set<string> {
 }
 
 /** The key of a task; one that cannot be keyed (an unknown scenario) gets a stand-in, and fails in the worker as it should. */
-function keyOf(task: GameTask): string {
+function keyOf(task: GameTask, fingerprints: Record<string, string> | undefined): string {
   try {
-    return taskKey(task);
+    return taskKey(task, fingerprints);
   } catch {
     return `unkeyed:${hashValue(task)}`;
   }
@@ -135,7 +141,7 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
   const queue: { task: GameTask; key: string }[] = [];
   const seen = new Set<string>();
   for (const task of tasks) {
-    const key = keyOf(task);
+    const key = keyOf(task, opts.fingerprints);
     if (done.has(key)) result.skipped++;
     else if (!seen.has(key)) {
       seen.add(key);
@@ -147,7 +153,12 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
 
   mkdirSync(opts.outDir, { recursive: true });
   const writer = new RotatingWriter(opts.outDir, opts.recordsPerFile ?? RECORDS_PER_FILE);
-  const playOpts: PlayOptions = { run: opts.run, record: opts.record, ...(opts.maxSteps !== undefined ? { maxSteps: opts.maxSteps } : {}) };
+  const playOpts: PlayOptions = {
+    run: opts.run,
+    record: opts.record,
+    ...(opts.maxSteps !== undefined ? { maxSteps: opts.maxSteps } : {}),
+    ...(opts.fingerprints !== undefined ? { fingerprints: opts.fingerprints } : {}),
+  };
   const script = opts.workerScript ?? new URL('./worker.ts', import.meta.url);
   // Every worker ever started, so a failed run can stop them all; `exited` settles when the thread is gone.
   const started: { worker: Worker; exited: Promise<void> }[] = [];

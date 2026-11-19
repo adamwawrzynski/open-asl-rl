@@ -3,14 +3,17 @@ import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkEndpointUrl, findBot, type BotLevel, type BotRuntime } from '@asl/bots';
 import { rulesetFor, scenarioById } from '@asl/content';
 import { scenarioRuleset } from '@asl/rules';
+import { buildManifest } from './manifest';
 import { MlflowClient, logRunSafely, type RunArtifact, type RunSummary } from './mlflow';
 import { runTasks } from './pool';
+import { serveBots } from './serve';
 import { collectEnv, collectGit, newRunId, toRunRef, type RunManifest } from './provenance';
 import { readRecords, verifyRecord, type GameRecord, type LosMode, type RecordMode } from './record';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
-import type { GameTask } from './play';
+import { REMOTE_PREFIX, botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
 
 /** Where the CLI writes; `env` stands in for `process.env` (tests pass their own). */
@@ -18,6 +21,8 @@ export interface CliIo {
   stdout: { write(s: string): unknown };
   stderr: { write(s: string): unknown; isTTY?: boolean };
   env?: Record<string, string | undefined>;
+  /** Ends `arena serve` (which otherwise runs until SIGINT or SIGTERM); tests pass their own. */
+  signal?: AbortSignal;
 }
 
 /** A bad invocation: reported with exit code 2, before anything is written. */
@@ -63,7 +68,10 @@ Commands:
       done, so a resume with a larger --max-steps does not replay it; use a new --out for that.
       Changing --bots or --scenarios in a reused --out is allowed: the leaderboard and the MLflow
       summary count every record in the --out folder, including those of earlier invocations.
-      Remote bots (remote:...) are not supported yet.
+      A bot may be served over HTTP (see "arena serve"): --bots random,remote:http://127.0.0.1:8787/heuristic.
+      Its address is asked once, here, for the id, version and parameters that identify it (and its games);
+      every worker asks again and fails a game whose bot no longer matches. A remote bot that stops answering
+      fails the games in progress (exit code 1). http: addresses are accepted for localhost only.
 
   arena report --in <dir> [--out <dir>] [--allow-mixed] [--anchor <bot>] [--r1-bot <key>]
       Reads every games-*.jsonl.gz of <dir> and writes leaderboard.md and leaderboard.html
@@ -76,6 +84,18 @@ Commands:
   arena export --in <dir> --key <key> --out <file> [--standalone]
       Writes one record (found by its key or a unique key prefix) as JSON. With --standalone the
       file also embeds the run manifest and the local diff of the run that played it.
+
+  arena serve --bots <id,id,...> [--port 8787] [--host 127.0.0.1] [--manifest-from <dir> --base-url <url>]
+      Serves registered bots over the remote bot HTTP protocol (v1) at http://<host>:<port>/<id>, until
+      interrupted. --port 0 picks a free port. Anyone who can reach the server can play against the bots;
+      keep the default host unless you mean to expose them. With --manifest-from the leaderboard of a run
+      <dir> is also served at /manifest.json, with each bot's endpoint under --base-url (both are required
+      together).
+
+  arena manifest --in <dir> --base-url <url> --out <file> [--levels id=hard,id=easy] [--allow-mixed] [--anchor <bot>]
+      Writes the bot list of a run's leaderboard (ratings, levels, endpoints under --base-url) as the
+      manifest JSON that the Open ASL bot picker loads. Levels come from --levels, else from the terciles
+      of the rating when at least 3 bots are rated.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -139,7 +159,11 @@ function resolveScenarios(spec: string): string[] {
 
 function resolveBots(spec: string): string[] {
   const ids = list(spec, 'bots');
-  for (const id of ids) if (id.startsWith('remote:')) throw new UsageError(`remote bots are not supported yet: "${id}"`);
+  for (const id of ids) {
+    if (!id.startsWith(REMOTE_PREFIX)) continue;
+    const refused = checkEndpointUrl(id.slice(REMOTE_PREFIX.length));
+    if (refused) throw new UsageError(`bad remote bot "${id}": ${refused}`);
+  }
   return ids;
 }
 
@@ -356,6 +380,16 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   const prev = readPrevManifest(outDir);
   if (!allowMixed) assertCompatibleOut(outDir, before.records, prev, los, scenarios);
 
+  // Specs are resolved once here, for the fingerprints that key the games (and resuming); every worker resolves them
+  // again for itself. A remote bot that cannot be reached is a runtime failure (exit 1), before anything is written.
+  const remoteSpecs = bots.filter((b) => b.startsWith(REMOTE_PREFIX));
+  const runtimes: Record<string, BotRuntime> = {};
+  await Promise.all(remoteSpecs.map(async (spec) => void (runtimes[spec] = await resolveSpec(spec))));
+  // Only now is it known which scenarios a remote bot plays.
+  if (remoteSpecs.length > 0) tasks = expandTasks({ scenarios, bots, games, los, seedPrefix, runtimes });
+  const fingerprints: Record<string, string> = {};
+  for (const spec of bots) fingerprints[spec] = botFingerprint(runtimes[spec] ?? (await resolveSpec(spec)));
+
   const git = collectGit(REPO_ROOT);
   const engineGit = collectGit(ENGINE_DIR);
   const diff = git.diff;
@@ -379,6 +413,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
       out: outDir,
       anchor: anchor ?? null,
       allowMixed,
+      fingerprints,
       mlflow: mlflowUri !== null,
       mlflowTrackingUri: mlflowUri === null ? null : safeUri(mlflowUri),
       tasks: tasks.length,
@@ -397,7 +432,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   }
   writeRunJson(outDir, manifest);
 
-  const todo = pending(tasks, new Set(before.records.map((r) => r.key)));
+  const todo = pending(tasks, new Set(before.records.map((r) => r.key)), fingerprints);
   const skipped = tasks.length - todo.length;
   io.stderr.write(`run ${manifest.id}: ${todo.length} games to play (${skipped} already done) on ${workers} worker(s)\n`);
   let result: Awaited<ReturnType<typeof runTasks>>;
@@ -408,6 +443,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
       run: toRunRef(manifest),
       record,
       maxSteps,
+      fingerprints,
       onProgress: progressPrinter(io),
     });
   } finally {
@@ -564,11 +600,108 @@ async function cmdExport(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+const LEVELS: BotLevel[] = ['easy', 'medium', 'hard'];
+
+/** `id=level,id=level`. */
+function parseLevels(s: string): Record<string, BotLevel> {
+  const out: Record<string, BotLevel> = {};
+  for (const item of s.split(',')) {
+    const [id, level, ...rest] = item.split('=').map((x) => x.trim());
+    if (!id || !level || rest.length > 0 || !(LEVELS as string[]).includes(level)) {
+      throw new UsageError(`--levels must be id=${LEVELS.join('|')},..., got "${item}"`);
+    }
+    out[id] = level as BotLevel;
+  }
+  return out;
+}
+
+function port(v: Values, fallback: number): number {
+  const s = optional(v, 'port');
+  if (s === undefined) return fallback;
+  if (!/^\d+$/.test(s) || Number(s) > 65535) throw new UsageError(`--port must be a number from 0 to 65535, got "${s}"`);
+  return Number(s);
+}
+
+/** The manifest of the leaderboard of the records in `dir`, with a warning for each endpoint a browser would refuse. */
+function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo): ReturnType<typeof buildManifest> {
+  const { records, damaged } = readDir(dir);
+  warnDamaged(io, damaged);
+  if (records.length === 0) throw new Error(`no records in ${dir}`);
+  const opts: LeaderboardOptions = {};
+  if (v['allow-mixed'] === true) opts.allowMixed = true;
+  const anchor = optional(v, 'anchor');
+  if (anchor !== undefined) opts.anchor = anchor;
+  const levelsArg = optional(v, 'levels');
+  const manifest = buildManifest(buildLeaderboard(records, opts), { baseUrl, ...(levelsArg !== undefined ? { levels: parseLevels(levelsArg) } : {}) });
+  for (const b of manifest.bots) {
+    const refused = checkEndpointUrl(b.endpoint);
+    if (refused) io.stderr.write(`warning: ${b.id}: ${refused}\n`);
+  }
+  return manifest;
+}
+
+async function cmdServe(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    bots: { type: 'string' },
+    port: { type: 'string' },
+    host: { type: 'string' },
+    'manifest-from': { type: 'string' },
+    'base-url': { type: 'string' },
+  });
+  const ids = list(required(v, 'bots'), 'bots');
+  const bots = ids.map((id) => {
+    const bot = findBot(id);
+    if (!bot) throw new UsageError(`unknown bot "${id}" (only registered bots can be served)`);
+    return bot;
+  });
+  const from = optional(v, 'manifest-from');
+  const baseUrl = optional(v, 'base-url');
+  if ((from === undefined) !== (baseUrl === undefined)) throw new UsageError('--manifest-from and --base-url go together');
+  const manifest = from !== undefined && baseUrl !== undefined ? manifestOf(resolve(from), baseUrl, {}, io) : undefined;
+
+  const server = await serveBots({ bots, port: port(v, 8787), ...(optional(v, 'host') !== undefined ? { host: optional(v, 'host')! } : {}), ...(manifest ? { manifest } : {}) });
+  io.stdout.write(`serving ${ids.join(', ')} at ${server.url}/<id>${manifest ? ` (manifest: ${server.url}/manifest.json)` : ''}\n`);
+
+  const stop = io.signal ?? stopSignal();
+  if (!stop.aborted) await new Promise<void>((done) => stop.addEventListener('abort', () => done(), { once: true }));
+  await server.close();
+  io.stdout.write('stopped\n');
+  return 0;
+}
+
+/** Aborted by the first SIGINT or SIGTERM. */
+function stopSignal(): AbortSignal {
+  const ctl = new AbortController();
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ctl.abort());
+  return ctl.signal;
+}
+
+async function cmdManifest(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    in: { type: 'string' },
+    'base-url': { type: 'string' },
+    out: { type: 'string' },
+    levels: { type: 'string' },
+    'allow-mixed': { type: 'boolean' },
+    anchor: { type: 'string' },
+  });
+  const inDir = resolve(required(v, 'in'));
+  const baseUrl = required(v, 'base-url');
+  const outFile = resolve(required(v, 'out'));
+  const manifest = manifestOf(inDir, baseUrl, v, io);
+  mkdirSync(dirname(outFile), { recursive: true });
+  writeAtomic(outFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  io.stdout.write(`wrote ${outFile} (${manifest.bots.length} bot${manifest.bots.length === 1 ? '' : 's'})\n`);
+  return 0;
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
   verify: cmdVerify,
   export: cmdExport,
+  serve: cmdServe,
+  manifest: cmdManifest,
 };
 
 /** Runs the arena CLI and returns its exit code: 0 success, 1 runtime failure, 2 bad invocation. */
