@@ -1,0 +1,8 @@
+# local experiment output and tracking data
+experiments/runs/
+experiments/mlflow/
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
