@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { hashValue } from '@asl/engine';
 import { taskKey, type GameTask, type PlayOptions } from './play';
 import type { RunRef } from './provenance';
-import { RecordWriter, readRecords, type GameRecord, type RecordMode } from './record';
+import { RecordWriter, forEachRecord, scanFile, type GameRecord, type RecordMode } from './record';
 import type { WorkerJob } from './worker';
 
 export interface PoolOptions {
@@ -25,8 +25,19 @@ export interface PoolOptions {
   fingerprints?: Record<string, string>;
   /** Called after each task settles (written or failed) with the number settled in this run and the number to play. */
   onProgress?(done: number, total: number): void;
-  /** Records per file before the writer moves on to the next one. Default 2000. */
+  /** Records per file before the writer moves on to the next one. Default 2000 (see also `maxBytesPerFile`). */
   recordsPerFile?: number;
+  /**
+   * Uncompressed bytes per file before the writer moves on to the next one. Default 128 MiB: the web replay page
+   * decompresses a whole file into one string, which V8 caps at about 512 MiB. A record larger than the limit gets a
+   * file of its own.
+   */
+  maxBytesPerFile?: number;
+  /**
+   * The keys that are already played, when the caller has them (`doneKeys`, or the keys of the records it read): the pool
+   * then does not read the output files for them again. Default: read them.
+   */
+  done?: Set<string>;
   /** The worker module to run. Default `./worker.ts`; a test hook for workers that misbehave. */
   workerScript?: URL;
   /** Test hook: the pool counts the worker threads it starts and sees exit, to show that none outlives the run. */
@@ -40,6 +51,8 @@ export interface PoolResult {
 }
 
 const RECORDS_PER_FILE = 2000;
+/** See `PoolOptions.maxBytesPerFile`. */
+export const MAX_BYTES_PER_FILE = 128 * 1024 * 1024;
 
 /**
  * `--import tsx` makes a worker load TypeScript sources and the workspace packages that point at them. A bare `tsx`
@@ -71,7 +84,7 @@ function outputFiles(outDir: string): [number, string][] {
  */
 export function doneKeys(outDir: string): Set<string> {
   const keys = new Set<string>();
-  for (const [, path] of outputFiles(outDir)) for (const r of readRecords(path).records) keys.add(r.key);
+  for (const [, path] of outputFiles(outDir)) forEachRecord(path, (r) => void keys.add(r.key));
   return keys;
 }
 
@@ -84,34 +97,57 @@ function keyOf(task: GameTask, fingerprints: Record<string, string> | undefined)
   }
 }
 
-/** The only writer: appends records to `games-NNNN.jsonl.gz`, continuing the last file and rotating when it is full. */
-class RotatingWriter {
+/**
+ * The only writer: appends records to `games-NNNN.jsonl.gz`. It continues the last file, rotating to the next number
+ * when a file holds `perFile` records or `maxBytes` uncompressed bytes.
+ *
+ * A last file with damage (a run was killed mid-member) is never appended to: the next run starts the next file
+ * number. The web replay decodes a file as one gzip stream and stops at the first damaged member, so records
+ * appended behind damage would be lost there; the damaged file itself is left as it is (the harness's own readers
+ * skip the damage). The last file is only counted (streamed, nothing is parsed), not loaded.
+ */
+export class RotatingWriter {
   private writer: RecordWriter | null = null;
   private closed = false;
   private number: number;
   private count: number;
+  private bytes: number;
+  /** The file to continue is damaged: the next append opens the next number. */
+  private startFresh = false;
 
   constructor(
     private readonly outDir: string,
     private readonly perFile: number,
+    private readonly maxBytes: number = MAX_BYTES_PER_FILE,
   ) {
     const last = outputFiles(outDir).at(-1);
     this.number = last ? last[0] : 0;
-    this.count = last ? readRecords(last[1]).records.length : 0;
+    this.count = 0;
+    this.bytes = 0;
+    if (last) {
+      const scan = scanFile(last[1]);
+      this.count = scan.records;
+      this.bytes = scan.bytes;
+      this.startFresh = scan.truncated;
+    }
   }
 
   append(rec: GameRecord): void {
     // Once closed the run is over: never reopen a file behind the caller's back.
     if (this.closed) throw new Error('RotatingWriter is closed');
-    if (!this.writer || this.count >= this.perFile) {
+    const line = JSON.stringify(rec) + '\n';
+    const size = Buffer.byteLength(line, 'utf8');
+    const full = this.number === 0 || this.startFresh || (this.count > 0 && (this.count >= this.perFile || this.bytes + size > this.maxBytes));
+    if (full) {
       this.writer?.close();
-      if (this.number === 0 || this.count >= this.perFile) {
-        this.number++;
-        this.count = 0;
-      }
-      this.writer = new RecordWriter(join(this.outDir, fileName(this.number)));
+      this.writer = null;
+      this.number++;
+      this.count = 0;
+      this.bytes = 0;
+      this.startFresh = false;
     }
-    this.writer.append(rec);
+    this.writer ??= new RecordWriter(join(this.outDir, fileName(this.number)));
+    this.bytes += this.writer.appendLine(line);
     this.count++;
   }
 
@@ -136,7 +172,7 @@ type WorkerReply = { record: GameRecord } | { error: string };
  * (they are not counted in `skipped`): `written + skipped + failed.length` can be less than `tasks.length`.
  */
 export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> {
-  const done = doneKeys(opts.outDir);
+  const done = opts.done ?? doneKeys(opts.outDir);
   const result: PoolResult = { written: 0, skipped: 0, failed: [] };
   const queue: { task: GameTask; key: string }[] = [];
   const seen = new Set<string>();
@@ -152,7 +188,7 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
   if (total === 0) return result;
 
   mkdirSync(opts.outDir, { recursive: true });
-  const writer = new RotatingWriter(opts.outDir, opts.recordsPerFile ?? RECORDS_PER_FILE);
+  const writer = new RotatingWriter(opts.outDir, opts.recordsPerFile ?? RECORDS_PER_FILE, opts.maxBytesPerFile ?? MAX_BYTES_PER_FILE);
   const playOpts: PlayOptions = {
     run: opts.run,
     record: opts.record,

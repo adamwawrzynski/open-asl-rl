@@ -1,11 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, truncateSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createGunzip } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { GameTask } from '../src/play';
-import { doneKeys, runTasks, type PoolOptions } from '../src/pool';
+import { RotatingWriter, doneKeys, runTasks, type PoolOptions } from '../src/pool';
 import type { RunRef } from '../src/provenance';
-import { readRecords, verifyRecord } from '../src/record';
+import { readRecords, scanFile, verifyRecord } from '../src/record';
+import { fakeRecord } from './fixtures';
 import { expandTasks } from '../src/tasks';
 
 // Worker threads load the TypeScript sources through tsx, and a loaded machine is slow: no timing assertions, generous limits.
@@ -80,7 +82,7 @@ describe('runTasks', () => {
     expect(again.failed).toHaveLength(1);
   }, TIMEOUT);
 
-  it('replays only the game cut by a crash: a file truncated by 10 bytes costs one task', async () => {
+  it('replays only the game cut by a crash: a file truncated by 10 bytes costs one task, and the replay goes to the next file', async () => {
     const all = tasks();
     expect((await runTasks(all, opts())).written).toBe(8);
     const file = join(outDir, 'games-0001.jsonl.gz');
@@ -90,9 +92,14 @@ describe('runTasks', () => {
 
     const third = await runTasks(all, opts());
     expect(third).toEqual({ written: 1, skipped: 7, failed: [] });
-    const read = readRecords(file);
-    expect(read.records).toHaveLength(8);
-    expect(new Set(read.records.map((r) => r.key)).size).toBe(8);
+    // The damaged file is left alone; the replayed game is in a file of its own, where a sequential reader finds it.
+    expect(files()).toEqual(['games-0001.jsonl.gz', 'games-0002.jsonl.gz']);
+    expect(readRecords(file).records).toHaveLength(7);
+    expect(readRecords(join(outDir, 'games-0002.jsonl.gz')).truncated).toBe(false);
+    expect(readRecords(join(outDir, 'games-0002.jsonl.gz')).records).toHaveLength(1);
+    const keys = new Set<string>();
+    for (const f of files()) for (const r of readRecords(join(outDir, f)).records) keys.add(r.key);
+    expect(keys.size).toBe(8);
     expect(doneKeys(outDir).size).toBe(8);
   }, TIMEOUT);
 
@@ -195,5 +202,118 @@ describe('doneKeys', () => {
     expect(doneKeys(join(outDir, 'missing')).size).toBe(0);
     mkdirSync(join(outDir, 'sub'));
     expect(doneKeys(outDir).size).toBe(0);
+  });
+});
+
+/**
+ * Reads a gzip file the way the web replay does: one sequential stream over all members that stops at the first damaged
+ * one, keeping what was decoded before it. Returns the lines read.
+ */
+async function sequentialLines(path: string): Promise<string[]> {
+  const gunzip = createGunzip();
+  const chunks: Buffer[] = [];
+  gunzip.on('data', (c: Buffer) => chunks.push(c));
+  await new Promise<void>((resolve) => {
+    gunzip.on('end', resolve);
+    gunzip.on('error', () => resolve());
+    gunzip.end(readFileSync(path));
+  });
+  return Buffer.concat(chunks)
+    .toString('utf8')
+    .split('\n')
+    .filter((l) => {
+      try {
+        JSON.parse(l);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+}
+
+describe('runTasks with the done keys given', () => {
+  it('uses them instead of reading the output files', async () => {
+    const all = tasks({ games: 2 });
+    expect((await runTasks(all, opts())).written).toBe(2);
+    const keys = doneKeys(outDir);
+    // An empty set says nothing is done, so the games are played again (a caller that passes the set owns its truth).
+    expect((await runTasks(all, opts({ done: new Set() }))).written).toBe(2);
+    expect(await runTasks(all, opts({ done: keys }))).toEqual({ written: 0, skipped: 2, failed: [] });
+  }, TIMEOUT);
+});
+
+describe('RotatingWriter', () => {
+  const rec = (n: number) => fakeRecord({ scenarioId: 'sk-s7', bots: { a: 'random', b: 'pass' }, winner: 'a', seed: `rot-${n}` });
+
+  it('rotates on uncompressed bytes, with the record count as a second limit', () => {
+    const size = Buffer.byteLength(JSON.stringify(rec(0)) + '\n');
+    // Room for two records, never three: a file holds at most two even though perFile would allow ten.
+    const w = new RotatingWriter(outDir, 10, size * 2 + size / 2);
+    for (let i = 0; i < 5; i++) w.append(rec(i));
+    w.close();
+    expect(files()).toEqual(['games-0001.jsonl.gz', 'games-0002.jsonl.gz', 'games-0003.jsonl.gz']);
+    for (const f of files()) expect(scanFile(join(outDir, f)).bytes).toBeLessThanOrEqual(size * 2 + size / 2);
+    expect(files().map((f) => scanFile(join(outDir, f)).records)).toEqual([2, 2, 1]);
+
+    const byCount = mkdtempSync(join(tmpdir(), 'arena-rot-'));
+    try {
+      const c = new RotatingWriter(byCount, 2, 1024 * 1024 * 1024);
+      for (let i = 0; i < 5; i++) c.append(rec(i));
+      c.close();
+      expect(readdirSync(byCount).sort()).toEqual(['games-0001.jsonl.gz', 'games-0002.jsonl.gz', 'games-0003.jsonl.gz']);
+    } finally {
+      rmSync(byCount, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a record larger than the byte limit a file of its own', () => {
+    const w = new RotatingWriter(outDir, 10, 10);
+    for (let i = 0; i < 3; i++) w.append(rec(i));
+    w.close();
+    expect(files().map((f) => scanFile(join(outDir, f)).records)).toEqual([1, 1, 1]);
+  });
+
+  it('continues an intact last file after a restart, counting what it already holds', () => {
+    const size = Buffer.byteLength(JSON.stringify(rec(0)) + '\n');
+    const limit = size * 2 + size / 2;
+    const first = new RotatingWriter(outDir, 10, limit);
+    first.append(rec(0));
+    first.close();
+    const second = new RotatingWriter(outDir, 10, limit);
+    second.append(rec(1));
+    second.append(rec(2));
+    second.close();
+    expect(files().map((f) => scanFile(join(outDir, f)).records)).toEqual([2, 1]);
+  });
+
+  it('starts the next file after a crash left a damaged tail, so a sequential reader sees every later record', async () => {
+    const first = new RotatingWriter(outDir, 10);
+    for (let i = 0; i < 3; i++) first.append(rec(i));
+    first.close();
+    const file = join(outDir, 'games-0001.jsonl.gz');
+    truncateSync(file, statSync(file).size - 20); // the crash: the last member is cut
+
+    const resumed = new RotatingWriter(outDir, 10);
+    for (let i = 3; i < 6; i++) resumed.append(rec(i));
+    resumed.close();
+    expect(files()).toEqual(['games-0001.jsonl.gz', 'games-0002.jsonl.gz']);
+
+    // The web replay stops at the damaged member of file 1 (it reads 2 records there), but file 2 is clean.
+    expect(await sequentialLines(file)).toHaveLength(2);
+    expect(await sequentialLines(join(outDir, 'games-0002.jsonl.gz'))).toHaveLength(3);
+    // Appending behind the damage instead would have lost these three to the sequential reader.
+    expect(readRecords(file).truncated).toBe(true);
+    expect(readRecords(join(outDir, 'games-0002.jsonl.gz')).truncated).toBe(false);
+  });
+
+  it('opens the next file after a restart when the last one is full by count', () => {
+    const w = new RotatingWriter(outDir, 3);
+    for (let i = 0; i < 3; i++) w.append(rec(i));
+    w.close();
+    const again = new RotatingWriter(outDir, 3);
+    again.append(rec(9));
+    again.close();
+    // The file was full by count, so the restart opened the next one.
+    expect(files()).toEqual(['games-0001.jsonl.gz', 'games-0002.jsonl.gz']);
   });
 });
