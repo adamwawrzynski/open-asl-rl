@@ -1,12 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { scenarioById } from '@asl/content';
+import { rulesetFor, scenarioById } from '@asl/content';
+import { scenarioRuleset } from '@asl/rules';
 import { MlflowClient, logRunSafely, type RunArtifact, type RunSummary } from './mlflow';
-import { doneKeys, runTasks } from './pool';
-import { collectEnv, collectGit, newRunId, toRunRef, writeManifest, type RunManifest } from './provenance';
+import { runTasks } from './pool';
+import { collectEnv, collectGit, newRunId, toRunRef, type RunManifest } from './provenance';
 import { readRecords, verifyRecord, type GameRecord, type LosMode, type RecordMode } from './record';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import type { GameTask } from './play';
@@ -52,12 +53,16 @@ Commands:
       --max-steps <n>      actions after which a game is stopped as capped (default ${DEFAULTS.maxSteps})
       --workers <n>        worker threads (default: CPU count - 2, at least 1; here ${DEFAULTS.workers})
       --anchor <bot>       rating anchor of the leaderboard (default: random, if present)
+      --allow-mixed        allow --out to hold games of another LOS mode or rules version (refused
+                           otherwise, with exit code 2) and merge them in the leaderboard
       --mlflow             log the run to MLflow at $MLFLOW_TRACKING_URI (default ${DEFAULT_MLFLOW_URI});
                            setting MLFLOW_TRACKING_URI alone also enables it. An MLflow failure never fails
                            the run: the data is kept in mlflow-pending.json.
       Resuming is automatic: running again with the same --out plays only the games that have no
       record there yet. A capped game (stopped at --max-steps) is a complete record and counts as
       done, so a resume with a larger --max-steps does not replay it; use a new --out for that.
+      Changing --bots or --scenarios in a reused --out is allowed: the leaderboard and the MLflow
+      summary count every record in the --out folder, including those of earlier invocations.
       Remote bots (remote:...) are not supported yet.
 
   arena report --in <dir> [--out <dir>] [--allow-mixed] [--anchor <bot>] [--r1-bot <key>]
@@ -218,26 +223,82 @@ function warnDamaged(io: CliIo, damaged: DirRecords['damaged']): void {
 function writeLeaderboard(records: GameRecord[], outDir: string, opts: LeaderboardOptions): LeaderboardData {
   const data = buildLeaderboard(records, opts);
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, 'leaderboard.md'), renderMarkdown(data));
-  writeFileSync(join(outDir, 'leaderboard.html'), renderHtml(data));
+  writeAtomic(join(outDir, 'leaderboard.md'), renderMarkdown(data));
+  writeAtomic(join(outDir, 'leaderboard.html'), renderHtml(data));
   return data;
 }
 
-function writeRunJson(outDir: string, m: RunManifest): void {
-  writeFileSync(join(outDir, 'run.json'), `${JSON.stringify(m, null, 2)}\n`);
+/** Writes a file through a temporary sibling and a rename, so a crash never leaves it half written. */
+function writeAtomic(path: string, data: string | Uint8Array): void {
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, path);
 }
 
-/** Keeps the manifest of an earlier run in this directory, since its records still point at it. */
-function archivePreviousManifest(outDir: string): void {
+function writeRunJson(outDir: string, m: RunManifest): void {
+  writeAtomic(join(outDir, 'run.json'), `${JSON.stringify(m, null, 2)}\n`);
+}
+
+/** The previous `run.json` of `outDir`: absent, parsed, or present but unreadable (kept as raw bytes). */
+type PrevManifest = { kind: 'none' } | { kind: 'ok'; manifest: Partial<RunManifest>; raw: Buffer } | { kind: 'corrupt'; raw: Buffer; error: string };
+
+function readPrevManifest(outDir: string): PrevManifest {
   const path = join(outDir, 'run.json');
-  if (!existsSync(path)) return;
+  if (!existsSync(path)) return { kind: 'none' };
+  const raw = readFileSync(path);
   try {
-    const prev = JSON.parse(readFileSync(path, 'utf8')) as Partial<RunManifest>;
-    if (typeof prev.id !== 'string' || !/^[\w.-]+$/.test(prev.id)) return;
-    mkdirSync(join(outDir, 'manifests'), { recursive: true });
-    writeFileSync(join(outDir, 'manifests', `${prev.id}.json`), readFileSync(path));
-  } catch {
-    /* an unreadable manifest cannot be kept; the new one replaces it */
+    const m = JSON.parse(raw.toString('utf8')) as unknown;
+    if (m === null || typeof m !== 'object' || Array.isArray(m)) throw new Error('not a JSON object');
+    return { kind: 'ok', manifest: m as Partial<RunManifest>, raw };
+  } catch (e) {
+    return { kind: 'corrupt', raw, error: (e as Error).message };
+  }
+}
+
+/** Keeps the manifest of an earlier run in this directory, since its records still point at it; a broken one is kept too. */
+function archivePreviousManifest(outDir: string, prev: PrevManifest, io: CliIo): void {
+  if (prev.kind === 'none') return;
+  const dir = join(outDir, 'manifests');
+  const id = prev.kind === 'ok' ? prev.manifest.id : undefined;
+  let name: string;
+  if (typeof id === 'string' && /^[\w.-]+$/.test(id)) {
+    name = `${id}.json`;
+  } else {
+    name = `${new Date().toISOString().replace(/[:.]/g, '-')}-corrupt.json`;
+    const why = prev.kind === 'corrupt' ? prev.error : 'it has no usable id';
+    io.stderr.write(`warning: the previous run.json in ${outDir} is unreadable (${why}); kept as manifests/${name}\n`);
+  }
+  mkdirSync(dir, { recursive: true });
+  writeAtomic(join(dir, name), prev.raw);
+}
+
+/**
+ * Refuses (exit 2) to add games to an `--out` that holds games of another LOS mode, or of another rules version of a
+ * ruleset the requested scenarios use: the leaderboard cannot merge them without `--allow-mixed`.
+ */
+function assertCompatibleOut(outDir: string, existing: GameRecord[], prev: PrevManifest, los: LosMode, scenarios: string[]): void {
+  const hint = 'use a new --out or pass --allow-mixed';
+  const prevLos = prev.kind === 'ok' ? prev.manifest.params?.['los'] : undefined;
+  const otherLos = new Set(existing.map((r) => r.los).filter((l) => l !== los));
+  if (typeof prevLos === 'string' && prevLos !== los) otherLos.add(prevLos as LosMode);
+  if (otherLos.size > 0) {
+    throw new UsageError(`--out ${outDir} already holds games played with los=${[...otherLos].join(',')}; ${hint}`);
+  }
+  // Current rules version per ruleset of the requested scenarios.
+  const current = new Map<string, string>();
+  for (const id of scenarios) {
+    const sc = scenarioById(id);
+    if (sc) current.set(scenarioRuleset(sc), rulesetFor(sc).versionHash);
+  }
+  for (const rec of existing) {
+    const sc = scenarioById(rec.scenarioId);
+    if (!sc) continue;
+    const want = current.get(scenarioRuleset(sc));
+    if (want !== undefined && rec.rulesVersion !== want) {
+      throw new UsageError(
+        `--out ${outDir} already holds games played with rules version ${rec.rulesVersion} of ruleset ${scenarioRuleset(sc)} (current ${want}); ${hint}`,
+      );
+    }
   }
 }
 
@@ -264,6 +325,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
     'seed-prefix': { type: 'string' },
     'max-steps': { type: 'string' },
     anchor: { type: 'string' },
+    'allow-mixed': { type: 'boolean' },
     mlflow: { type: 'boolean' },
   });
   const bots = resolveBots(required(v, 'bots'));
@@ -278,6 +340,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   const seedPrefix = optional(v, 'seed-prefix') ?? DEFAULTS.seedPrefix;
   if (seedPrefix.length === 0) throw new UsageError('--seed-prefix must not be empty');
   const anchor = optional(v, 'anchor');
+  const allowMixed = v['allow-mixed'] === true;
   const envUri = env['MLFLOW_TRACKING_URI'];
   const mlflowUri = v['mlflow'] === true || (envUri !== undefined && envUri !== '') ? envUri || DEFAULT_MLFLOW_URI : null;
 
@@ -287,6 +350,11 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
+
+  // Everything is checked before the first write: a mismatching --out is left untouched.
+  const before = existsSync(outDir) ? readDir(outDir) : { records: [], damaged: [] };
+  const prev = readPrevManifest(outDir);
+  if (!allowMixed) assertCompatibleOut(outDir, before.records, prev, los, scenarios);
 
   const git = collectGit(REPO_ROOT);
   const engineGit = collectGit(ENGINE_DIR);
@@ -310,6 +378,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
       workers,
       out: outDir,
       anchor: anchor ?? null,
+      allowMixed,
       mlflow: mlflowUri !== null,
       mlflowTrackingUri: mlflowUri === null ? null : safeUri(mlflowUri),
       tasks: tasks.length,
@@ -321,22 +390,31 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
     diffFile: diff !== null ? `diffs/${git.diffHash}.patch` : null,
   };
   mkdirSync(outDir, { recursive: true });
-  archivePreviousManifest(outDir);
-  writeManifest(outDir, manifest, diff);
+  archivePreviousManifest(outDir, prev, io);
+  if (diff !== null) {
+    mkdirSync(join(outDir, 'diffs'), { recursive: true });
+    writeAtomic(join(outDir, manifest.diffFile!), diff);
+  }
+  writeRunJson(outDir, manifest);
 
-  const todo = pending(tasks, doneKeys(outDir));
+  const todo = pending(tasks, new Set(before.records.map((r) => r.key)));
   const skipped = tasks.length - todo.length;
   io.stderr.write(`run ${manifest.id}: ${todo.length} games to play (${skipped} already done) on ${workers} worker(s)\n`);
-  const result = await runTasks(todo, {
-    workers,
-    outDir,
-    run: toRunRef(manifest),
-    record,
-    maxSteps,
-    onProgress: progressPrinter(io),
-  });
-  manifest.endedAt = new Date().toISOString();
-  writeRunJson(outDir, manifest);
+  let result: Awaited<ReturnType<typeof runTasks>>;
+  try {
+    result = await runTasks(todo, {
+      workers,
+      outDir,
+      run: toRunRef(manifest),
+      record,
+      maxSteps,
+      onProgress: progressPrinter(io),
+    });
+  } finally {
+    // Also when the pool fails: the manifest must say when the run ended.
+    manifest.endedAt = new Date().toISOString();
+    writeRunJson(outDir, manifest);
+  }
 
   let code = 0;
   io.stdout.write(`${result.written} written, ${skipped + result.skipped} skipped, ${result.failed.length} failed\n`);
@@ -347,9 +425,14 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   warnDamaged(io, damaged);
   let data: LeaderboardData | null = null;
   try {
-    data = writeLeaderboard(records, outDir, anchor !== undefined ? { anchor } : {});
+    const opts: LeaderboardOptions = {};
+    if (anchor !== undefined) opts.anchor = anchor;
+    if (allowMixed) opts.allowMixed = true;
+    data = writeLeaderboard(records, outDir, opts);
     io.stdout.write(`report: ${join(outDir, 'leaderboard.md')}\n`);
   } catch (e) {
+    // A report of earlier data must not stay next to records it does not describe.
+    for (const f of ['leaderboard.md', 'leaderboard.html']) rmSync(join(outDir, f), { force: true });
     io.stderr.write(`error: cannot build the leaderboard: ${(e as Error).message} (see "arena report --allow-mixed")\n`);
     code = 1;
   }

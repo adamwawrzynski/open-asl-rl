@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -258,6 +258,99 @@ afterEach(async () => {
 
 // Short capped games keep these runs fast; every game is undecided, so every win rate is NaN.
 const QUICK = ['run', '--bots', 'random,pass', '--scenarios', 'sk-s7', '--games', '2', '--workers', '1', '--max-steps', '10', '--record', 'actions'];
+
+/** Name, size and modification time of every file below `dir`, to show that nothing was written. */
+function snapshot(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .sort()
+    .map((f) => {
+      const st = statSync(join(dir, f));
+      return `${f}:${st.size}:${st.mtimeMs}`;
+    });
+}
+
+describe('arena CLI with a reused --out', () => {
+  it(
+    'refuses another LOS mode, resumes the same configuration and mixes only with --allow-mixed',
+    async () => {
+      const dir = tmp();
+      expect(await main([...QUICK, '--out', dir], capture())).toBe(0);
+      const before = snapshot(dir);
+      const firstReport = readFileSync(join(dir, 'leaderboard.md'), 'utf8');
+
+      const refused = capture();
+      expect(await main([...QUICK, '--los', 'pixel', '--out', dir], refused)).toBe(2);
+      expect(refused.err()).toMatch(/already holds games played with los=grid; use a new --out or pass --allow-mixed/);
+      expect(snapshot(dir)).toEqual(before);
+
+      const resumed = capture();
+      expect(await main([...QUICK, '--out', dir], resumed)).toBe(0);
+      expect(resumed.out()).toMatch(/0 written, 8 skipped/);
+      expect(recordsOf(dir)).toHaveLength(8);
+
+      const mixed = capture();
+      expect(await main([...QUICK, '--los', 'pixel', '--allow-mixed', '--out', dir], mixed)).toBe(0);
+      expect(mixed.out()).toMatch(/8 written, 0 skipped/);
+      expect(recordsOf(dir).map((r) => r.los).sort()).toEqual([...Array(8).fill('grid'), ...Array(8).fill('pixel')]);
+      expect(manifestOf(dir).params['allowMixed']).toBe(true);
+      const report = readFileSync(join(dir, 'leaderboard.md'), 'utf8');
+      expect(report).not.toBe(firstReport);
+      expect(report).toMatch(/pixel/);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'refuses records of another rules version',
+    async () => {
+      const src = tmp();
+      expect(await main([...QUICK, '--out', src], capture())).toBe(0);
+      const dir = tmp();
+      const w = new RecordWriter(join(dir, 'games-0001.jsonl.gz'));
+      w.append({ ...recordsOf(src)[0]!, rulesVersion: 'old-rules' });
+      w.close();
+      const before = snapshot(dir);
+      const io = capture();
+      expect(await main([...QUICK, '--out', dir], io)).toBe(2);
+      expect(io.err()).toMatch(/rules version old-rules/);
+      expect(snapshot(dir)).toEqual(before);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'removes the earlier report when the leaderboard cannot be built',
+    async () => {
+      const dir = tmp();
+      expect(await main([...QUICK, '--out', dir], capture())).toBe(0);
+      expect(existsSync(join(dir, 'leaderboard.md'))).toBe(true);
+      const io = capture();
+      expect(await main([...QUICK, '--anchor', 'nobody', '--out', dir], io)).toBe(1);
+      expect(io.err()).toMatch(/cannot build the leaderboard/);
+      expect(existsSync(join(dir, 'leaderboard.md'))).toBe(false);
+      expect(existsSync(join(dir, 'leaderboard.html'))).toBe(false);
+      expect(typeof manifestOf(dir).endedAt).toBe('string');
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'keeps an unreadable previous run.json and warns about it',
+    async () => {
+      const dir = tmp();
+      writeFileSync(join(dir, 'run.json'), '{"id": "trunc');
+      const io = capture();
+      expect(await main([...QUICK, '--out', dir], io)).toBe(0);
+      expect(io.err()).toMatch(/previous run\.json .* is unreadable/);
+      const kept = readdirSync(join(dir, 'manifests')).filter((f) => f.endsWith('-corrupt.json'));
+      expect(kept).toHaveLength(1);
+      expect(readFileSync(join(dir, 'manifests', kept[0]!), 'utf8')).toBe('{"id": "trunc');
+      expect(readdirSync(dir).filter((f) => f.includes('.tmp-'))).toEqual([]);
+      expect(manifestOf(dir).params['los']).toBe('grid');
+    },
+    TIMEOUT,
+  );
+});
 
 describe('arena CLI and MLflow', () => {
   it(
