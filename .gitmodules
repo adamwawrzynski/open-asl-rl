@@ -1,0 +1,4 @@
+[submodule "vendor/open-asl"]
+	path = vendor/open-asl
+	url = https://github.com/adamwawrzynski/open-asl.git
+	branch = feat/rl-training
