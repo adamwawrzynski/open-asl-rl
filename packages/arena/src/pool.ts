@@ -23,6 +23,8 @@ export interface PoolOptions {
   recordsPerFile?: number;
   /** The worker module to run. Default `./worker.ts`; a test hook for workers that misbehave. */
   workerScript?: URL;
+  /** Test hook: the pool counts the worker threads it starts and sees exit, to show that none outlives the run. */
+  workerCounts?: { started: number; exited: number };
 }
 
 export interface PoolResult {
@@ -79,6 +81,7 @@ function keyOf(task: GameTask): string {
 /** The only writer: appends records to `games-NNNN.jsonl.gz`, continuing the last file and rotating when it is full. */
 class RotatingWriter {
   private writer: RecordWriter | null = null;
+  private closed = false;
   private number: number;
   private count: number;
 
@@ -92,6 +95,8 @@ class RotatingWriter {
   }
 
   append(rec: GameRecord): void {
+    // Once closed the run is over: never reopen a file behind the caller's back.
+    if (this.closed) throw new Error('RotatingWriter is closed');
     if (!this.writer || this.count >= this.perFile) {
       this.writer?.close();
       if (this.number === 0 || this.count >= this.perFile) {
@@ -105,6 +110,7 @@ class RotatingWriter {
   }
 
   close(): void {
+    this.closed = true;
     this.writer?.close();
     this.writer = null;
   }
@@ -116,7 +122,12 @@ type WorkerReply = { record: GameRecord } | { error: string };
  * Plays the tasks that are not yet in `outDir` on a pool of worker threads and appends each finished game to the
  * output files. The calling thread is the only writer. A game that throws in a worker, or a worker that dies
  * mid-task, is reported in `failed` (no record is written, so a resumed run tries it again) and the pool carries on,
- * with a fresh worker in the place of a dead one. Tasks are not validated up front.
+ * with a fresh worker in the place of a dead one. Tasks are not validated up front. If the output cannot be written
+ * the run rejects, after every worker thread has been stopped; nothing is dispatched, respawned, written or reported
+ * to `onProgress` once the returned promise has settled.
+ *
+ * Tasks with the same key play the same game, so only the first of them is played and the repeats are dropped
+ * (they are not counted in `skipped`): `written + skipped + failed.length` can be less than `tasks.length`.
  */
 export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> {
   const done = doneKeys(opts.outDir);
@@ -138,85 +149,103 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
   const writer = new RotatingWriter(opts.outDir, opts.recordsPerFile ?? RECORDS_PER_FILE);
   const playOpts: PlayOptions = { run: opts.run, record: opts.record, ...(opts.maxSteps !== undefined ? { maxSteps: opts.maxSteps } : {}) };
   const script = opts.workerScript ?? new URL('./worker.ts', import.meta.url);
+  // Every worker ever started, so a failed run can stop them all; `exited` settles when the thread is gone.
+  const started: { worker: Worker; exited: Promise<void> }[] = [];
   const live = new Set<Worker>();
   let next = 0;
   let settled = 0;
+  // Set once the run is over (done or failed): nothing is dispatched, respawned or settled after it.
+  let aborted = false;
 
   const settle = (): void => {
     settled++;
     opts.onProgress?.(settled, total);
   };
 
-  await new Promise<void>((resolve, reject) => {
-    const finishIfIdle = (): void => {
-      if (live.size === 0) resolve();
-    };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const finishIfIdle = (): void => {
+        if (live.size === 0) resolve();
+      };
 
-    const startWorker = (): void => {
-      const worker = new Worker(script, { execArgv: ['--import', TSX_LOADER] });
-      live.add(worker);
-      let job: { task: GameTask; key: string } | null = null;
-      let over = false;
+      const startWorker = (): void => {
+        if (aborted) return;
+        const worker = new Worker(script, { execArgv: ['--import', TSX_LOADER] });
+        live.add(worker);
+        if (opts.workerCounts) opts.workerCounts.started++;
+        let job: { task: GameTask; key: string } | null = null;
+        let over = false;
+        let markExited = (): void => {};
+        started.push({ worker, exited: new Promise<void>((r) => (markExited = r)) });
 
-      const dispatch = (): void => {
-        const item = queue[next++];
-        if (!item) {
-          job = null;
+        const dispatch = (): void => {
+          if (aborted) return;
+          const item = queue[next++];
+          if (!item) {
+            job = null;
+            over = true;
+            live.delete(worker);
+            void worker.terminate().then(finishIfIdle, finishIfIdle);
+            return;
+          }
+          job = item;
+          const msg: WorkerJob = { task: item.task, opts: playOpts };
+          worker.postMessage(msg);
+        };
+
+        worker.on('message', (reply: WorkerReply) => {
+          const current = job;
+          if (!current || aborted) return;
+          try {
+            if ('record' in reply) {
+              writer.append(reply.record);
+              result.written++;
+            } else {
+              result.failed.push({ key: current.key, error: reply.error });
+            }
+            settle();
+          } catch (e) {
+            // The output cannot be written (or the progress callback threw): nothing more can be done for the run.
+            aborted = true;
+            reject(e);
+            return;
+          }
+          dispatch();
+        });
+
+        // A worker that dies takes its task with it; a replacement picks up the rest of the queue.
+        const died = (error: string): void => {
+          if (over || aborted) return;
           over = true;
           live.delete(worker);
-          void worker.terminate().then(finishIfIdle, finishIfIdle);
-          return;
-        }
-        job = item;
-        const msg: WorkerJob = { task: item.task, opts: playOpts };
-        worker.postMessage(msg);
-      };
-
-      worker.on('message', (reply: WorkerReply) => {
-        const current = job;
-        if (!current) return;
-        try {
-          if ('record' in reply) {
-            writer.append(reply.record);
-            result.written++;
-          } else {
-            result.failed.push({ key: current.key, error: reply.error });
+          if (job) {
+            result.failed.push({ key: job.key, error });
+            job = null;
+            settle();
           }
-          settle();
-        } catch (e) {
-          // The output cannot be written: nothing more can be done for the run.
-          over = true;
-          reject(e);
-          return;
-        }
+          if (next < queue.length) startWorker();
+          else finishIfIdle();
+        };
+        worker.on('error', (e) => died(e instanceof Error ? e.message : String(e)));
+        worker.on('exit', (code) => {
+          if (opts.workerCounts) opts.workerCounts.exited++;
+          markExited();
+          died(`worker exited with code ${code}`);
+        });
+
         dispatch();
-      });
-
-      // A worker that dies takes its task with it; a replacement picks up the rest of the queue.
-      const died = (error: string): void => {
-        if (over) return;
-        over = true;
-        live.delete(worker);
-        if (job) {
-          result.failed.push({ key: job.key, error });
-          job = null;
-          settle();
-        }
-        if (next < queue.length) startWorker();
-        else finishIfIdle();
       };
-      worker.on('error', (e) => died(e instanceof Error ? e.message : String(e)));
-      worker.on('exit', (code) => died(`worker exited with code ${code}`));
 
-      dispatch();
-    };
-
-    const count = Math.max(1, Math.min(opts.workers, total));
-    for (let i = 0; i < count; i++) startWorker();
-  }).finally(() => {
-    for (const w of live) void w.terminate();
+      const count = Math.max(1, Math.min(opts.workers, total));
+      for (let i = 0; i < count; i++) startWorker();
+    });
+  } finally {
+    // Whatever ended the run, stop every worker thread, wait until they are gone and only then close the output.
+    aborted = true;
+    for (const { worker } of started) void worker.terminate();
+    await Promise.all(started.map((w) => w.exited));
     writer.close();
-  });
+  }
 
   return result;
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, truncateSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -24,6 +24,7 @@ beforeEach(() => {
   outDir = mkdtempSync(join(tmpdir(), 'arena-pool-'));
 });
 afterEach(() => {
+  chmodSync(outDir, 0o755); // a test may have made it read-only
   rmSync(outDir, { recursive: true, force: true });
 });
 
@@ -143,6 +144,49 @@ describe('runTasks', () => {
     expect(result.failed).toHaveLength(1);
     expect(result.failed[0]!.error).toContain('worker blew up');
     expect(readRecords(join(outDir, 'games-0001.jsonl.gz')).records).toHaveLength(6);
+  }, TIMEOUT);
+});
+
+describe('runTasks when the writer fails', () => {
+  // A read-only directory does not stop root, so the failure cannot be provoked there.
+  const asRoot = process.getuid?.() === 0;
+
+  it.skipIf(asRoot)('rejects, stops every worker and neither respawns, reports nor writes after the rejection', async () => {
+    const counts = { started: 0, exited: 0 };
+    const progress: number[] = [];
+    const all = tasks({ games: 12 });
+    expect(all).toHaveLength(12);
+    // The first file is open when the directory turns read-only, so the failure comes at the rotation to the second file.
+    const run = runTasks(
+      all,
+      opts({
+        workers: 3,
+        recordsPerFile: 2,
+        workerCounts: counts,
+        onProgress: (d) => {
+          progress.push(d);
+          if (d === 1) chmodSync(outDir, 0o555);
+        },
+      }),
+    );
+    await expect(run).rejects.toThrow();
+
+    // Every worker thread is gone by the time the rejection is seen, and none was started to replace one.
+    expect(counts.exited).toBe(counts.started);
+    expect(counts.started).toBeLessThanOrEqual(3);
+    const progressAtRejection = progress.length;
+    const sizeAtRejection = statSync(join(outDir, 'games-0001.jsonl.gz')).size;
+
+    // Give a stray worker or writer time to show itself (a fixed wait, no assertion depends on how long it takes).
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(progress).toHaveLength(progressAtRejection);
+    expect(counts.started).toBe(counts.exited);
+    expect(files()).toEqual(['games-0001.jsonl.gz']);
+    expect(statSync(join(outDir, 'games-0001.jsonl.gz')).size).toBe(sizeAtRejection);
+    chmodSync(outDir, 0o755);
+    const read = readRecords(join(outDir, 'games-0001.jsonl.gz'));
+    expect(read.records).toHaveLength(2);
+    expect(read.truncated).toBe(false);
   }, TIMEOUT);
 });
 
