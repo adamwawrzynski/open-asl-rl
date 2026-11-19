@@ -1,6 +1,6 @@
 import type { RunRef } from './provenance';
 import { bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
-import type { BotSpec, GameRecord, LosMode } from './record';
+import type { BotSpec, LosMode, RecordSummary } from './record';
 import { R1_SCENARIOS } from './tasks';
 
 /** Head-to-head result of one (scenario, bot A on side A, bot B on side B) pairing; A is the alphabetically first bot key. */
@@ -122,7 +122,7 @@ function emptyFit(): BtFit {
 const variantId = (s: BotSpec): string => JSON.stringify([s.id, s.version, s.paramsHash]);
 
 /** Maps a bot spec to its leaderboard key: the id when that id has a single variant, else `id@version#hash8`. */
-function makeKeyer(records: GameRecord[]): (spec: BotSpec) => string {
+function makeKeyer(records: RecordSummary[]): (spec: BotSpec) => string {
   const variants = new Map<string, Set<string>>();
   for (const rec of records) {
     for (const spec of Object.values(rec.bots)) {
@@ -146,7 +146,7 @@ interface Entry {
 type Keyer = (spec: BotSpec) => string;
 
 /** The two (bot, side) entries of a record in canonical order: by bot key, then by side id. */
-function canonicalEntries(rec: GameRecord, keyOf: Keyer): [Entry, Entry] {
+function canonicalEntries(rec: RecordSummary, keyOf: Keyer): [Entry, Entry] {
   const entries = Object.entries(rec.bots).map(([side, spec]) => ({ bot: keyOf(spec), id: spec.id, side }));
   if (entries.length !== 2) throw new Error(`record "${rec.key}" does not have exactly two sides`);
   entries.sort((x, y) => cmp(x.bot, y.bot) || cmp(x.side, y.side));
@@ -154,7 +154,7 @@ function canonicalEntries(rec: GameRecord, keyOf: Keyer): [Entry, Entry] {
 }
 
 /** The winning side of a decided game, or null for a capped game, a missing result or a draw. */
-function decidedWinner(rec: GameRecord): string | null {
+function decidedWinner(rec: RecordSummary): string | null {
   if (rec.capped || rec.result === null || rec.result.winner === null) return null;
   if (!Object.hasOwn(rec.bots, rec.result.winner)) {
     throw new Error(`record "${rec.key}" has a winner "${rec.result.winner}" that is not one of its sides`);
@@ -167,7 +167,7 @@ function decidedWinner(rec: GameRecord): string | null {
  * several `rulesVersion` values. The records are mixed when one scenario was played under more than one version
  * (the rules changed between games) or in more than one LOS mode.
  */
-function assertSingleMode(records: GameRecord[]): void {
+function assertSingleMode(records: RecordSummary[]): void {
   const los = new Set(records.map((r) => r.los));
   const byScenario = new Map<string, Set<string>>();
   for (const r of records) {
@@ -186,7 +186,7 @@ function assertSingleMode(records: GameRecord[]): void {
   }
 }
 
-function meanProgress(records: GameRecord[]): Record<string, Record<string, number>> {
+function meanProgress(records: RecordSummary[]): Record<string, Record<string, number>> {
   const sums = new Map<string, Map<string, { sum: number; n: number }>>();
   for (const rec of records) {
     for (const [side, items] of Object.entries(rec.progress)) {
@@ -215,7 +215,7 @@ interface HvrTally {
 }
 
 /** Random-vs-random and heuristic-vs-random tallies of one scenario; `heuristic` is a bot key. */
-function r1Tally(records: GameRecord[], heuristic: string, keyOf: Keyer) {
+function r1Tally(records: RecordSummary[], heuristic: string, keyOf: Keyer) {
   const sides = new Set<string>();
   const rvrLosses = new Map<string, number>();
   let rvrDecided = 0;
@@ -242,7 +242,7 @@ function r1Tally(records: GameRecord[], heuristic: string, keyOf: Keyer) {
   return { sides: [...sides].sort(cmp), rvrLosses, rvrDecided, hvr };
 }
 
-function r1Row(scenarioId: string, records: GameRecord[], heuristic: string, keyOf: Keyer): R1Row {
+function r1Row(scenarioId: string, records: RecordSummary[], heuristic: string, keyOf: Keyer): R1Row {
   const { sides, rvrLosses, rvrDecided, hvr } = r1Tally(records, heuristic, keyOf);
   const tally = (side: string): HvrTally => hvr.get(side) ?? { n: 0, wins: 0, losses: 0 };
   const hardStat = (side: string): { wins: number; n: number; lo: number } => {
@@ -275,8 +275,8 @@ function easyOk(r: R1Row): boolean {
   return r.easy ? r.easy.hi <= R1_EASY_UPPER : r.hardSide === null && (r.hard?.n ?? 0) > 0;
 }
 
-function r1Verdict(records: GameRecord[], heuristic: string, keyOf: Keyer): R1Verdict | null {
-  const byScenario = new Map<string, GameRecord[]>();
+function r1Verdict(records: RecordSummary[], heuristic: string, keyOf: Keyer): R1Verdict | null {
+  const byScenario = new Map<string, RecordSummary[]>();
   for (const rec of records) {
     if (!R1_SCENARIOS.includes(rec.scenarioId)) continue;
     const list = byScenario.get(rec.scenarioId) ?? [];
@@ -313,7 +313,7 @@ function resolveAnchor(ratedKeys: string[], keyIds: Map<string, string>, opts: L
  * of an id that occurs with several (version, paramsHash). Only decided games are rated and counted in the matrix;
  * the others are counted in `capped`.
  */
-export function buildLeaderboard(records: GameRecord[], opts: LeaderboardOptions = {}): LeaderboardData {
+export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOptions = {}): LeaderboardData {
   if (!opts.allowMixed) assertSingleMode(records);
   const keyOf = makeKeyer(records);
 

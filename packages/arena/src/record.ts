@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, writeSync } from 'node:fs';
 import { crc32, gzipSync, inflateRawSync } from 'node:zlib';
 import { applyBalance, newGame, scenarioById } from '@asl/content';
 import {
@@ -113,11 +113,19 @@ export class RecordWriter {
     this.fd = openSync(path, 'a');
   }
 
-  append(rec: GameRecord): void {
+  /** Appends the record and returns the number of uncompressed bytes of its line (the JSON text and the newline). */
+  append(rec: GameRecord): number {
+    return this.appendLine(JSON.stringify(rec) + '\n');
+  }
+
+  /** Appends one already serialised line (it must end with a newline) and returns its uncompressed size in bytes. */
+  appendLine(line: string): number {
     if (this.fd === null) throw new Error('RecordWriter is closed');
-    const member = gzipSync(Buffer.from(JSON.stringify(rec) + '\n', 'utf8'));
+    const raw = Buffer.from(line, 'utf8');
+    const member = gzipSync(raw);
     let off = 0;
     while (off < member.length) off += writeSync(this.fd, member, off);
+    return raw.length;
   }
 
   close(): void {
@@ -133,9 +141,9 @@ const GZIP_TRAILER_BYTES = 8;
 
 /**
  * Decodes the gzip member that starts at `pos` (a header written by `RecordWriter`: no optional fields) and returns
- * its text and the offset just after it, or null when the member is damaged or cut short. Never throws.
+ * its text, its size in bytes and the offset just after it, or null when the member is damaged or cut short. Never throws.
  */
-function decodeMember(buf: Buffer, pos: number): { text: string; end: number } | null {
+function decodeMember(buf: Buffer, pos: number): { text: string; bytes: number; end: number } | null {
   if (pos + GZIP_HEADER_BYTES > buf.length || buf[pos + 3] !== 0) return null;
   try {
     // With `info: true` zlib returns the buffer and the engine (whose `bytesWritten` is the input consumed), but the typings say Buffer.
@@ -143,21 +151,24 @@ function decodeMember(buf: Buffer, pos: number): { text: string; end: number } |
     const end = pos + GZIP_HEADER_BYTES + r.engine.bytesWritten + GZIP_TRAILER_BYTES;
     if (end > buf.length) return null;
     if (buf.readUInt32LE(end - 8) !== crc32(r.buffer) || buf.readUInt32LE(end - 4) !== r.buffer.length % 2 ** 32) return null;
-    return { text: r.buffer.toString('utf8'), end };
+    return { text: r.buffer.toString('utf8'), bytes: r.buffer.length, end };
   } catch {
     return null;
   }
 }
 
+/** What reading a file found: `truncated` is true when any damage was seen; `damagedMembers` counts the damaged stretches. */
+export interface ReadStats {
+  truncated: boolean;
+  damagedMembers: number;
+}
+
 /**
- * Reads every record of a `.jsonl.gz` file, decoding it member by member. A damaged or cut-off member (a killed run,
- * possibly followed by the members a resumed run appended) is skipped: decoding re-syncs at the next gzip header, so
- * every intact record is returned. `truncated` is true when any damage was seen; `damagedMembers` counts the damaged
- * stretches. Never throws on file content.
+ * Decodes a `.jsonl.gz` buffer member by member, yielding each intact member's lines (empty ones left out). A damaged
+ * or cut-off member (a killed run, possibly followed by the members a resumed run appended) is skipped: decoding
+ * re-syncs at the next gzip header that decodes, so every intact member is yielded. Returns the damage seen.
  */
-export function readRecords(path: string): { records: GameRecord[]; truncated: boolean; damagedMembers: number } {
-  const buf = readFileSync(path);
-  const records: GameRecord[] = [];
+function* members(buf: Buffer): Generator<{ lines: string[]; bytes: number }, ReadStats> {
   let damagedMembers = 0;
   let pos = 0;
   while (pos < buf.length) {
@@ -169,19 +180,157 @@ export function readRecords(path: string): { records: GameRecord[]; truncated: b
       while (next !== -1 && !(m = decodeMember(buf, next))) next = buf.indexOf(GZIP_MAGIC, next + 1);
       if (!m) break;
     }
-    let intact = true;
-    for (const line of m.text.split('\n')) {
-      if (line === '') continue;
-      try {
-        records.push(JSON.parse(line) as GameRecord);
-      } catch {
-        intact = false;
-      }
-    }
-    if (!intact) damagedMembers++;
+    yield { lines: m.text.split('\n').filter((l) => l !== ''), bytes: m.bytes };
     pos = m.end;
   }
-  return { records, truncated: damagedMembers > 0, damagedMembers };
+  return { truncated: damagedMembers > 0, damagedMembers };
+}
+
+/**
+ * Streams the records of a `.jsonl.gz` file one at a time, in file order: only the compressed file and the member being
+ * decoded are in memory, so a file of any number of records can be read with a small heap. Damage is skipped as in
+ * `readRecords` (a member whose line is not valid JSON counts as damage too). The generator's return value is the
+ * damage seen, which is complete only when the generator ran to its end. Never throws on file content.
+ */
+export function* iterRecords(path: string): Generator<GameRecord, ReadStats> {
+  const it = members(readFileSync(path));
+  let extra = 0;
+  for (;;) {
+    const next = it.next();
+    if (next.done) return { truncated: next.value.truncated || extra > 0, damagedMembers: next.value.damagedMembers + extra };
+    let intact = true;
+    for (const line of next.value.lines) {
+      let rec: GameRecord;
+      try {
+        rec = JSON.parse(line) as GameRecord;
+      } catch {
+        intact = false;
+        continue;
+      }
+      yield rec;
+    }
+    if (!intact) extra++;
+  }
+}
+
+/**
+ * Calls `fn` for each record of the file in turn (see `iterRecords`); `fn` returning `false` stops the read early, and
+ * the returned damage is then only what was seen so far.
+ */
+export function forEachRecord(path: string, fn: (rec: GameRecord) => void | boolean): ReadStats {
+  const it = iterRecords(path);
+  for (;;) {
+    const next = it.next();
+    if (next.done) return next.value;
+    if (fn(next.value) === false) {
+      it.return({ truncated: false, damagedMembers: 0 });
+      return { truncated: false, damagedMembers: 0 };
+    }
+  }
+}
+
+/**
+ * Reads every record of a `.jsonl.gz` file into memory, decoding it member by member (see `iterRecords` for the damage
+ * rules). `truncated` is true when any damage was seen; `damagedMembers` counts the damaged stretches. Holds all the
+ * records at once: use `iterRecords`, `forEachRecord` or `readSummaries` for runs of more than a few hundred records.
+ */
+export function readRecords(path: string): { records: GameRecord[]; truncated: boolean; damagedMembers: number } {
+  const records: GameRecord[] = [];
+  const stats = forEachRecord(path, (r) => void records.push(r));
+  return { records, ...stats };
+}
+
+/**
+ * What a file holds, found without parsing any record: the number of lines, their size when decompressed (the size a
+ * reader must hold as one string), and the damage seen.
+ */
+export function scanFile(path: string): ReadStats & { records: number; bytes: number } {
+  const it = members(readFileSync(path));
+  let records = 0;
+  let bytes = 0;
+  for (;;) {
+    const next = it.next();
+    if (next.done) return { ...next.value, records, bytes };
+    records += next.value.lines.length;
+    bytes += next.value.bytes;
+  }
+}
+
+export const GAMES_FILE = /^games-\d+\.jsonl\.gz$/;
+
+/** Names of the `games-NNNN.jsonl.gz` files of a directory, sorted; none when the directory is missing. */
+export function gameFiles(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).filter((f) => GAMES_FILE.test(f)).sort() : [];
+}
+
+/**
+ * The part of a record that statistics need. The heavy fields (`actions`, `checkpoints`, `trajectory`, `events`) are
+ * not part of it, so a run of tens of thousands of games can be summarised in memory: a record with a trajectory is
+ * close to a megabyte of heap, its summary a few kilobytes.
+ */
+export interface RecordSummary {
+  key: string;
+  run: RunRef;
+  rulesVersion: string;
+  los: LosMode;
+  scenarioId: string;
+  balance?: string[];
+  bots: Record<SideId, BotSpec>;
+  result: GameResult | null;
+  capped: boolean;
+  steps: number;
+  progress: Record<SideId, ProgressItem[]>;
+}
+
+/** The fields of `RecordSummary`, in the order of the interface (a test checks that a summary has no others). */
+export const SUMMARY_FIELDS = ['key', 'run', 'rulesVersion', 'los', 'scenarioId', 'balance', 'bots', 'result', 'capped', 'steps', 'progress'] as const;
+
+/** Copies the summary fields of a record; the original (and its heavy fields) can then be dropped. */
+export function summarize(rec: GameRecord): RecordSummary {
+  const s: RecordSummary = {
+    key: rec.key,
+    run: rec.run,
+    rulesVersion: rec.rulesVersion,
+    los: rec.los,
+    scenarioId: rec.scenarioId,
+    bots: rec.bots,
+    result: rec.result,
+    capped: rec.capped,
+    steps: rec.steps,
+    progress: rec.progress,
+  };
+  if (rec.balance !== undefined) s.balance = rec.balance;
+  return s;
+}
+
+/**
+ * Streams the summaries of a file's records, each dropped from the full record as soon as it is parsed. `intern` shares
+ * the `run` and bot objects that every record of a run repeats, so a large run holds each of them once.
+ */
+export function readSummaries(path: string, fn: (s: RecordSummary) => void | boolean, intern: SummaryIntern = new SummaryIntern()): ReadStats {
+  return forEachRecord(path, (rec) => fn(intern.summarize(rec)));
+}
+
+/** Shares equal `run` and `BotSpec` objects between summaries (a summary is read-only, so sharing is safe). */
+export class SummaryIntern {
+  private readonly runs = new Map<string, RunRef>();
+  private readonly bots = new Map<string, BotSpec>();
+
+  summarize(rec: GameRecord): RecordSummary {
+    const s = summarize(rec);
+    const run = this.runs.get(rec.run.id);
+    if (run && JSON.stringify(run) === JSON.stringify(rec.run)) s.run = run;
+    else if (!run) this.runs.set(rec.run.id, rec.run);
+    const bots = {} as Record<SideId, BotSpec>;
+    for (const [side, spec] of Object.entries(rec.bots)) {
+      const key = JSON.stringify(spec);
+      let held = this.bots.get(key);
+      if (!held) this.bots.set(key, (held = spec));
+      bots[side] = held;
+    }
+    s.bots = bots;
+    return s;
+  }
 }
 
 /** Replays a record on the current rules and checks it against what it stored. Never throws, even on a malformed record. */
