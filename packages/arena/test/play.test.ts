@@ -52,6 +52,19 @@ describe('playGame', () => {
     expect(withoutMs(a)).toEqual(withoutMs(b));
   });
 
+  it('is deterministic with the real heuristic bot against random, and the record verifies', async () => {
+    const t = task({ scenarioId: 'sk-s8', bots: { am: 'heuristic', ge: 'random' } as GameTask['bots'], seed: 'heur-det' });
+    const opts: PlayOptions = { ...OPTS, record: 'trajectory' };
+    const a = await playGame(t, opts);
+    const b = await playGame(t, opts);
+    expect(a.actions.length).toBeGreaterThan(0);
+    expect(a.actions).toEqual(b.actions);
+    expect(a.result).toEqual(b.result);
+    expect(a.steps).toEqual(b.steps);
+    expect(withoutMs(a)).toEqual(withoutMs(b));
+    expect(verifyRecord(a)).toEqual({ ok: true, errors: [] });
+  });
+
   it('fills the record from the task and the options', async () => {
     const t = task({ seed: 'meta', mirror: true });
     const rec = await playGame(t, OPTS);
