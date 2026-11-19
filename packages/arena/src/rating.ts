@@ -6,9 +6,13 @@
  *   r_{i,c,s}       = r_i + delta_{i,c} + eta_{i,c,s}
  *   h_{c,s}         = +h_c for the alphabetically first side of the pairing, -h_c for the second.
  *
- * Ridge penalty on delta, eta and h; the anchor bot has r = 0 and no penalty. The negative
- * log-likelihood is fitted on aggregated (scenario, A, sideA, B, sideB) cells with L-BFGS, which
- * needs only gradients (no dense Hessian), so the cost is O(cells) per iteration.
+ * Ridge penalty on delta, eta and (more lightly) h; the anchor bot has r = 0 and no penalty.
+ * Sides are per scenario: each scenario has its own sorted side list, and h_c is +h_c for the first
+ * side and -h_c for the second of THAT scenario. For identification, eta is constrained to sum to
+ * zero over the bots present in each (scenario, side) group, so the common side effect lives only
+ * in h and eta holds bot-specific deviations (h then does not depend on how many bots there are).
+ * The negative log-likelihood is fitted on aggregated (scenario, A, sideA, B, sideB) cells with
+ * L-BFGS, which needs only gradients (no dense Hessian), so the cost is O(cells) per iteration.
  */
 
 export interface RatedGame {
@@ -30,10 +34,19 @@ export interface BtFit {
   global: Record<string, number>;
   /** r_i + delta_{i,c} per scenario and bot. */
   perScenario: Record<string, Record<string, number>>;
-  /** r_{i,c,s} per scenario, bot and side. */
+  /** r_{i,c,s} per scenario, bot and side; only the sides that occur in that scenario. */
   perScenarioSide: Record<string, Record<string, Record<string, number>>>;
-  /** h_{c,s} per scenario and side (+h_c for the first side alphabetically, -h_c for the second). */
+  /** h_{c,s} per scenario and side of that scenario (+h_c for its first side alphabetically, -h_c for the second). */
   sideAdvantage: Record<string, Record<string, number>>;
+  /** Optimiser outcome; a non-converged fit is still returned, so callers should check it. */
+  diagnostics: BtDiagnostics;
+}
+
+export interface BtDiagnostics {
+  /** True when the final gradient infinity norm is below 1e-4. */
+  converged: boolean;
+  iterations: number;
+  gradNorm: number;
 }
 
 export interface BtCi {
@@ -50,7 +63,10 @@ const DEFAULT_OPTIONS: BtOptions = { ridge: 0.5, anchor: 'random' };
  */
 const WEAK_RIDGE_FACTOR = 1e-2;
 
-/** Wilson score interval for a binomial proportion. */
+/** The side term h is penalised more lightly than delta and eta (fraction of `ridge`). */
+const H_RIDGE_FACTOR = 0.2;
+
+/** Wilson score interval for a binomial proportion. For n <= 0 it returns the vacuous `{ p: 0, lo: 0, hi: 1 }`. */
 export function wilson(wins: number, n: number, z = 1.96): { p: number; lo: number; hi: number } {
   if (n <= 0) return { p: 0, lo: 0, hi: 1 };
   const p = wins / n;
@@ -84,7 +100,10 @@ interface Cell {
 interface Layout {
   bots: string[];
   scenarios: string[];
-  sides: string[];
+  /** Sorted side names per scenario (same order as `scenarios`). */
+  scenarioSides: string[][];
+  /** Parameter indices of the eta values summing to zero: one group per (scenario, side). */
+  etaGroups: number[][];
   anchorIdx: number;
   nParams: number;
   rIdx: (bot: number) => number;
@@ -102,29 +121,69 @@ function sortedUnique(values: Iterable<string>): string[] {
 function buildLayout(games: RatedGame[], opts: BtOptions): Layout {
   const bots = sortedUnique(games.flatMap((g) => [g.botA, g.botB]));
   const scenarios = sortedUnique(games.map((g) => g.scenarioId));
-  const sides = sortedUnique(games.flatMap((g) => [g.sideA, g.sideB]));
+  const botIdx = new Map(bots.map((b, i) => [b, i]));
+  const scIdx = new Map(scenarios.map((c, i) => [c, i]));
+  const sideSets: Set<string>[] = scenarios.map(() => new Set<string>());
+  for (const g of games) {
+    const set = sideSets[scIdx.get(g.scenarioId) ?? -1];
+    set?.add(g.sideA);
+    set?.add(g.sideB);
+  }
+  const scenarioSides = sideSets.map((set) => sortedUnique(set));
   const anchorIdx = bots.indexOf(opts.anchor);
   if (anchorIdx < 0) throw new Error(`anchor bot "${opts.anchor}" does not appear in the games`);
   const nb = bots.length;
   const nc = scenarios.length;
-  const ns = sides.length;
   const rBase = 0;
   const deltaBase = rBase + nb;
   const etaBase = deltaBase + nb * nc;
-  const hBase = etaBase + nb * nc * ns;
+  const etaOffset: number[] = [];
+  let etaCount = 0;
+  for (const sides of scenarioSides) {
+    etaOffset.push(etaBase + etaCount);
+    etaCount += nb * sides.length;
+  }
+  const hBase = etaBase + etaCount;
   const nParams = hBase + nc;
+  const etaIdx = (b: number, c: number, s: number): number =>
+    (etaOffset[c] ?? 0) + b * (scenarioSides[c]?.length ?? 0) + s;
+
+  // Zero-sum groups of eta: the bots that actually play side s in scenario c.
+  const present = new Map<string, Set<number>>();
+  for (const g of games) {
+    const c = scIdx.get(g.scenarioId) ?? 0;
+    for (const [bot, side] of [
+      [g.botA, g.sideA],
+      [g.botB, g.sideB],
+    ] as const) {
+      const s = scenarioSides[c]?.indexOf(side) ?? 0;
+      const key = `${c}|${s}`;
+      let set = present.get(key);
+      if (!set) present.set(key, (set = new Set<number>()));
+      set.add(botIdx.get(bot) ?? 0);
+    }
+  }
+  const etaGroups: number[][] = [];
+  for (const key of [...present.keys()].sort()) {
+    const [c, s] = key.split('|').map(Number) as [number, number];
+    const members = [...(present.get(key) ?? [])].sort((a, b) => a - b);
+    etaGroups.push(members.map((b) => etaIdx(b, c, s)));
+  }
+
   const penalty = new Float64Array(nParams);
   for (let i = 0; i < nb; i++) penalty[rBase + i] = i === anchorIdx ? 0 : opts.ridge * WEAK_RIDGE_FACTOR;
-  for (let j = deltaBase; j < nParams; j++) penalty[j] = opts.ridge;
+  for (let j = deltaBase; j < hBase; j++) penalty[j] = opts.ridge;
+  for (let j = hBase; j < nParams; j++) penalty[j] = opts.ridge * H_RIDGE_FACTOR;
   return {
     bots,
     scenarios,
-    sides,
+    scenarioSides,
+    etaGroups,
     anchorIdx,
     nParams,
     rIdx: (b) => rBase + b,
     deltaIdx: (b, c) => deltaBase + b * nc + c,
-    etaIdx: (b, c, s) => etaBase + (b * nc + c) * ns + s,
+    etaIdx,
     hIdx: (c) => hBase + c,
     penalty,
   };
@@ -133,15 +192,15 @@ function buildLayout(games: RatedGame[], opts: BtOptions): Layout {
 function buildCells(games: RatedGame[], layout: Layout): Cell[] {
   const botIdx = new Map(layout.bots.map((b, i) => [b, i]));
   const scIdx = new Map(layout.scenarios.map((c, i) => [c, i]));
-  const sideIdx = new Map(layout.sides.map((s, i) => [s, i]));
   const byKey = new Map<string, Cell>();
   for (const g of games) {
     const a = botIdx.get(g.botA);
     const b = botIdx.get(g.botB);
     const c = scIdx.get(g.scenarioId);
-    const sa = sideIdx.get(g.sideA);
-    const sb = sideIdx.get(g.sideB);
-    if (a === undefined || b === undefined || c === undefined || sa === undefined || sb === undefined) {
+    const sides = c === undefined ? undefined : layout.scenarioSides[c];
+    const sa = sides?.indexOf(g.sideA) ?? -1;
+    const sb = sides?.indexOf(g.sideB) ?? -1;
+    if (a === undefined || b === undefined || c === undefined || sa < 0 || sb < 0) {
       throw new Error('game refers to a bot, scenario or side outside the fitted layout');
     }
     const key = `${c}|${a}|${sa}|${b}|${sb}`;
@@ -188,7 +247,18 @@ function objective(theta: Float64Array, grad: Float64Array, cells: Cell[], layou
     grad[j] = (grad[j] ?? 0) + w * t;
   }
   grad[layout.rIdx(layout.anchorIdx)] = 0;
+  projectEta(grad, layout);
   return f;
+}
+
+/** Projects `vec` onto the zero-sum constraint of every eta group (centres each group in place). */
+function projectEta(vec: Float64Array, layout: Layout): void {
+  for (const group of layout.etaGroups) {
+    let sum = 0;
+    for (const j of group) sum += vec[j] ?? 0;
+    const mean = sum / group.length;
+    for (const j of group) vec[j] = (vec[j] ?? 0) - mean;
+  }
 }
 
 function dot(a: Float64Array, b: Float64Array): number {
@@ -206,9 +276,11 @@ function infNorm(a: Float64Array): number {
 const LBFGS_MEMORY = 12;
 const MAX_ITERATIONS = 3000;
 const GRADIENT_TOLERANCE = 1e-7;
+/** A fit whose final gradient norm is below this counts as converged (flag only). */
+const CONVERGED_GRADIENT = 1e-4;
 
 /** Deterministic L-BFGS with an Armijo backtracking line search; minimises in place from `theta`. */
-function minimise(theta: Float64Array, cells: Cell[], layout: Layout): void {
+function minimise(theta: Float64Array, cells: Cell[], layout: Layout): BtDiagnostics {
   const n = theta.length;
   const grad = new Float64Array(n);
   const trialGrad = new Float64Array(n);
@@ -218,9 +290,13 @@ function minimise(theta: Float64Array, cells: Cell[], layout: Layout): void {
   const yHist: Float64Array[] = [];
   const rhoHist: number[] = [];
   let f = objective(theta, grad, cells, layout);
+  const finish = (iterations: number): BtDiagnostics => {
+    const gradNorm = infNorm(grad);
+    return { converged: gradNorm < CONVERGED_GRADIENT, iterations, gradNorm };
+  };
 
   for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
-    if (infNorm(grad) < GRADIENT_TOLERANCE) return;
+    if (infNorm(grad) < GRADIENT_TOLERANCE) return finish(iter);
 
     // Two-loop recursion for the search direction d = -H g.
     dir.set(grad);
@@ -269,7 +345,7 @@ function minimise(theta: Float64Array, cells: Cell[], layout: Layout): void {
       }
       step *= 0.5;
     }
-    if (!accepted) return;
+    if (!accepted) return finish(iter);
 
     const s = new Float64Array(n);
     const y = new Float64Array(n);
@@ -292,12 +368,15 @@ function minimise(theta: Float64Array, cells: Cell[], layout: Layout): void {
     grad.set(trialGrad);
     const improvement = f - fTrial;
     f = fTrial;
-    if (improvement >= 0 && improvement < 1e-14 * Math.max(1, Math.abs(f)) && infNorm(grad) < 1e-4) return;
+    if (improvement >= 0 && improvement < 1e-14 * Math.max(1, Math.abs(f)) && infNorm(grad) < CONVERGED_GRADIENT) {
+      return finish(iter + 1);
+    }
   }
+  return finish(MAX_ITERATIONS);
 }
 
-function toFit(theta: Float64Array, layout: Layout): BtFit {
-  const { bots, scenarios, sides } = layout;
+function toFit(theta: Float64Array, layout: Layout, diagnostics: BtDiagnostics): BtFit {
+  const { bots, scenarios, scenarioSides } = layout;
   const global: Record<string, number> = {};
   const perScenario: Record<string, Record<string, number>> = {};
   const perScenarioSide: Record<string, Record<string, Record<string, number>>> = {};
@@ -306,6 +385,7 @@ function toFit(theta: Float64Array, layout: Layout): BtFit {
     global[bot] = b === layout.anchorIdx ? 0 : (theta[layout.rIdx(b)] ?? 0);
   });
   scenarios.forEach((scenario, c) => {
+    const sides = scenarioSides[c] ?? [];
     const ps: Record<string, number> = {};
     const pss: Record<string, Record<string, number>> = {};
     bots.forEach((bot, b) => {
@@ -326,21 +406,26 @@ function toFit(theta: Float64Array, layout: Layout): BtFit {
     });
     sideAdvantage[scenario] = adv;
   });
-  return { global, perScenario, perScenarioSide, sideAdvantage };
+  return { global, perScenario, perScenarioSide, sideAdvantage, diagnostics };
 }
 
 function resolveOptions(opts?: Partial<BtOptions>): BtOptions {
   return { ...DEFAULT_OPTIONS, ...opts };
 }
 
-/** Fits the penalised Bradley-Terry model with a side term. Deterministic. */
+/**
+ * Fits the penalised Bradley-Terry model with a side term. Deterministic.
+ *
+ * Throws if `opts.anchor` (default 'random') does not appear in the games, so callers must filter
+ * or catch. A non-converged fit is not an error: check `diagnostics.converged` on the result.
+ */
 export function fitBradleyTerry(games: RatedGame[], opts?: Partial<BtOptions>): BtFit {
   const options = resolveOptions(opts);
   const layout = buildLayout(games, options);
   const cells = buildCells(games, layout);
   const theta = new Float64Array(layout.nParams);
-  minimise(theta, cells, layout);
-  return toFit(theta, layout);
+  const diagnostics = minimise(theta, cells, layout);
+  return toFit(theta, layout, diagnostics);
 }
 
 /** mulberry32: small seeded RNG so the bootstrap is reproducible. */
@@ -369,7 +454,8 @@ function percentile(sorted: number[], q: number): number {
  * Percentile bootstrap (2.5 / 97.5) over games. Each resample is refitted from the point
  * estimate (warm start) on the layout of the full data set, so a resample that misses a bot
  * still yields a rating for it (shrunk to the prior). Intervals are widened, if needed, to
- * contain the point estimate.
+ * contain the point estimate, so shrinkage-bias or exclusion signals (a point estimate outside the
+ * raw percentile interval) are hidden by design.
  */
 export function bootstrapBt(
   games: RatedGame[],
@@ -380,15 +466,15 @@ export function bootstrapBt(
   const options = resolveOptions(opts);
   const layout = buildLayout(games, options);
   const warm = fitTheta(games, layout);
-  const point = toFit(warm, layout);
+  const point = toFit(warm.theta, layout, warm.diagnostics);
   const rand = mulberry32(seed);
   const samples: BtFit[] = [];
   for (let k = 0; k < resamples; k++) {
     const resample: RatedGame[] = new Array<RatedGame>(games.length);
     for (let i = 0; i < games.length; i++) resample[i] = games[Math.floor(rand() * games.length)]!;
-    const theta = Float64Array.from(warm);
-    minimise(theta, buildCells(resample, layout), layout);
-    samples.push(toFit(theta, layout));
+    const theta = Float64Array.from(warm.theta);
+    const diagnostics = minimise(theta, buildCells(resample, layout), layout);
+    samples.push(toFit(theta, layout, diagnostics));
   }
 
   const interval = (pick: (fit: BtFit) => number, pointValue: number): [number, number] => {
@@ -409,7 +495,7 @@ export function bootstrapBt(
     const byBot: Record<string, Record<string, [number, number]>> = {};
     for (const bot of layout.bots) {
       const bySide: Record<string, [number, number]> = {};
-      for (const side of layout.sides) {
+      for (const side of layout.scenarioSides[layout.scenarios.indexOf(c)] ?? []) {
         bySide[side] = interval(
           (f) => f.perScenarioSide[c]?.[bot]?.[side] ?? 0,
           point.perScenarioSide[c]?.[bot]?.[side] ?? 0,
@@ -422,8 +508,40 @@ export function bootstrapBt(
   return { global, perScenarioSide };
 }
 
-function fitTheta(games: RatedGame[], layout: Layout): Float64Array {
+function fitTheta(games: RatedGame[], layout: Layout): { theta: Float64Array; diagnostics: BtDiagnostics } {
   const theta = new Float64Array(layout.nParams);
-  minimise(theta, buildCells(games, layout), layout);
-  return theta;
+  const diagnostics = minimise(theta, buildCells(games, layout), layout);
+  return { theta, diagnostics };
+}
+
+/**
+ * Test helper: maximum relative error between the analytic gradient and central finite differences
+ * along random directions (inside the zero-sum eta subspace) at a random feasible point.
+ */
+export function checkBtGradient(games: RatedGame[], opts?: Partial<BtOptions>, seed = 1): number {
+  const layout = buildLayout(games, resolveOptions(opts));
+  const cells = buildCells(games, layout);
+  const rand = mulberry32(seed);
+  const randomVec = (scale: number): Float64Array => {
+    const v = new Float64Array(layout.nParams);
+    for (let j = 0; j < v.length; j++) v[j] = (rand() - 0.5) * scale;
+    v[layout.rIdx(layout.anchorIdx)] = 0;
+    projectEta(v, layout);
+    return v;
+  };
+  const theta = randomVec(1);
+  const grad = new Float64Array(layout.nParams);
+  const scratch = new Float64Array(layout.nParams);
+  objective(theta, grad, cells, layout);
+  let worst = 0;
+  const eps = 1e-5;
+  for (let k = 0; k < 5; k++) {
+    const d = randomVec(2);
+    const plus = Float64Array.from(theta, (t, j) => t + eps * (d[j] ?? 0));
+    const minus = Float64Array.from(theta, (t, j) => t - eps * (d[j] ?? 0));
+    const numeric = (objective(plus, scratch, cells, layout) - objective(minus, scratch, cells, layout)) / (2 * eps);
+    const analytic = dot(grad, d);
+    worst = Math.max(worst, Math.abs(numeric - analytic) / Math.max(1, Math.abs(analytic)));
+  }
+  return worst;
 }

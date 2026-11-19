@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bootstrapBt, fitBradleyTerry, toElo, wilson } from '../src/rating.js';
+import { bootstrapBt, checkBtGradient, fitBradleyTerry, toElo, wilson } from '../src/rating.js';
 import type { RatedGame } from '../src/rating.js';
 
 /** Small deterministic RNG (mulberry32) so every test is reproducible. */
@@ -90,20 +90,81 @@ describe('fitBradleyTerry', () => {
 
   it('estimates the side advantage with the correct sign and size', () => {
     const fit = fitBradleyTerry(games);
-    // h alone is shrunk by the ridge because the per-bot eta terms share the side effect
-    // (here the penalty-optimal split is h = 0.48 of the true 0.8), so bound it loosely.
+    // eta is zero-sum over bots, so h alone carries the common side effect (true 0.8 in s1).
     const h = fit.sideAdvantage['s1']!['allies']!;
-    expect(h).toBeGreaterThan(0.3);
-    expect(h).toBeLessThan(1.1);
+    expect(Math.abs(h - 0.8)).toBeLessThan(0.15);
     expect(fit.sideAdvantage['s1']!['axis']!).toBeCloseTo(-h, 10);
-    expect(Math.abs(fit.sideAdvantage['s2']!['allies']!)).toBeLessThan(0.3);
+    expect(Math.abs(fit.sideAdvantage['s2']!['allies']!)).toBeLessThan(0.15);
+  });
 
-    // The effective advantage (h plus the mean eta difference) recovers the true 0.8.
-    const bots = ['random', 'mid', 'top'];
-    const meanDiff =
-      bots.reduce((s, b) => s + fit.perScenarioSide['s1']![b]!['allies']! - fit.perScenarioSide['s1']![b]!['axis']!, 0) /
-      bots.length;
-    expect(Math.abs(h + meanDiff - 0.8)).toBeLessThan(0.2);
+  it('recovers the side advantage independently of the number of bots (20 bots)', () => {
+    const bots: Record<string, number> = { random: 0 };
+    for (let i = 1; i < 20; i++) bots[`bot${i}`] = (i / 19) * 3;
+    const many = synth({ bots, sideAdv: { s1: 0.8, s2: 0 }, gamesPerScenario: 8000, seed: 11 });
+    const fit = fitBradleyTerry(many);
+    expect(Math.abs(fit.sideAdvantage['s1']!['allies']! - 0.8)).toBeLessThan(0.15);
+    expect(Math.abs(fit.sideAdvantage['s2']!['allies']!)).toBeLessThan(0.15);
+    expect(fit.diagnostics.converged).toBe(true);
+  });
+
+  it('reports convergence diagnostics for a normal fit', () => {
+    const { diagnostics } = fitBradleyTerry(games);
+    expect(diagnostics.converged).toBe(true);
+    expect(diagnostics.iterations).toBeGreaterThan(0);
+    expect(diagnostics.gradNorm).toBeLessThan(1e-4);
+  });
+
+  it('has an analytic gradient matching finite differences', () => {
+    const small = synth({
+      bots: { random: 0, mid: 1, top: 2 },
+      sideAdv: { s1: 0.8, s2: 0 },
+      gamesPerScenario: 60,
+      seed: 9,
+    });
+    expect(checkBtGradient(small, {}, 1)).toBeLessThan(1e-6);
+  });
+
+  it('handles scenarios with different side sets (per-scenario sides)', () => {
+    const rand = rng(21);
+    const strength: Record<string, number> = { random: 0, mid: 1, top: 2 };
+    const names = Object.keys(strength);
+    const defs: Array<{ id: string; sides: [string, string]; adv: number }> = [
+      { id: 'c1', sides: ['ge', 'ru'], adv: 1.0 }, // first side (ge) favoured
+      { id: 'c2', sides: ['am', 'ge'], adv: -1.0 }, // first side (am) disfavoured
+    ];
+    const mixed: RatedGame[] = [];
+    for (const d of defs) {
+      for (let g = 0; g < 2000; g++) {
+        const botA = names[Math.floor(rand() * names.length)]!;
+        const botB = names[Math.floor(rand() * names.length)]!;
+        const aFirst = rand() < 0.5;
+        const h = aFirst ? d.adv : -d.adv;
+        const p = sigmoid(strength[botA]! - strength[botB]! + h);
+        mixed.push({
+          scenarioId: d.id,
+          botA,
+          sideA: aFirst ? d.sides[0] : d.sides[1],
+          botB,
+          sideB: aFirst ? d.sides[1] : d.sides[0],
+          scoreA: rand() < p ? 1 : 0,
+        });
+      }
+    }
+    const fit = fitBradleyTerry(mixed);
+    expect(Object.keys(fit.sideAdvantage['c1']!).sort()).toEqual(['ge', 'ru']);
+    expect(Object.keys(fit.sideAdvantage['c2']!).sort()).toEqual(['am', 'ge']);
+    expect(Math.abs(fit.sideAdvantage['c1']!['ge']! - 1.0)).toBeLessThan(0.2);
+    expect(fit.sideAdvantage['c1']!['ru']!).toBeCloseTo(-fit.sideAdvantage['c1']!['ge']!, 10);
+    expect(Math.abs(fit.sideAdvantage['c2']!['am']! + 1.0)).toBeLessThan(0.2);
+    expect(fit.sideAdvantage['c2']!['ge']!).toBeCloseTo(-fit.sideAdvantage['c2']!['am']!, 10);
+    for (const bot of names) {
+      expect(Object.keys(fit.perScenarioSide['c1']![bot]!).sort()).toEqual(['ge', 'ru']);
+      expect(Object.keys(fit.perScenarioSide['c2']![bot]!).sort()).toEqual(['am', 'ge']);
+    }
+    // Bootstrap intervals follow the same per-scenario side sets.
+    const ci = bootstrapBt(mixed, {}, 5, 2);
+    expect(Object.keys(ci.perScenarioSide['c1']!['top']!).sort()).toEqual(['ge', 'ru']);
+    expect(Object.keys(ci.perScenarioSide['c2']!['top']!).sort()).toEqual(['am', 'ge']);
   });
 
   it('reports a per-scenario-side rating for every bot, scenario and side', () => {
