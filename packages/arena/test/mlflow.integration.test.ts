@@ -7,7 +7,7 @@ const uri = process.env['MLFLOW_TRACKING_URI'];
 // Runs only against a real local server, e.g.:
 //   uv run --with mlflow mlflow server --host 127.0.0.1 --port 5000 \
 //     --backend-store-uri sqlite:///experiments/mlflow/mlflow.db \
-//     --default-artifact-root ./experiments/mlflow/artifacts --serve-artifacts
+//     --artifacts-destination ./experiments/mlflow/artifacts --serve-artifacts
 //   MLFLOW_TRACKING_URI=http://127.0.0.1:5000 pnpm test
 describe.skipIf(!uri)('MLflow integration (real server)', () => {
   it('logs a run and reads it back through runs/get', async () => {
