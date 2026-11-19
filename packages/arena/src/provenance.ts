@@ -134,8 +134,11 @@ function buildDiff(dir: string, hasHead: boolean): string {
 export function collectGit(dir: string): GitInfo {
   const none: GitInfo = { commit: null, branch: null, dirty: false, diffHash: null, diff: null };
   try {
-    const inside = runGit(dir, ['rev-parse', '--is-inside-work-tree']);
-    if (inside === null || inside.trim() !== 'true') return none;
+    // Run everything from the work-tree root: `diff --name-only` is root-relative while
+    // `ls-files --others` is cwd-relative, so a subdirectory would otherwise mix the two.
+    const top = runGit(dir, ['rev-parse', '--show-toplevel'])?.trim();
+    if (!top) return none;
+    dir = top;
     const commit = runGit(dir, ['rev-parse', 'HEAD'])?.trim() || null;
     const branchOut = runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim() || null;
     const branch =

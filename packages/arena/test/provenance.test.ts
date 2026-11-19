@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256Hex } from '@asl/engine';
@@ -89,6 +89,49 @@ describe('collectGit', () => {
     expect(g.diff).toContain('big.txt');
     expect(g.diff).toContain('skipped');
     expect(g.diff).not.toContain('zzzzzzzzzz');
+  });
+
+  it('skips modified tracked binary files with an annotation', () => {
+    const dir = makeRepo();
+    writeFileSync(join(dir, 'tracked.bin'), Buffer.from([0, 1, 2]));
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'bin');
+    writeFileSync(join(dir, 'tracked.bin'), Buffer.from([0, 9, 9, 9]));
+    const g = collectGit(dir);
+    expect(g.dirty).toBe(true);
+    expect(g.diff).toContain('# skipped tracked.bin: binary file');
+    expect(g.diff).not.toContain('Binary files');
+  });
+
+  it('skips large and binary tracked files when run from a repo subdirectory', () => {
+    const dir = makeRepo();
+    const sub = join(dir, 'sub');
+    mkdirSync(sub);
+    writeFileSync(join(sub, 'big.txt'), 'y\n');
+    writeFileSync(join(sub, 'tracked.bin'), Buffer.from([0, 1, 2]));
+    writeFileSync(join(sub, 'small.txt'), 'a\n');
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '-m', 'sub');
+    writeFileSync(join(sub, 'big.txt'), 'z'.repeat(1024 * 1024 + 10));
+    writeFileSync(join(sub, 'tracked.bin'), Buffer.from([0, 9, 9, 9]));
+    writeFileSync(join(sub, 'small.txt'), 'a\nb\n');
+    writeFileSync(join(sub, 'untracked.bin'), Buffer.from([0, 7]));
+    const g1 = collectGit(sub);
+    const g2 = collectGit(sub);
+    expect(g1.dirty).toBe(true);
+    expect(g1.diff).toContain('# skipped sub/big.txt: larger than 1 MB');
+    expect(g1.diff).toContain('# skipped sub/tracked.bin: binary file');
+    expect(g1.diff).toContain('# skipped untracked sub/untracked.bin: binary file');
+    expect(g1.diff).toContain('+b');
+    expect(g1.diff).not.toContain('zzzzzzzzzz');
+    expect(g1.diff).not.toContain('Binary files');
+    expect(g2.diffHash).toBe(g1.diffHash);
+  });
+
+  it('reports a detached HEAD as branch HEAD', () => {
+    const dir = makeRepo();
+    git(dir, 'checkout', '-q', '--detach');
+    expect(collectGit(dir).branch).toBe('HEAD');
   });
 
   it('does not throw outside a git repository', () => {
