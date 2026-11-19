@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,7 +10,7 @@ import { MlflowClient, logRunSafely, type RunArtifact, type RunSummary } from '.
 import { runTasks } from './pool';
 import { serveBots } from './serve';
 import { collectEnv, collectGit, newRunId, toRunRef, type RunManifest } from './provenance';
-import { readRecords, verifyRecord, type GameRecord, type LosMode, type RecordMode } from './record';
+import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verifyRecord, type GameRecord, type LosMode, type RecordMode, type RecordSummary } from './record';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
@@ -30,7 +30,6 @@ class UsageError extends Error {}
 const DEFAULT_MLFLOW_URI = 'http://127.0.0.1:5000';
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const ENGINE_DIR = join(REPO_ROOT, 'vendor', 'open-asl');
-const GAMES_FILE = /^games-\d+\.jsonl\.gz$/;
 const RECORD_MODES: RecordMode[] = ['trajectory', 'events', 'actions'];
 const LOS_MODES: LosMode[] = ['grid', 'pixel'];
 
@@ -78,11 +77,13 @@ Commands:
 
   arena verify --in <dir> [--sample <n>]
       Replays the records (all, or <n> spread evenly over them) on the current rules and checks
-      them; exits with 1 when any record fails or a file is damaged.
+      them, one record at a time; exits with 1 when any record fails or a file is damaged.
 
-  arena export --in <dir> --key <key> --out <file> [--standalone]
-      Writes one record (found by its key or a unique key prefix) as JSON. With --standalone the
-      file also embeds the run manifest and the local diff of the run that played it.
+  arena export --in <dir> --key <key> --out <file> [--standalone] [--strip-trajectory]
+      Writes one record (found by its key or a unique key prefix) as ONE line of JSON, the file the
+      replay page of the game reads. With --standalone the line also holds the run manifest and the
+      local diff of the run that played it, as extra fields (the replay page ignores them).
+      --strip-trajectory drops the state trajectory, which the replay does not use.
 
   arena serve --bots <id,id,...> [--port 8787] [--host 127.0.0.1] [--los <grid|pixel>] [--manifest-from <dir> --base-url <url>
               [--levels id=hard,...] [--allow-mixed] [--anchor <bot>]]
@@ -228,16 +229,22 @@ function winRates(d: LeaderboardData): Record<string, number> {
 }
 
 interface DirRecords {
-  records: GameRecord[];
+  /** The light summaries of every record, not the records: a run of tens of thousands of games has to fit in memory. */
+  records: RecordSummary[];
   damaged: { file: string; members: number }[];
 }
 
-function readDir(dir: string): DirRecords {
+function requireDir(dir: string): void {
   if (!existsSync(dir)) throw new Error(`directory not found: ${dir}`);
+}
+
+/** Streams every `games-*.jsonl.gz` of `dir`, keeping the summary of each record only. */
+function readDir(dir: string): DirRecords {
+  requireDir(dir);
   const out: DirRecords = { records: [], damaged: [] };
-  for (const name of readdirSync(dir).filter((f) => GAMES_FILE.test(f)).sort()) {
-    const r = readRecords(join(dir, name));
-    out.records.push(...r.records);
+  const intern = new SummaryIntern();
+  for (const name of gameFiles(dir)) {
+    const r = readSummaries(join(dir, name), (s) => void out.records.push(s), intern);
     if (r.truncated) out.damaged.push({ file: name, members: r.damagedMembers });
   }
   return out;
@@ -247,7 +254,7 @@ function warnDamaged(io: CliIo, damaged: DirRecords['damaged']): void {
   for (const d of damaged) io.stderr.write(`warning: ${d.file} has ${d.members} damaged part(s); the intact records were read\n`);
 }
 
-function writeLeaderboard(records: GameRecord[], outDir: string, opts: LeaderboardOptions): LeaderboardData {
+function writeLeaderboard(records: RecordSummary[], outDir: string, opts: LeaderboardOptions): LeaderboardData {
   const data = buildLeaderboard(records, opts);
   mkdirSync(outDir, { recursive: true });
   writeAtomic(join(outDir, 'leaderboard.md'), renderMarkdown(data));
@@ -303,7 +310,7 @@ function archivePreviousManifest(outDir: string, prev: PrevManifest, io: CliIo):
  * Refuses (exit 2) to add games to an `--out` that holds games of another LOS mode, or of another rules version of a
  * requested scenario: the leaderboard cannot merge them without `--allow-mixed`.
  */
-function assertCompatibleOut(outDir: string, existing: GameRecord[], prev: PrevManifest, los: LosMode, scenarios: string[]): void {
+function assertCompatibleOut(outDir: string, existing: RecordSummary[], prev: PrevManifest, los: LosMode, scenarios: string[]): void {
   const hint = 'use a new --out or pass --allow-mixed';
   const prevLos = prev.kind === 'ok' ? prev.manifest.params?.['los'] : undefined;
   const otherLos = new Set(existing.map((r) => r.los).filter((l) => l !== los));
@@ -437,10 +444,13 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   }
   writeRunJson(outDir, manifest);
 
-  const todo = pending(tasks, new Set(before.records.map((r) => r.key)), fingerprints);
+  // The keys come from the one pass over the output that `before` was read in; the pool does not read the files again.
+  const done = new Set(before.records.map((r) => r.key));
+  const todo = pending(tasks, done, fingerprints);
   const skipped = tasks.length - todo.length;
   io.stderr.write(`run ${manifest.id}: ${todo.length} games to play (${skipped} already done) on ${workers} worker(s)\n`);
-  let result: Awaited<ReturnType<typeof runTasks>>;
+  let result: Awaited<ReturnType<typeof runTasks>> | undefined;
+  let poolError: unknown;
   try {
     result = await runTasks(todo, {
       workers,
@@ -449,13 +459,25 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
       record,
       maxSteps,
       fingerprints,
+      done,
       onProgress: progressPrinter(io),
     });
-  } finally {
-    // Also when the pool fails: the manifest must say when the run ended.
-    manifest.endedAt = new Date().toISOString();
-    writeRunJson(outDir, manifest);
+  } catch (e) {
+    poolError = e;
   }
+  // Also when the pool fails: the manifest must say when the run ended. A failure to write it is reported, and never
+  // hides the failure of the pool.
+  manifest.endedAt = new Date().toISOString();
+  let manifestError: unknown;
+  try {
+    writeRunJson(outDir, manifest);
+  } catch (e) {
+    manifestError = e;
+    io.stderr.write(`error: cannot write run.json: ${(e as Error).message}\n`);
+  }
+  if (poolError !== undefined) throw poolError;
+  if (manifestError !== undefined) throw manifestError;
+  if (result === undefined) throw new Error('the run produced no result');
 
   let code = 0;
   io.stdout.write(`${result.written} written, ${skipped + result.skipped} skipped, ${result.failed.length} failed\n`);
@@ -516,7 +538,14 @@ async function cmdReport(argv: string[], io: CliIo): Promise<number> {
 
   const { records, damaged } = readDir(inDir);
   warnDamaged(io, damaged);
-  const data = writeLeaderboard(records, outDir, opts);
+  let data: LeaderboardData;
+  try {
+    data = writeLeaderboard(records, outDir, opts);
+  } catch (e) {
+    // A report of earlier data must not stay next to records it does not describe.
+    for (const f of ['leaderboard.md', 'leaderboard.html']) rmSync(join(outDir, f), { force: true });
+    throw e;
+  }
   io.stdout.write(`${data.games} games, ${data.capped} undecided; wrote ${join(outDir, 'leaderboard.md')} and leaderboard.html\n`);
   return 0;
 }
@@ -526,26 +555,57 @@ async function cmdVerify(argv: string[], io: CliIo): Promise<number> {
   const inDir = resolve(required(v, 'in'));
   const sampleArg = optional(v, 'sample');
   const sample = sampleArg === undefined ? undefined : positiveInt(v, 'sample', 0);
+  requireDir(inDir);
 
-  const { records, damaged } = readDir(inDir);
+  const files = gameFiles(inDir);
+  const damaged: { file: string; members: number }[] = [];
+  let checked = 0;
+  let failed = 0;
+  let seen = 0;
+  const check = (rec: GameRecord): void => {
+    checked++;
+    const r = verifyRecord(rec);
+    if (r.ok) return;
+    failed++;
+    io.stderr.write(`FAIL ${rec.key} (${rec.scenarioId}, seed ${rec.seed}${rec.mirror ? ', mirrored' : ''}): ${r.errors.join('; ')}\n`);
+  };
+
+  // Records are verified one at a time as they are decoded, so any number of them fits in memory.
+  const scans = sample === undefined ? [] : files.map((name) => ({ name, ...scanFile(join(inDir, name)) }));
+  const total = scans.reduce((n, f) => n + f.records, 0);
+  if (sample === undefined || sample >= total) {
+    for (const name of files) {
+      const r = forEachRecord(join(inDir, name), (rec) => {
+        seen++;
+        check(rec);
+      });
+      if (r.truncated) damaged.push({ file: name, members: r.damagedMembers });
+    }
+  } else {
+    // Spread evenly over the records, so every file and part of the run is looked at; deterministic. Files that
+    // hold none of the chosen records are not decoded again, and a file is left once its last chosen record is done.
+    const chosen = new Set(Array.from({ length: sample }, (_, i) => Math.floor((i * total) / sample)));
+    let offset = 0;
+    for (const f of scans) {
+      const wanted = [...chosen].filter((i) => i >= offset && i < offset + f.records);
+      const last = wanted.length > 0 ? Math.max(...wanted) : -1;
+      if (f.truncated) damaged.push({ file: f.name, members: f.damagedMembers });
+      if (last >= 0) {
+        let index = offset;
+        forEachRecord(join(inDir, f.name), (rec) => {
+          if (chosen.has(index)) check(rec);
+          return index++ < last;
+        });
+      }
+      offset += f.records;
+    }
+  }
   for (const d of damaged) io.stderr.write(`damaged file ${d.file}: ${d.members} damaged part(s)\n`);
-  if (records.length === 0 && damaged.length === 0) {
+  if ((sample === undefined ? seen : total) === 0 && damaged.length === 0) {
     io.stderr.write(`error: no records in ${inDir}\n`);
     return 1;
   }
-  let chosen = records;
-  if (sample !== undefined && sample < records.length) {
-    // Spread evenly over the records, so every file and part of the run is looked at; deterministic.
-    chosen = Array.from({ length: sample }, (_, i) => records[Math.floor((i * records.length) / sample)]!);
-  }
-  let failed = 0;
-  for (const rec of chosen) {
-    const r = verifyRecord(rec);
-    if (r.ok) continue;
-    failed++;
-    io.stderr.write(`FAIL ${rec.key} (${rec.scenarioId}, seed ${rec.seed}${rec.mirror ? ', mirrored' : ''}): ${r.errors.join('; ')}\n`);
-  }
-  io.stdout.write(`${chosen.length} record${chosen.length === 1 ? '' : 's'} checked, ${failed} failed, ${damaged.length} damaged file(s)\n`);
+  io.stdout.write(`${checked} record${checked === 1 ? '' : 's'} checked, ${failed} failed, ${damaged.length} damaged file(s)\n`);
   return failed > 0 || damaged.length > 0 ? 1 : 0;
 }
 
@@ -564,43 +624,79 @@ function findManifest(dir: string, runId: string): RunManifest | null {
   return null;
 }
 
+/** The only shape of `RunManifest.diffFile` that `arena run` writes: `run.json` is data, so a path in it is not trusted. */
+const DIFF_FILE = /^diffs\/[0-9a-f]{64}\.patch$/;
+
+/**
+ * Finds one record by its key or a unique key prefix, streaming the files: only the record found (and the first prefix
+ * match, until a second one shows the prefix is ambiguous) is held, and an exact match ends the read.
+ */
+function findRecord(inDir: string, key: string): { record: GameRecord } | { error: string } {
+  let exact: GameRecord | undefined;
+  let first: GameRecord | undefined;
+  const prefixed = new Set<string>();
+  for (const name of gameFiles(inDir)) {
+    forEachRecord(join(inDir, name), (rec) => {
+      if (rec.key === key) {
+        exact = rec;
+        return false;
+      }
+      if (rec.key.startsWith(key) && !prefixed.has(rec.key)) {
+        prefixed.add(rec.key);
+        // The first match is kept until a second one makes the prefix ambiguous, which needs no record.
+        first = prefixed.size === 1 ? rec : undefined;
+      }
+      return true;
+    });
+    if (exact) return { record: exact };
+  }
+  if (prefixed.size === 0) return { error: `no record with key ${key} in ${inDir}` };
+  if (prefixed.size > 1 || !first) return { error: `key prefix ${key} matches ${prefixed.size} records` };
+  return { record: first };
+}
+
 async function cmdExport(argv: string[], io: CliIo): Promise<number> {
   const v = parse(argv.slice(1), {
     in: { type: 'string' },
     key: { type: 'string' },
     out: { type: 'string' },
     standalone: { type: 'boolean' },
+    'strip-trajectory': { type: 'boolean' },
   });
   const inDir = resolve(required(v, 'in'));
   const key = required(v, 'key');
   const outFile = resolve(required(v, 'out'));
+  requireDir(inDir);
 
-  const { records } = readDir(inDir);
-  const exact = records.find((r) => r.key === key);
-  const matches = exact ? [exact] : [...new Map(records.filter((r) => r.key.startsWith(key)).map((r) => [r.key, r])).values()];
-  if (matches.length === 0) {
-    io.stderr.write(`error: no record with key ${key} in ${inDir}\n`);
+  const found = findRecord(inDir, key);
+  if ('error' in found) {
+    io.stderr.write(`error: ${found.error}\n`);
     return 1;
   }
-  if (matches.length > 1) {
-    io.stderr.write(`error: key prefix ${key} matches ${matches.length} records\n`);
-    return 1;
+  let record: GameRecord = found.record;
+  if (v['strip-trajectory'] === true) {
+    const { trajectory: _dropped, ...rest } = record;
+    record = rest;
   }
-  const record = matches[0]!;
-  let doc: Record<string, unknown> = { record };
+  // One compact line: the replay page reads the file line by line, and every other top-level field is ignored by it.
+  let doc: Record<string, unknown> = { ...record };
   if (v['standalone'] === true) {
     const manifest = findManifest(inDir, record.run.id);
     if (!manifest) io.stderr.write(`warning: the manifest of run ${record.run.id} is not in ${inDir}\n`);
     let diff: string | null = null;
     if (manifest?.diffFile) {
-      const path = join(inDir, manifest.diffFile);
-      if (existsSync(path)) diff = readFileSync(path, 'utf8');
-      else io.stderr.write(`warning: the diff ${manifest.diffFile} is missing\n`);
+      if (!DIFF_FILE.test(manifest.diffFile)) {
+        io.stderr.write(`warning: the diff file ${JSON.stringify(manifest.diffFile)} of the manifest is not diffs/<hash>.patch; not embedded\n`);
+      } else {
+        const path = join(inDir, manifest.diffFile);
+        if (existsSync(path)) diff = readFileSync(path, 'utf8');
+        else io.stderr.write(`warning: the diff ${manifest.diffFile} is missing\n`);
+      }
     }
-    doc = { v: 1, record, manifest, diff };
+    doc = { ...doc, manifest, diff };
   }
   mkdirSync(dirname(outFile), { recursive: true });
-  writeFileSync(outFile, `${JSON.stringify(doc, null, 2)}\n`);
+  writeAtomic(outFile, `${JSON.stringify(doc)}\n`);
   io.stdout.write(`wrote ${outFile}\n`);
   return 0;
 }
@@ -628,7 +724,7 @@ function port(v: Values, fallback: number): number {
 }
 
 /** The manifest of the leaderboard of the records in `dir`, with a warning for each endpoint a browser would refuse. */
-function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo, served?: BotRuntime[]): ReturnType<typeof buildManifest> {
+function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo, served?: BotRuntime[], servedLos?: LosMode): ReturnType<typeof buildManifest> {
   const { records, damaged } = readDir(dir);
   warnDamaged(io, damaged);
   if (records.length === 0) throw new Error(`no records in ${dir}`);
@@ -638,7 +734,12 @@ function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo, served?:
   if (anchor !== undefined) opts.anchor = anchor;
   const levelsArg = optional(v, 'levels');
   const levels = levelsArg !== undefined ? parseLevels(levelsArg) : undefined;
-  const manifest = buildManifest(buildLeaderboard(records, opts), { baseUrl, ...(levels ? { levels } : {}), ...(served ? { served } : {}) });
+  const data = buildLeaderboard(records, opts);
+  const other = servedLos === undefined ? [] : data.los.filter((l) => l !== servedLos);
+  if (other.length > 0) {
+    io.stderr.write(`warning: the leaderboard was played with los ${other.join(', ')}, but the bots are served with --los ${servedLos}; the ratings in the manifest do not describe the served bots\n`);
+  }
+  const manifest = buildManifest(data, { baseUrl, ...(levels ? { levels } : {}), ...(served ? { served } : {}) });
   for (const id of Object.keys(levels ?? {})) {
     if (!manifest.bots.some((b) => b.id === id)) io.stderr.write(`warning: --levels names "${id}", which is not in the manifest\n`);
   }
@@ -683,7 +784,7 @@ async function cmdServe(argv: string[], io: CliIo): Promise<number> {
     io.stderr.write(`warning: serving on ${host}: anyone who can reach it can play against the bots, and every game view they are sent is theirs to read\n`);
   }
   // Only the bots served here are listed, each with the rating of the leaderboard variant that is the one served.
-  const manifest = from !== undefined && baseUrl !== undefined ? manifestOf(resolve(from), baseUrl, v, io, bots) : undefined;
+  const manifest = from !== undefined && baseUrl !== undefined ? manifestOf(resolve(from), baseUrl, v, io, bots, los) : undefined;
 
   const server = await serveBots({ bots, port: port(v, 8787), los, ...(host !== undefined ? { host } : {}), ...(manifest ? { manifest } : {}) });
   io.stdout.write(`serving ${ids.join(', ')} (los ${los}) at ${server.url}/<id>${manifest ? ` (manifest: ${server.url}/manifest.json)` : ''}\n`);

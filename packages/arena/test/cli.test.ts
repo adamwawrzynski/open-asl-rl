@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { finiteWinRates, main, redactHome, type CliIo } from '../src/cli';
 import type { RunManifest } from '../src/provenance';
 import { RecordWriter, readRecords, type GameRecord } from '../src/record';
+import { parseReplayFile } from './fixtures/replayContract';
 
 // Worker threads load the TypeScript sources through tsx, and a loaded machine is slow: no timing assertions, generous limits.
 const TIMEOUT = 300_000;
@@ -140,28 +141,147 @@ describe('arena CLI smoke test', () => {
     TIMEOUT,
   );
 
-  it('exports one record with its run manifest', async () => {
+  it('exports one record as one line the replay page reads, and one with its run manifest', async () => {
     const rec = recordsOf(dir)[0]!;
-    const file = join(tmp(), 'export.json');
+    const plain = join(tmp(), 'plain.jsonl');
+    expect(await main(['export', '--in', dir, '--key', rec.key, '--out', plain], capture())).toBe(0);
+    const text = readFileSync(plain, 'utf8');
+    // Exactly one compact line: the replay page splits on newlines, and no line may be pretty-printed JSON.
+    expect(text.endsWith('\n')).toBe(true);
+    expect(text.slice(0, -1)).not.toContain('\n');
+    expect(JSON.parse(text)).toEqual(JSON.parse(JSON.stringify(rec)));
+    const parsed = parseReplayFile(readFileSync(plain));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.records).toHaveLength(1);
+    expect(parsed.records[0]).toMatchObject({
+      scenarioId: rec.scenarioId,
+      seed: rec.seed,
+      mirror: rec.mirror,
+      los: rec.los,
+      rulesVersion: rec.rulesVersion,
+      balance: rec.balance,
+      capped: rec.capped,
+      result: rec.result,
+    });
+    expect(parsed.records[0]!.actions).toHaveLength(rec.actions.length);
+    expect(Object.values(parsed.records[0]!.botNames).sort()).toEqual(Object.values(rec.bots).map((b) => b.name).sort());
+
+    const file = join(tmp(), 'export.jsonl');
     const io = capture();
     expect(await main(['export', '--in', dir, '--key', rec.key, '--standalone', '--out', file], io)).toBe(0);
-    const doc = JSON.parse(readFileSync(file, 'utf8')) as { record: GameRecord; manifest: RunManifest | null; diff: string | null };
-    expect(doc.record.key).toBe(rec.key);
+    const standalone = readFileSync(file, 'utf8');
+    expect(standalone.split('\n')).toHaveLength(2);
+    const doc = JSON.parse(standalone) as GameRecord & { manifest: RunManifest | null; diff: string | null };
+    expect(doc.key).toBe(rec.key);
     expect(doc.manifest?.id).toBe(rec.run.id);
     expect(doc.manifest?.id).toBe(firstRunId);
     expect('diff' in doc).toBe(true);
     expect(doc.diff === null || doc.diff.length > 0).toBe(true);
+    // The extra fields are ignored by the replay page.
+    const again = parseReplayFile(readFileSync(file));
+    expect(again.errors).toEqual([]);
+    expect(again.records).toEqual(parsed.records);
   });
 
-  it('exports by a unique key prefix and fails on an unknown key', async () => {
+  it('exports without the trajectory on request', async () => {
     const rec = recordsOf(dir)[0]!;
-    const file = join(tmp(), 'export.json');
+    expect(rec.trajectory).toBeDefined();
+    const file = join(tmp(), 'lean.jsonl');
+    expect(await main(['export', '--in', dir, '--key', rec.key, '--strip-trajectory', '--out', file], capture())).toBe(0);
+    const text = readFileSync(file, 'utf8');
+    expect(JSON.parse(text)).not.toHaveProperty('trajectory');
+    expect(text.length).toBeLessThan(JSON.stringify(rec).length);
+    expect(parseReplayFile(readFileSync(file)).errors).toEqual([]);
+  });
+
+  it('exports by a unique key prefix and fails on an unknown key or an ambiguous prefix', async () => {
+    const rec = recordsOf(dir)[0]!;
+    const file = join(tmp(), 'export.jsonl');
     expect(await main(['export', '--in', dir, '--key', rec.key.slice(0, 16), '--standalone', '--out', file], capture())).toBe(0);
-    expect((JSON.parse(readFileSync(file, 'utf8')) as { record: GameRecord }).record.key).toBe(rec.key);
+    expect((JSON.parse(readFileSync(file, 'utf8')) as GameRecord).key).toBe(rec.key);
     const io = capture();
     expect(await main(['export', '--in', dir, '--key', 'nope', '--standalone', '--out', file], io)).toBe(1);
     expect(io.err()).toMatch(/no record/);
+    const twins = tmp();
+    const w = new RecordWriter(join(twins, 'games-0001.jsonl.gz'));
+    w.append({ ...rec, key: 'abc1' });
+    w.append({ ...rec, key: 'abc2' });
+    w.append({ ...rec, key: 'abc' });
+    w.close();
+    const ambiguous = capture();
+    expect(await main(['export', '--in', twins, '--key', 'ab', '--out', file], ambiguous)).toBe(1);
+    expect(ambiguous.err()).toMatch(/matches 3 records/);
+    // An exact key wins over the prefix matches that share it.
+    expect(await main(['export', '--in', twins, '--key', 'abc', '--out', file], capture())).toBe(0);
+    expect((JSON.parse(readFileSync(file, 'utf8')) as GameRecord).key).toBe('abc');
   });
+
+  it('does not read a diff outside diffs/<hash>.patch named by a hostile run.json', async () => {
+    const rec = recordsOf(dir)[0]!;
+    const run = tmp();
+    const w = new RecordWriter(join(run, 'games-0001.jsonl.gz'));
+    w.append(rec);
+    w.close();
+    const secret = join(tmp(), 'secret.txt');
+    writeFileSync(secret, 'TOP-SECRET');
+    const base = manifestOf(dir);
+    for (const diffFile of [secret, `../${secret.split('/').slice(-2).join('/')}`, 'diffs/../../x.patch', 'diffs/abc.patch']) {
+      writeFileSync(join(run, 'run.json'), JSON.stringify({ ...base, id: rec.run.id, diffFile }));
+      const file = join(tmp(), 'hostile.jsonl');
+      const io = capture();
+      expect(await main(['export', '--in', run, '--key', rec.key, '--standalone', '--out', file], io)).toBe(0);
+      expect(readFileSync(file, 'utf8')).not.toContain('TOP-SECRET');
+      expect((JSON.parse(readFileSync(file, 'utf8')) as { diff: unknown }).diff).toBeNull();
+      expect(io.err()).toMatch(/not diffs\/<hash>\.patch/);
+    }
+    // A well-formed name is read from the run directory.
+    const hash = 'a'.repeat(64);
+    mkdirSync(join(run, 'diffs'));
+    writeFileSync(join(run, 'diffs', `${hash}.patch`), 'diff --git a/x b/x\n');
+    writeFileSync(join(run, 'run.json'), JSON.stringify({ ...base, id: rec.run.id, diffFile: `diffs/${hash}.patch` }));
+    const ok = join(tmp(), 'ok.jsonl');
+    expect(await main(['export', '--in', run, '--key', rec.key, '--standalone', '--out', ok], capture())).toBe(0);
+    expect((JSON.parse(readFileSync(ok, 'utf8')) as { diff: string }).diff).toContain('diff --git');
+  });
+
+  it('keeps no stale leaderboard when the report cannot be built, and exits 1', async () => {
+    const run = tmp();
+    const w = new RecordWriter(join(run, 'games-0001.jsonl.gz'));
+    w.append(recordsOf(dir)[0]!);
+    w.append({ ...recordsOf(dir)[1]!, los: 'pixel' });
+    w.close();
+    writeFileSync(join(run, 'leaderboard.md'), 'stale');
+    writeFileSync(join(run, 'leaderboard.html'), 'stale');
+    const io = capture();
+    expect(await main(['report', '--in', run], io)).toBe(1);
+    expect(io.err()).toMatch(/mixed modes/);
+    expect(existsSync(join(run, 'leaderboard.md'))).toBe(false);
+    expect(existsSync(join(run, 'leaderboard.html'))).toBe(false);
+  });
+
+  it('verifies a sample by streaming and keeps going over a damaged file', async () => {
+    const run = tmp();
+    const recs = recordsOf(dir);
+    const first = new RecordWriter(join(run, 'games-0001.jsonl.gz'));
+    for (const r of recs.slice(0, 4)) first.append(r);
+    first.close();
+    const second = new RecordWriter(join(run, 'games-0002.jsonl.gz'));
+    for (const r of recs.slice(4)) second.append(r);
+    second.close();
+    const all = capture();
+    expect(await main(['verify', '--in', run], all)).toBe(0);
+    expect(all.out()).toMatch(/8 records checked, 0 failed, 0 damaged/);
+    const some = capture();
+    expect(await main(['verify', '--in', run, '--sample', '2'], some)).toBe(0);
+    expect(some.out()).toMatch(/2 records checked/);
+    const big = capture();
+    expect(await main(['verify', '--in', run, '--sample', '100'], big)).toBe(0);
+    expect(big.out()).toMatch(/8 records checked/);
+    truncateSync(join(run, 'games-0002.jsonl.gz'), statSync(join(run, 'games-0002.jsonl.gz')).size - 10);
+    const cut = capture();
+    expect(await main(['verify', '--in', run, '--sample', '2'], cut)).toBe(1);
+    expect(cut.err()).toMatch(/damaged file games-0002/);
+  }, TIMEOUT);
 
   it(
     'verify fails on a tampered record and on a damaged file',

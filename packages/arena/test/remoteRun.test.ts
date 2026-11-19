@@ -251,6 +251,7 @@ describe('arena serve and arena manifest', () => {
     expect(io.out()).toMatch(/\(los pixel\)/);
     expect(io.err()).toMatch(/warning: serving on 0\.0\.0\.0/);
     expect(io.err()).toMatch(/--levels names "ghost"/);
+    expect(io.err()).toMatch(/leaderboard was played with los grid, but the bots are served with --los pixel/);
     const url = /at (http:\/\/0\.0\.0\.0:\d+)/.exec(io.out())![1]!.replace('0.0.0.0', '127.0.0.1');
     const manifest = (await (await fetch(`${url}/manifest.json`)).json()) as { bots: { id: string; level?: string; rating?: unknown }[] };
     expect(manifest.bots.map((b) => b.id)).toEqual(['random']);
