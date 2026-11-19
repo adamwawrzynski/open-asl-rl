@@ -31,6 +31,8 @@ export interface FakeRecordOptions {
   progress?: Record<string, number>;
   /** Display names per bot id; defaults to the id. */
   names?: Record<string, string>;
+  /** Overrides of the bot spec (version, params, paramsHash, ...) per side id. */
+  specs?: Record<string, Partial<BotSpec>>;
 }
 
 const GOALS = 5;
@@ -51,7 +53,7 @@ export function fakeRecord(o: FakeRecordOptions): GameRecord {
   const progress: Record<string, ProgressItem[]> = {};
   for (const side of sides) {
     const id = o.bots[side] as string;
-    bots[side] = fakeBot(id, o.names?.[id] ?? id);
+    bots[side] = { ...fakeBot(id, o.names?.[id] ?? id), ...o.specs?.[side] };
     progress[side] = fakeProgress(o.progress?.[side] ?? 0);
   }
   counter += 1;
