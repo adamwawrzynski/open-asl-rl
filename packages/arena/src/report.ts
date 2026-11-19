@@ -162,12 +162,26 @@ function decidedWinner(rec: GameRecord): string | null {
   return rec.result.winner;
 }
 
+/**
+ * A ruleset (and so its version hash) belongs to a scenario: a run over scenarios of several rulesets legitimately has
+ * several `rulesVersion` values. The records are mixed when one scenario was played under more than one version
+ * (the rules changed between games) or in more than one LOS mode.
+ */
 function assertSingleMode(records: GameRecord[]): void {
   const los = new Set(records.map((r) => r.los));
-  const rules = new Set(records.map((r) => r.rulesVersion));
-  if (los.size > 1 || rules.size > 1) {
+  const byScenario = new Map<string, Set<string>>();
+  for (const r of records) {
+    const versions = byScenario.get(r.scenarioId) ?? new Set<string>();
+    versions.add(r.rulesVersion);
+    byScenario.set(r.scenarioId, versions);
+  }
+  const changed = [...byScenario].filter(([, versions]) => versions.size > 1);
+  if (los.size > 1 || changed.length > 0) {
+    const rules = new Set(changed.flatMap(([, versions]) => [...versions]));
     throw new Error(
-      `mixed modes: los {${[...los].join(', ')}}, rulesVersion {${[...rules].join(', ')}}; pass allowMixed to merge them`,
+      `mixed modes: los {${[...los].join(', ')}}, rulesVersion {${[...rules].join(', ')}}` +
+        (changed.length > 0 ? ` (several per scenario: ${changed.map(([id]) => id).join(', ')})` : '') +
+        '; pass allowMixed to merge them',
     );
   }
 }

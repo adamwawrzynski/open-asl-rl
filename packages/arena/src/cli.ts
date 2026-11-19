@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkEndpointUrl, findBot, type BotLevel, type BotRuntime } from '@asl/bots';
 import { rulesetFor, scenarioById } from '@asl/content';
-import { scenarioRuleset } from '@asl/rules';
 import { buildManifest } from './manifest';
 import { MlflowClient, logRunSafely, type RunArtifact, type RunSummary } from './mlflow';
 import { runTasks } from './pool';
@@ -302,7 +301,7 @@ function archivePreviousManifest(outDir: string, prev: PrevManifest, io: CliIo):
 
 /**
  * Refuses (exit 2) to add games to an `--out` that holds games of another LOS mode, or of another rules version of a
- * ruleset the requested scenarios use: the leaderboard cannot merge them without `--allow-mixed`.
+ * requested scenario: the leaderboard cannot merge them without `--allow-mixed`.
  */
 function assertCompatibleOut(outDir: string, existing: GameRecord[], prev: PrevManifest, los: LosMode, scenarios: string[]): void {
   const hint = 'use a new --out or pass --allow-mixed';
@@ -312,19 +311,17 @@ function assertCompatibleOut(outDir: string, existing: GameRecord[], prev: PrevM
   if (otherLos.size > 0) {
     throw new UsageError(`--out ${outDir} already holds games played with los=${[...otherLos].join(',')}; ${hint}`);
   }
-  // Current rules version per ruleset of the requested scenarios.
+  // Current rules version per requested scenario: the version hash is per scenario, not per ruleset name.
   const current = new Map<string, string>();
   for (const id of scenarios) {
     const sc = scenarioById(id);
-    if (sc) current.set(scenarioRuleset(sc), rulesetFor(sc).versionHash);
+    if (sc) current.set(id, rulesetFor(sc).versionHash);
   }
   for (const rec of existing) {
-    const sc = scenarioById(rec.scenarioId);
-    if (!sc) continue;
-    const want = current.get(scenarioRuleset(sc));
+    const want = current.get(rec.scenarioId);
     if (want !== undefined && rec.rulesVersion !== want) {
       throw new UsageError(
-        `--out ${outDir} already holds games played with rules version ${rec.rulesVersion} of ruleset ${scenarioRuleset(sc)} (current ${want}); ${hint}`,
+        `--out ${outDir} already holds games of ${rec.scenarioId} played with rules version ${rec.rulesVersion} (current ${want}); ${hint}`,
       );
     }
   }

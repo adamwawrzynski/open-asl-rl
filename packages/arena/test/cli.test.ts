@@ -321,6 +321,24 @@ describe('arena CLI with a reused --out', () => {
   );
 
   it(
+    'runs and resumes scenarios that carry different rules versions',
+    async () => {
+      const dir = tmp();
+      const args = [...QUICK.map((a) => (a === 'sk-s7' ? 'sk-s7,lma-6' : a)), '--out', dir];
+      const first = capture();
+      expect(await main(args, first)).toBe(0);
+      expect(first.err()).not.toMatch(/mixed modes/);
+      const versions = new Map(recordsOf(dir).map((r) => [r.scenarioId, r.rulesVersion]));
+      expect(versions.size).toBe(2);
+      expect(new Set(versions.values()).size).toBeGreaterThan(1);
+      const again = capture();
+      expect(await main(args, again)).toBe(0);
+      expect(again.out()).toMatch(/0 written, \d+ skipped/);
+    },
+    TIMEOUT,
+  );
+
+  it(
     'removes the earlier report when the leaderboard cannot be built',
     async () => {
       const dir = tmp();

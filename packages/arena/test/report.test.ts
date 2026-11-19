@@ -65,6 +65,14 @@ describe('buildLeaderboard', () => {
     expect(build([...a, ...c], { allowMixed: true }).rulesVersions).toEqual(['rules-1', 'rules-2']);
   });
 
+  it('accepts scenarios of different rulesets, each under its own rules version', () => {
+    const a = fakeSeries('sk-s7', 'heuristic', 'random', 4, () => 'a', { rulesVersion: 'rules-1' });
+    const b = fakeSeries('lma-6', 'heuristic', 'random', 4, () => 'a', { rulesVersion: 'rules-2' });
+    expect(build([...a, ...b]).rulesVersions).toEqual(['rules-1', 'rules-2']);
+    const again = fakeSeries('lma-6', 'heuristic', 'random', 4, () => 'a', { rulesVersion: 'rules-3' });
+    expect(() => build([...a, ...b, ...again])).toThrow(/several per scenario: lma-6/);
+  });
+
   it('lists runs, bots and mean progress per scenario and side', () => {
     const records = [
       fakeRecord({ scenarioId: 'sk-s7', bots: { a: 'heuristic', b: 'random' }, winner: 'a', progress: { a: 0.8, b: 0 } }),
