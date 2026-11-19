@@ -23,7 +23,7 @@ pnpm typecheck   # tsc --noEmit in every @asl-rl/* package
 pnpm arena <cmd> # tsx packages/arena/src/cli.ts (CLI lands in a later task)
 ```
 
-Requires Node >= 22 and pnpm 10.33.2.
+Requires Node >= 22.2 (zlib.crc32) and pnpm 10.33.2.
 
 ## Workspace layout
 
