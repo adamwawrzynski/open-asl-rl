@@ -120,7 +120,7 @@ validation (SEA-003, SEA-004) and no other value SHALL be delivered; every other
 - **THEN** `describe()` reports `sims` 32, presets `default` and `allin`, `depthTurns` 1, `opponentTurns` 1 and exploration sqrt(2)
 
 ### Requirement: SRC-009 — Application interface
-The bots package SHALL export (a) `makeMcts2Bot(config?)` building the `mcts2` bot from a configuration object (SRC-008, validated as in SEA-001) and (b) `searchesIn(scenario)`, true exactly for the `SEARCH_SCENARIOS` of SRC-001. The search SHALL be cooperative: the simulator checks elapsed work between engine actions, including inside a rollout, and awaits a yield to the event loop whenever 30 ms of work have passed since the last yield, and `choose` SHALL check its abort `signal` at every yield and stop at once when it is aborted. Yielding SHALL NOT change any decision: the same seed and state give the same action with any slice length, including none; the wall-clock check only decides when to yield and never enters a decision (SRC-002). The arena runs with yielding disabled (calibration costs and leaderboard runs are measured that way), and a driver never asks one bot instance to choose again while a choose is pending.
+The bots package SHALL export (a) `makeMcts2Bot(config?)` building the `mcts2` bot from a configuration object (SRC-008, validated as in SEA-001) and (b) `searchesIn(scenario)`, true exactly for the `SEARCH_SCENARIOS` of SRC-001. The search SHALL be cooperative: the simulator checks elapsed work between engine actions, including inside a rollout, and awaits a yield to the event loop whenever 30 ms of work have passed since the last yield, and `choose` SHALL check its abort `signal` at every yield and, when it is aborted, stop at once by rejecting with an `AbortError` (as `remote.ts` does; `BotSession.choose` keeps its type `Promise<Action>`). Yielding SHALL NOT change any decision: the same seed and state give the same action with any slice length, including none; the wall-clock check only decides when to yield and never enters a decision (SRC-002). The arena runs with yielding disabled (calibration costs and leaderboard runs are measured that way), and a driver never asks one bot instance to choose again while a choose is pending.
 
 #### Scenario: Factory and predicate
 - **WHEN** `makeMcts2Bot({sims: 8})` is called and `searchesIn` is asked about `sk-s7` and `lma-4`
@@ -132,4 +132,4 @@ The bots package SHALL export (a) `makeMcts2Bot(config?)` building the `mcts2` b
 
 #### Scenario: Abort
 - **WHEN** the abort signal fires during a search
-- **THEN** `choose` stops at the next yield and returns without an action
+- **THEN** `choose` stops at the next yield and rejects with an `AbortError`
