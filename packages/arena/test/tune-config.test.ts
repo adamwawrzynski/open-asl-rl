@@ -36,10 +36,15 @@ describe('evaluation config defaults', () => {
     expect(cfg).toMatchObject({ maxSteps: 3000, taskTimeoutMs: 120000, workers: 6 });
   });
 
-  it('[TUN-002] the committed Stage A config file carries the same defaults', () => {
+  it('[TUN-002] the committed Stage A config file is the defaults with the calibrated game counts (10 vs the defender, 6 vs pass; TUN-005 calibration 2026-11-20)', () => {
     const fromFile = loadConfig(readFileSync(CONFIG_FILE, 'utf8'));
     const plain = (c: ReturnType<typeof defaultEvalConfig>) => ({ ...c, seedPrefix: [c.seedPrefix(0), c.seedPrefix(9)] });
-    expect(plain(fromFile)).toEqual(plain(defaultEvalConfig()));
+    const expected = defaultEvalConfig();
+    expected.opponents = [
+      { spec: 'heuristic2', role: 'defender', weight: 0.6, gamesPerScenario: 10 },
+      { spec: 'pass', role: 'defender', weight: 0.4, gamesPerScenario: 6 },
+    ];
+    expect(plain(fromFile)).toEqual(plain(expected));
     expect(JSON.parse(readFileSync(CONFIG_FILE, 'utf8')).train).toEqual(TWENTY);
   });
 

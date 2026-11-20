@@ -26,13 +26,13 @@
       "spec": "heuristic2",
       "role": "defender",
       "weight": 0.6,
-      "gamesPerScenario": 6
+      "gamesPerScenario": 10
     },
     {
       "spec": "pass",
       "role": "defender",
       "weight": 0.4,
-      "gamesPerScenario": 4
+      "gamesPerScenario": 6
     }
   ],
   "seedPrefix": "tune-g",
