@@ -40,7 +40,7 @@ with a proof that the attacker seat is untouched.
 3. **Two frozen attackers (default 2.1 and a stronger tuned one), weights 0.5/0.5; no `pass` term.** A `pass` attacker never attacks, so the defender
    wins almost everywhere: a flat term. Alternative: the default attacker only (a defender tuned against it alone may exploit its habits).
 4. **Base vector = the accepted Stage A vector, else default.** The delivered bot is the composite, so the search and the validation run on it.
-   Cost: Stage B cannot start before the Stage A validation finishes. The stronger frozen attacker is the base vector (or `heuristic2-t0`).
+   Cost: Stage B cannot start before the Stage A validation finishes. The stronger frozen attacker is the base vector (or the `heuristic2-t0` vector as a `heuristic2+…` variant spec: the pinned engine has no such registry id).
 5. **Gain threshold 0.03, not Stage A's 0.05.** The defender's headroom is smaller and three genes are few; 0.03 is about 2.5 SE of the paired
    difference at 1000 games (SE about 0.012). Cost: a smaller effect passes; W2-W6 and the canaries guard against a lucky draw.
 6. **Reuse everything of Stage A; `--mode defender` for validation.** Alternative: a second CLI command (duplicates plan/stats/report code).

@@ -19,7 +19,7 @@ The tuner SHALL score a candidate as the **defender**: the objective J SHALL be 
 `weight x defender wins / games`, averaged over the training scenarios (initially the 20 of TUN-002; DEF-003 lets the calibration reduce them), where each opponent has the role `attacker`
 (the candidate is seated as the scenario's defender) and a failed, crashed or timed-out game counts as a game without a win. The Stage B
 config SHALL list two opponents of weight 0.5: the frozen default `heuristic2` attacker and a frozen stronger attacker (the base
-vector when it is not the default, else `heuristic2-t0`), 10 initial games per scenario each (5 plain seeds and their mirrors; DEF-003 lets the calibration reduce them), seed prefix
+vector when it is not the default, else the vector of `heuristic2-t0` given as a `heuristic2+…` variant spec, because the pinned engine registry has no `heuristic2-t0`), 10 initial games per scenario each (5 plain seeds and their mirrors; DEF-003 lets the calibration reduce them), seed prefix
 `tune-d<generation>` (all candidates of one generation play the same seeds). A candidate with any swallowed planner error or fire-outcome error SHALL be flagged and receive objective -1 (TUN-002). A scenario in which every candidate of a generation scored the same SHALL be counted and reported (flat cells), not removed.
 
 #### Scenario: Candidate seated as defender

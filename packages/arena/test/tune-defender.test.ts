@@ -14,7 +14,7 @@ import type { RunManifest } from '../src/provenance';
 import { evaluateGeneration, type CandidateResult } from '../src/tune/evaluate';
 import { flatCells, runTune, type Evaluator } from '../src/tune/run';
 import { decode, encode, loadSpace, vectorHash, type SearchSpace } from '../src/tune/space';
-import { encodeVariant } from '../src/variant';
+import { decodeVariant, encodeVariant } from '../src/variant';
 import { fakeRecord } from './fixtures';
 
 let outDir: string;
@@ -231,10 +231,14 @@ describe('defender config', () => {
     const cfg = loadConfig(raw);
     expect(cfg.train).toEqual([...TRAIN_SCENARIOS]);
     expect(cfg.train).toEqual(JSON.parse(readFileSync(CONFIG_A_FILE, 'utf8')).train);
-    expect(cfg.opponents).toEqual([
-      { spec: 'heuristic2', role: 'attacker', weight: 0.5, gamesPerScenario: 10 },
-      { spec: 'heuristic2-t0', role: 'attacker', weight: 0.5, gamesPerScenario: 10 },
-    ]);
+    expect(cfg.opponents).toHaveLength(2);
+    expect(cfg.opponents[0]).toEqual({ spec: 'heuristic2', role: 'attacker', weight: 0.5, gamesPerScenario: 10 });
+    // The stronger frozen attacker is the `heuristic2-t0` vector as a variant spec (the pinned engine has no such id).
+    const strong = cfg.opponents[1]!;
+    expect(strong).toMatchObject({ role: 'attacker', weight: 0.5, gamesPerScenario: 10 });
+    const decoded = decodeVariant(strong.spec);
+    expect(decoded?.base).toBe('heuristic2');
+    expect(vectorHash(decoded!.overrides)).toMatch(/^599b09ff4eef/);
     expect(cfg.opponents.reduce((sum, o) => sum + o.weight, 0)).toBe(1);
     expect(cfg.seedBase).toBe('tune-d');
     expect(cfg.seedPrefix(0)).toBe('tune-d0');
