@@ -12,7 +12,14 @@
 ## 3. Validity gate (EVL-003)
 
 - [ ] 3.1 Write failing tests for the AUC computation and the gate decision (0.70 passes, 0.58 stops) in the RL repo [EVL-003]
-- [ ] 3.2 Implement the replay-based gate script (replay existing records to the end of Player Turns 2 and 4, evaluate, AUC pooled and per scenario) and run it on existing records of decided bots; write `experiments/M1-r3-eval-gate.md` (fork, untracked). If the gate fails: stop, report "evaluation not predictive", skip groups 4-9
+- [ ] 3.2 Implement the replay-based gate script (replay existing records to the end of Player Turns 2 and 4, evaluate, AUC pooled and per scenario) and run it on existing records of decided bots; write `experiments/M1-r3-eval-gate.md` (fork, untracked). If this first gate fails: report "evaluation not predictive" and go to group 3b (the one consented repetition); only a failure of the repetition stops the change and skips groups 4-9
+
+## 3b. Second gate (user consented on 2026-11-20 to one repetition with the richer evaluation)
+
+- [ ] 3b.1 Write failing tests for the evaluation of EVL-001 (terms P, M, A, weights, antisymmetry, retained `evaluateProgress`, no target hexes) [EVL-001, EVL-002]
+- [ ] 3b.2 Implement `evaluate` (v2) and keep the first version as `evaluateProgress` in `search/eval.ts`; commit BEFORE any new gate record is generated
+- [ ] 3b.3 Write failing tests: cluster bootstrap over (scenario, seed) in the gate statistics, `seed` in the row schema [EVL-003]; extend the replay extractor to emit `seed`
+- [ ] 3b.4 After the R2b campaign and the matrix run have finished: play fresh records of decided bots (`heuristic`, `heuristic2` pairs, 14 scenarios, seed prefix `gate`, at least 12 seeds per scenario, `--record actions`, grid), replay them, run the gate; write the result into `experiments/M1-r3-eval-gate.md`; if it fails, stop for good
 
 ## 4. Simulator and search core
 

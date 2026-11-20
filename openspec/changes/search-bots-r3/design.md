@@ -23,7 +23,8 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
 - **Hypothesis H1:** `mcts2` at the primary budget raises the attacker win rate over the default H2 attacker by at least 0.05 (paired,
   fresh seeds, 600+ games per arm) on the 14 perfect-information scenarios, exceeds `heuristic2-t1` with a paired confidence interval above 0 when that bot exists, and does not break SV2-SV5 (SEA-004). **H0:** the primary budget does not;
   the result is "no accepted improvement" and, with the curve, still informs R4 (a learned value).
-- **Phases:** (0) evaluation validity gate (EVL-003) on existing records, no new games; (1) simulator + bots with tests; (2) cost
+- **Phases:** (0) evaluation validity gate (EVL-003): the first run on existing records (no new games, failed 0.636), then exactly one
+  repetition with the evaluation of EVL-001 on freshly played records (user consent 2026-11-20; a second failure ends the change); (1) simulator + bots with tests; (2) cost
   calibration and affordability gate (SEA-003); (3) validation of the primary budget, then the curve at 8 and 128 simulations with
   200 games per arm (exploratory, not part of acceptance); (4) the leaderboard run (after validation, whether or not anything is accepted: it also serves as the strength-versus-compute record when nothing is accepted); delivery only if accepted.
 - **Arms:** default H2 attacker, `greedy2` (K 3), `mcts2` at 8/32/128, plus `heuristic2-t1` when R2b delivers it. Defender is the frozen
@@ -31,8 +32,9 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
 - **"Equal time":** H2 has no time knob, so a literal equal-time comparison is degenerate. The protocol compares at **stated compute**:
   win rate next to median and p90 core-seconds per game for every arm, acceptance at one stated budget, and the curve for the rest.
   (Flagged for the user at the checkpoint.)
-- **Data split:** validity gate on existing records with seeds not used before; calibration seeds `scal-*`; validation `sval-*`; none
-  overlap `tune-g*`, `cal*`, `val-*`, `arena-*`, `d*`.
+- **Data split:** validity gate on existing records with seeds not used before; the repeated gate on fresh records with seed prefix
+  `gate` (disjoint from the seeds of the first gate, which are listed in `M1-r3-eval-gate.md`); calibration seeds `scal-*`; validation
+  `sval-*`; none overlap `tune-g*`, `cal*`, `val-*`, `arena-*`, `d*`, `gate*` (reserved for the repeated gate only).
 - **Analysis plan:** paired bootstrap 95% CI per arm pair; Wilson intervals for rates; per-scenario table; all numbers reported
   including negative results.
 
@@ -46,8 +48,11 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
 2. **Rollouts are truncated H2-vs-H2 play of the rest of the own Player Turn plus `opponentTurns` opponent turns, valued by `evaluate`.**
    A full-game rollout costs ~3.6 s (0.3 rollouts per core-second), a truncated one is expected at 0.2-0.3 s (to be measured, SEA-003).
    Alternative: full rollouts to a terminal (rejected on cost); alternative: no rollout, evaluate immediately (this is `greedy2`).
-3. **Evaluation = own goal progress minus the opponent's, from `buildGoalTree` (parameter-free).** Alternatives: terminal-only value
-   (degenerate: 25 of 29 scenarios are decided by side); VP-diff only (misses goal structure); a learned value (R4). The validity gate
+3. **Evaluation = 0.4 goal progress + 0.3 material + 0.3 approach (EVL-001), each own minus opponent's; fixed weights, no fitting.** The
+   first version (progress only, from `buildGoalTree`) failed its gate (AUC 0.636: progress stays flat until a late binary event in 5 of
+   14 scenarios), hence the continuous terms (squad-equivalent losses, mean hex distance to the targets). Alternatives: terminal-only value
+   (degenerate: 25 of 29 scenarios are decided by side); weights fitted on game data (rejected: overfits the gate, and the gate data must stay
+   untouched); a learned value (R4). The validity gate
    (EVL-003) is the pre-registered brake: a non-predictive evaluation stops the change before any compute is spent on validation.
 4. **Search only where the view is the whole state; fall back to H2 elsewhere.** Alternative: determinization from the view in the six
    hidden-information scenarios (needs a sampler that does not exist and `legal` from the true state; ISMCTS is a separate change).
@@ -63,7 +68,8 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
 
 ## Risks / Trade-offs
 
-- **Evaluation not predictive:** caught by EVL-003 before spending compute; if it fails, the change reports it and stops.
+- **Evaluation not predictive:** caught by EVL-003 before spending compute; the first run failed and one consented repetition with the
+  richer evaluation follows; if that fails too, the change reports it and stops.
 - **Rollout cost higher than expected:** SEA-003 reduces the budget or stops with "search not affordable"; nothing else is relaxed.
 - **View is not the whole state in some "perfect-information" scenario:** this happened: the SRC-001 view check moved 5 scenarios
   (HIP gun crews) to the fallback set, so the search set is 14, not 19; the per-arm game counts were recomputed (44 per scenario for SV1).

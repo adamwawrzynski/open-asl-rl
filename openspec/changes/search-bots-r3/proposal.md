@@ -9,8 +9,10 @@ is also the natural source of **difficulty levels** (the same bot at 8 / 32 / 12
 
 ## What Changes
 
-- A parameter-free **state evaluation** (own goal progress minus the opponent's, from the H2 goal tree) with a pre-registered
-  **validity gate** on existing game records: if the evaluation does not predict the final winner, no search bot is delivered.
+- A **state evaluation** with fixed weights (goal progress, material, approach to the target hexes, each as own minus opponent's) with a
+  pre-registered **validity gate** on game records: if the evaluation does not predict the final winner, no search bot is delivered. The
+  first version (goal progress only) failed the gate (AUC 0.636 < 0.65); the user consented to one repetition with the richer version on
+  fresh records.
 - A **rollout simulator** (view-only, own dice per rollout, truncated H2-vs-H2 play) and two search bots built on it: `greedy2`
   (one-step look-ahead over H2's best candidate actions; mostly a probe of the evaluation) and `mcts2` (turn-level Monte-Carlo tree
   search whose macro-actions are H2 parameter presets, UCB1, depth 1-2 own Player Turns, budget counted in simulations, never in
