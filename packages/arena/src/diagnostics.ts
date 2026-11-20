@@ -19,7 +19,7 @@ export function readDiagnostics(): GameDiagnostics {
   return { dispatchErrors: policyDiagnostics.dispatchErrors, outcomeThrows: fireDiagnostics.outcomeThrows };
 }
 
-/** What the counters gained since `before`: the games of one worker run one after the other, so around one game it is that game's. */
+/** What the counters gained since `before`. Assumes one game at a time per thread (a worker plays its games one after the other), so around one game it is that game's. */
 export function diagnosticsSince(before: GameDiagnostics): GameDiagnostics {
   const now = readDiagnostics();
   return { dispatchErrors: now.dispatchErrors - before.dispatchErrors, outcomeThrows: now.outcomeThrows - before.outcomeThrows };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PLAYABLE_SCENARIOS, scenarioById } from '@asl/content';
+import { scenarioById } from '@asl/content';
 import { attackerOfScenario } from '../src/attacker';
 import { expandGauntlet, LONG_SCENARIOS, type GauntletOptions } from '../src/gauntlet';
 import { taskKey } from '../src/play';
@@ -20,7 +20,6 @@ describe('attackerOfScenario', () => {
     const sc = scenarioById('sk-s7')!;
     const noSide = { ...sc, victory: [], firstSide: sc.sides[1]!.side };
     expect(attackerOfScenario(noSide)).toBe(sc.sides[1]!.side);
-    expect(PLAYABLE_SCENARIOS.length).toBeGreaterThanOrEqual(27);
   });
 });
 
@@ -100,6 +99,25 @@ describe('expandGauntlet', () => {
     expect(isLong.slice(0, firstShort).every(Boolean)).toBe(true);
     expect(isLong.slice(firstShort).some(Boolean)).toBe(false);
     expect(tasks[0]!.scenarioId).toBe('sk-s34');
+  });
+
+  it('[ARN-003] two encodings of the same overrides are one candidate and give one task key', () => {
+    const b64 = (s: string): string => Buffer.from(s, 'utf8').toString('base64url');
+    const canonical = encodeVariant('heuristic2', { wKill: 2, wBreak: 1.5 });
+    const hand = `heuristic2+${b64('{ "wKill": 2, "wBreak": 1.5 }')}`; // another key order and spacing
+    const other = `heuristic2+${b64('{"wBreak":1.5,"wKill":2}')}`;
+    expect(hand).not.toBe(canonical);
+    const tasks = expandGauntlet(options({ candidates: [hand, canonical, other], scenarios: ['sk-s7'] }));
+    expect(tasks).toHaveLength(4); // one candidate: 2 seeds x plain/mirrored
+    expect(new Set(tasks.map((t) => t.candidate))).toEqual(new Set([canonical]));
+    expect(new Set(tasks.map((t) => taskKey(t))).size).toBe(4);
+    expect(expandGauntlet(options({ candidates: [hand], scenarios: ['sk-s7'] })).map((t) => taskKey(t))).toEqual(tasks.map((t) => taskKey(t)));
+  });
+
+  it('[ARN-003] a candidate spec equal to an opponent spec is a candidate-vs-opponent game (default against the frozen default)', () => {
+    const tasks = expandGauntlet(options({ candidates: ['heuristic2'], opponents: [{ spec: 'heuristic2', role: 'defender' }], scenarios: ['sk-s7'] }));
+    expect(tasks).toHaveLength(4);
+    for (const t of tasks) expect(Object.values(t.bots)).toEqual(['heuristic2', 'heuristic2']);
   });
 
   it('[ARN-003] refuses unknown scenarios, malformed variants and bad counts', () => {

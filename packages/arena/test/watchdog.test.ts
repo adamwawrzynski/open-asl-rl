@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -78,6 +78,19 @@ describe('watchdog', () => {
     }, TIMEOUT);
   }
 
+  it('[ARN-004] real worker: hung game is terminated and replaced', async () => {
+    // The real src/worker.ts (through stub-worker.ts, which only adds the stub bots): the watchdog depends on its `started` message.
+    const hung = task('hang-sync', 'pass', 'real-hung');
+    const good = task('pass', 'pass', 'real-ok');
+    const counts = { started: 0, exited: 0 };
+    const result = await runTasks([hung, good], opts({ taskTimeoutMs: 2500, maxSteps: 5, workerCounts: counts }));
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0]!.reason).toBe('timeout');
+    expect(result.failed[0]!.key).toBe(taskKey(hung));
+    expect(result.written).toBe(1);
+    expect(counts).toEqual({ started: 2, exited: 2 });
+  }, TIMEOUT);
+
   it('[ARN-004] several hung games on several workers do not stop the others', async () => {
     const hung = [0, 1, 2].map((k) => task('hang-sync', 'pass', `hung-${k}`));
     const good = [0, 1, 2, 3, 4, 5].map((k) => task('pass', 'pass', `ok-${k}`));
@@ -96,6 +109,18 @@ describe('watchdog', () => {
     const result = await runTasks([task('pass', 'pass', 'free')], opts());
     expect(result).toEqual({ written: 1, skipped: 0, failed: [] });
   }, TIMEOUT);
+});
+
+describe('pool input', () => {
+  it('[ARN-001] a task with a malformed or invalid variant spec rejects the run before any worker is started', async () => {
+    const counts = { started: 0, exited: 0 };
+    const b64 = (s: string): string => Buffer.from(s, 'utf8').toString('base64url');
+    for (const spec of ['heuristic2+garbage', `heuristic2+${b64('{"wKil":2}')}`, `heuristic2+${b64('{"wKill":1e999}')}`]) {
+      await expect(runTasks([task('pass', 'pass', 'ok'), task(spec, 'pass', 'bad')], opts({ workerCounts: counts }))).rejects.toThrow(/variant|wKil/);
+    }
+    expect(counts).toEqual({ started: 0, exited: 0 });
+    expect(readdirSync(outDir)).toEqual([]);
+  });
 });
 
 describe('failure accounting', () => {

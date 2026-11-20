@@ -5,7 +5,7 @@ import { attackerOfScenario } from './attacker';
 import { taskKey, type GameTask } from './play';
 import type { LosMode } from './record';
 import { assertKnownBot } from './tasks';
-import { isVariantSpec, resolveVariant } from './variant';
+import { decodeVariant, encodeVariant, isVariantSpec, resolveVariant } from './variant';
 
 /** The scenarios whose games take longest (survey: 5-25 s); a generation queues them first so the tail is not one long game. */
 export const LONG_SCENARIOS: readonly string[] = ['sk-s34', 'sk-s28', 'sk-s36', 'lma-8'];
@@ -33,6 +33,12 @@ export interface GauntletTask extends GameTask {
   candidateSide: SideId;
 }
 
+/** A variant spec in its canonical encoding (two encodings of the same overrides give one task key); other specs unchanged. */
+function canonical(spec: string): string {
+  const decoded = isVariantSpec(spec) ? decodeVariant(spec) : null;
+  return decoded === null ? spec : encodeVariant('heuristic2', decoded.overrides);
+}
+
 function runtimeOf(spec: string): BotRuntime | undefined {
   if (spec.startsWith(REMOTE_PREFIX)) return undefined;
   return isVariantSpec(spec) ? resolveVariant(spec) : resolveBot(spec);
@@ -42,16 +48,18 @@ function runtimeOf(spec: string): BotRuntime | undefined {
  * Expands candidates, opponents, scenarios and seeds into game tasks. Every task seats one candidate against one
  * opponent, so there is no candidate-vs-candidate and no opponent-vs-opponent game; a candidate spec equal to an
  * opponent spec is still a candidate-vs-opponent game (the default vector against the frozen default defender).
- * Order: the `LONG_SCENARIOS` first, then the rest in the given order; within a scenario candidate, opponent, seed,
+ * Variant specs are normalised to their canonical encoding first, so equal overrides are one candidate (and one task key)
+ * whatever the key order or encoding they came in. Order: the `LONG_SCENARIOS` first, then the rest in the given order; within a scenario candidate, opponent, seed,
  * plain before mirrored. Specs listed twice count once. Bots that do not support their side leave the pair out.
  */
 export function expandGauntlet(o: GauntletOptions): GauntletTask[] {
   if (o.seats !== 'attacker-only') throw new Error(`unsupported seats "${String(o.seats)}"`);
   if (!Number.isInteger(o.seeds.count) || o.seeds.count <= 0) throw new Error(`seeds count must be a positive integer, got ${o.seeds.count}`);
   if (o.seeds.prefix.length === 0) throw new Error('seed prefix must not be empty');
-  const candidates = [...new Set(o.candidates)];
-  const opponents = o.opponents.filter((op, i) => o.opponents.findIndex((x) => x.spec === op.spec && x.role === op.role) === i);
-  for (const spec of [...candidates, ...opponents.map((op) => op.spec)]) assertKnownBot(spec);
+  for (const spec of [...o.candidates, ...o.opponents.map((op) => op.spec)]) assertKnownBot(spec); // before normalising: a malformed variant must throw
+  const candidates = [...new Set(o.candidates.map(canonical))];
+  const normalised = o.opponents.map((op) => ({ ...op, spec: canonical(op.spec) }));
+  const opponents = normalised.filter((op, i) => normalised.findIndex((x) => x.spec === op.spec && x.role === op.role) === i);
   const scenarios = [...new Set(o.scenarios)];
   for (const id of scenarios) if (!scenarioById(id)) throw new Error(`unknown scenario "${id}"`);
 
@@ -109,6 +117,9 @@ export interface CandidateTally {
  * Scores a gauntlet per candidate. `outcomes` holds the result of each game that was recorded, by task key (as the
  * record hook sees them); a task without one counts as a game the candidate did not win. A win is the candidate's own
  * side winning, so the rate is `wins / games` with `games` fixed by the expansion.
+ *
+ * Tasks that `runTasks` skipped because their key was already `done` produce no `onRecord` call: a consumer that
+ * resumes a run must first load the existing records by key (`readSummaries`) into `outcomes`.
  */
 export function tallyGauntlet(
   tasks: GauntletTask[],

@@ -7,6 +7,7 @@ import { hashValue } from '@asl/engine';
 import type { GameDiagnostics } from './diagnostics';
 import { taskKey, type GameTask, type PlayOptions } from './play';
 import type { RunRef } from './provenance';
+import { isVariantSpec, resolveVariant } from './variant';
 import { RecordWriter, forEachRecord, scanFile, summarize, type GameRecord, type RecordMode, type RecordSummary } from './record';
 import type { WorkerJob, WorkerReply } from './worker';
 
@@ -47,7 +48,9 @@ export interface PoolOptions {
   taskTimeoutMs?: number;
   /**
    * Called once for every record that was written, right after it was, with its summary and the game's context. A
-   * throw from the hook ends the run like an unwritable output does.
+   * throw from the hook ends the run like an unwritable output does. Tasks skipped because their key is in `done` (or
+   * already in the output files) are not written again and so get no call: a resuming consumer loads the existing
+   * records itself (`readSummaries`).
    */
   onRecord?(rec: RecordSummary, info: RecordInfo): void;
   /** The worker module to run. Default `./worker.ts`; a test hook for workers that misbehave. */
@@ -189,12 +192,16 @@ const NO_DIAGNOSTICS: GameDiagnostics = { dispatchErrors: 0, outcomeThrows: 0 };
  * with a fresh worker in the place of a dead one. With `taskTimeoutMs` a game that runs too long is failed the same way
  * (reason `timeout`) after its worker thread was terminated, which also stops a bot stuck in a loop. Tasks are not validated up front. If the output cannot be written
  * the run rejects, after every worker thread has been stopped; nothing is dispatched, respawned, written or reported
- * to `onProgress` once the returned promise has settled.
+ * to `onProgress` once the returned promise has settled. A task with a malformed or invalid variant bot spec is the one
+ * exception to "not validated": the run rejects before any worker is started.
  *
  * Tasks with the same key play the same game, so only the first of them is played and the repeats are dropped
  * (they are not counted in `skipped`): `written + skipped + failed.length` can be less than `tasks.length`.
  */
 export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> {
+  for (const task of tasks) {
+    for (const spec of Object.values(task.bots)) if (isVariantSpec(spec)) resolveVariant(spec); // throws; no game with a bad variant is ever started
+  }
   const done = opts.done ?? doneKeys(opts.outDir);
   const result: PoolResult = { written: 0, skipped: 0, failed: [] };
   const queue: { task: GameTask; key: string }[] = [];
