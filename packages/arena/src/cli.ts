@@ -14,7 +14,7 @@ import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verif
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
-import { gate, parseGateRows, renderGateMarkdown } from './search/gate';
+import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
 import { formatCalibration } from './tune/calibrate';
 import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
 import { loadConfig } from './tune/config';
@@ -144,12 +144,15 @@ Commands:
 
   arena search-gate --rows <rows.json> [--out <dir>]
       The predictive validity gate of the state evaluation (EVL-003): <rows.json> is an array of
-      { scenario, game, attackerWon, turn: 2 | 4, value } (the evaluation of the attacker at the end of Player Turn
-      turn of a finished game). Prints a markdown report (pooled AUC over both turns with a seeded 95% bootstrap
-      interval over games and the number of resamples used, per-turn and per-scenario AUC, verdict) and, with
-      --out, writes gate.json and gate.md there. The gate passes iff the pooled AUC >= 0.65; with fewer than 50 rows
-      or fewer than 10 scenarios it fails as "too little data (evaluation not predictive)".
-      Exit code 0 even when the gate fails: read the verdict ("pass") in the output.
+      { scenario, game, seed, attackerWon, turn: 2 | 4, value } (the evaluation of the attacker at the end of Player
+      Turn turn of a finished game; a row without seed is refused), or { rows, excluded: { noWinner, finished } } with
+      the counts the extractor left out (games without a winner, finished positions). Prints a markdown report (pooled
+      AUC over both turns with a seeded 95% bootstrap interval over clusters of (scenario, seed), 2000 resamples, the
+      number of resamples used, distinct seeds per scenario, exclusions, per-turn and per-scenario AUC, verdict) and,
+      with --out, writes gate.json and gate.md there. The gate passes iff the pooled AUC >= 0.65 and is INVALID (neither
+      passed nor failed) when a scenario has fewer than 12 distinct seeds; with fewer than 10 scenarios it fails as
+      "too little data (evaluation not predictive)".
+      Exit code 0 even when the gate fails or is invalid: read the verdict ("pass", "valid") in the output.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -1075,13 +1078,13 @@ async function cmdSearchGate(argv: string[], io: CliIo): Promise<number> {
   const v = parse(argv.slice(1), { rows: { type: 'string' }, out: { type: 'string' } });
   const rowsPath = resolve(required(v, 'rows'));
   if (!existsSync(rowsPath)) throw new UsageError(`--rows: ${rowsPath} does not exist`);
-  let rows;
+  let input;
   try {
-    rows = parseGateRows(JSON.parse(readFileSync(rowsPath, 'utf8')));
+    input = parseGateInput(JSON.parse(readFileSync(rowsPath, 'utf8')));
   } catch (e) {
     throw new UsageError(`--rows: ${(e as Error).message}`);
   }
-  const result = gate(rows);
+  const result = gate(input.rows, input.excluded ? { excluded: input.excluded } : {});
   const markdown = renderGateMarkdown(result);
   io.stdout.write(markdown);
   const outArg = optional(v, 'out');

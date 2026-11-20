@@ -11,14 +11,14 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-/** 60 games over ten scenarios; winners carry the higher value, so the pooled AUC is 1. */
+/** 240 games over ten scenarios (24 seeds each); winners carry the higher value, so the pooled AUC is 1. */
 function rows(): GateRow[] {
   const out: GateRow[] = [];
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 120; i++) {
     const scenario = `s${i % 10}`;
     for (const turn of [2, 4] as const) {
-      out.push({ scenario, game: `w${i}`, attackerWon: true, turn, value: 0.5 });
-      out.push({ scenario, game: `l${i}`, attackerWon: false, turn, value: -0.5 });
+      out.push({ scenario, game: `w${i}`, seed: `seed-w${i}`, attackerWon: true, turn, value: 0.5 });
+      out.push({ scenario, game: `l${i}`, seed: `seed-l${i}`, attackerWon: false, turn, value: -0.5 });
     }
   }
   return out;
@@ -56,6 +56,38 @@ describe('[EVL-003] arena search-gate', () => {
     expect(out).toContain('FAIL');
     expect(out).toContain('evaluation not predictive');
     expect(existsSync(join(dir, 'gate.json'))).toBe(false);
+  });
+
+  it('marks a gate with fewer than 12 seeds per scenario INVALID in the output and in gate.json (exit 0)', async () => {
+    const rowsFile = join(dir, 'rows.json');
+    writeFileSync(rowsFile, JSON.stringify(rows().filter((r) => Number(r.game.slice(1)) < 50)));
+    const outDir = join(dir, 'out');
+    const { code, out } = await run(['--rows', rowsFile, '--out', outDir]);
+    expect(code).toBe(0);
+    expect(out).toContain('INVALID');
+    expect(out).not.toContain('FAIL');
+    const json = JSON.parse(readFileSync(join(outDir, 'gate.json'), 'utf8')) as { valid: boolean; pass: boolean };
+    expect(json.valid).toBe(false);
+    expect(json.pass).toBe(false);
+  });
+
+  it('accepts { rows, excluded } and reports the exclusions', async () => {
+    const rowsFile = join(dir, 'rows.json');
+    writeFileSync(rowsFile, JSON.stringify({ rows: rows(), excluded: { noWinner: 9, finished: 5 } }));
+    const { code, out } = await run(['--rows', rowsFile]);
+    expect(code).toBe(0);
+    expect(out).toContain('PASS');
+    expect(out).toContain('9 games without a winner');
+    expect(out).toContain('5 finished positions');
+  });
+
+  it('refuses rows without a seed (an old rows file) with exit code 2 naming the row', async () => {
+    const rowsFile = join(dir, 'old.json');
+    writeFileSync(rowsFile, JSON.stringify(rows().map(({ seed: _seed, ...rest }) => rest)));
+    const result = await run(['--rows', rowsFile]);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('row 0');
+    expect(result.err).toContain('missing seed');
   });
 
   it('lists search-gate after the whole tune-calibrate entry in the usage text', async () => {

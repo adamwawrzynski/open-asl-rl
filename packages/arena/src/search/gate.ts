@@ -4,13 +4,17 @@
  * Pure statistics, no engine: the rows are produced elsewhere (the fork's extractor) as the value
  * `evaluate(view, attacker)` at the end of Player Turn 2 and 4 of finished games, together with the final winner.
  * The gate passes iff the pooled ROC AUC over all (game, turn) observations reaches the threshold (default 0.65).
- * The bootstrap interval (resampling games, seeded) is informative only; the decision uses the point estimate.
+ * The bootstrap interval resamples clusters of (scenario, seed), seeded, because games sharing a seed are correlated; it
+ * is informative only, the decision uses the point estimate. The gate is only valid with at least 12 distinct seeds in
+ * every scenario; otherwise it is marked invalid (not failed) and no decision is taken.
  */
 
 /** One observation: the attacker's evaluation at the end of Player Turn `turn` of one game. */
 export interface GateRow {
   scenario: string;
   game: string;
+  /** The game's seed from its record: games of one (scenario, seed) are correlated and form one bootstrap cluster. */
+  seed: string;
   attackerWon: boolean;
   turn: 2 | 4;
   value: number;
@@ -21,24 +25,45 @@ export interface GateOptions {
   threshold?: number;
   /** Seed of the bootstrap generator (default 1). */
   seed?: number;
-  /** Bootstrap resamples (default 1000). */
+  /** Bootstrap resamples (default 2000). */
   resamples?: number;
+  /** Counts the extractor excluded before the rows were written; echoed into the result and the report. */
+  excluded?: Excluded;
+}
+
+/** What the extractor left out of the AUC: games without a winner (draws, capped) and positions at which the game was already finished. */
+export interface Excluded {
+  noWinner: number;
+  finished: number;
 }
 
 export interface GateResult {
   pooledAuc: number;
   /**
-   * 95% percentile bootstrap interval of the pooled AUC over games; [NaN, NaN] when it cannot be formed or when more
+   * 95% percentile bootstrap interval of the pooled AUC over clusters of (scenario, seed); [NaN, NaN] when it cannot be formed or when more
    * than 5% of the resamples were dropped as single-class (the interval would be conditioned on both classes).
    */
   pooledAucCi: [number, number];
   /** Bootstrap resamples drawn, and the ones that held both classes (the others have no AUC and are dropped). */
   bootstrapResamples: number;
   bootstrapUsed: number;
+  /** Number of (scenario, seed) clusters the bootstrap resamples. */
+  bootstrapClusters: number;
   perTurn: { turn: number; auc: number; n: number }[];
-  /** `games` counts distinct games; `n` counts rows (observations), `wins` and `losses` the rows with the attacker winning or losing. */
-  perScenario: { scenario: string; auc: number; games: number; n: number; wins: number; losses: number }[];
+  /**
+   * `games` counts distinct games and `seeds` distinct seeds; `n` counts rows (observations), `wins` and `losses` the
+   * rows with the attacker winning or losing.
+   */
+  perScenario: { scenario: string; auc: number; games: number; seeds: number; n: number; wins: number; losses: number }[];
+  /** Required distinct seeds per scenario, and the scenarios present with fewer (sorted). */
+  minSeeds: number;
+  scenariosBelowMinSeeds: string[];
+  /** False when a scenario has fewer than `minSeeds` seeds: the gate is then invalid (neither passed nor failed). */
+  valid: boolean;
+  /** The extractor's exclusion counts, null when the rows file did not carry them. */
+  excluded: Excluded | null;
   threshold: number;
+  /** True only for a valid gate at or above the threshold. */
   pass: boolean;
   reason: string;
 }
@@ -49,7 +74,9 @@ export const MIN_ROWS = 50;
 export const MIN_SCENARIOS = 10;
 /** Largest share of bootstrap resamples that may be dropped as single-class before the interval is withheld. */
 const MAX_DROPPED = 0.05;
-const DEFAULT_RESAMPLES = 1000;
+/** EVL-003: the records cover at least this many distinct seeds per scenario, else the gate is invalid. */
+export const MIN_SEEDS_PER_SCENARIO = 12;
+const DEFAULT_RESAMPLES = 2000;
 const DEFAULT_SEED = 1;
 
 /**
@@ -106,28 +133,37 @@ function percentile(sorted: number[], q: number): number {
   return a + (b - a) * (pos - lo);
 }
 
-/** Percentile bootstrap (2.5 / 97.5) of the pooled AUC; whole games (all their turns) are resampled. */
-function bootstrapCi(rows: readonly GateRow[], resamples: number, seed: number): { ci: [number, number]; used: number } {
-  const byGame = new Map<string, GateRow[]>();
+/**
+ * Percentile bootstrap (2.5 / 97.5) of the pooled AUC over clusters of (scenario, seed): games sharing a seed are
+ * correlated, so a cluster (all its games, all their turns) is the resampling unit, drawn with replacement.
+ */
+function bootstrapCi(
+  rows: readonly GateRow[],
+  resamples: number,
+  seed: number,
+): { ci: [number, number]; used: number; clusters: number } {
+  const byCluster = new Map<string, GateRow[]>();
   for (const r of rows) {
-    const key = `${r.scenario}\u0000${r.game}`;
-    const group = byGame.get(key);
+    const key = `${r.scenario}\u0000${r.seed}`;
+    const group = byCluster.get(key);
     if (group) group.push(r);
-    else byGame.set(key, [r]);
+    else byCluster.set(key, [r]);
   }
-  const games = [...byGame.values()];
-  if (games.length === 0) return { ci: [Number.NaN, Number.NaN], used: 0 };
+  const clusters = [...byCluster.values()];
+  if (clusters.length === 0) return { ci: [Number.NaN, Number.NaN], used: 0, clusters: 0 };
   const rand = mulberry32(seed);
   const stats: number[] = [];
   for (let b = 0; b < resamples; b++) {
     const picked: GateRow[] = [];
-    for (let g = 0; g < games.length; g++) picked.push(...games[Math.floor(rand() * games.length)]!);
+    for (let c = 0; c < clusters.length; c++) picked.push(...clusters[Math.floor(rand() * clusters.length)]!);
     const a = aucOfRows(picked);
     if (!Number.isNaN(a)) stats.push(a);
   }
-  if (stats.length === 0 || stats.length < (1 - MAX_DROPPED) * resamples) return { ci: [Number.NaN, Number.NaN], used: stats.length };
+  if (stats.length === 0 || stats.length < (1 - MAX_DROPPED) * resamples) {
+    return { ci: [Number.NaN, Number.NaN], used: stats.length, clusters: clusters.length };
+  }
   stats.sort((x, y) => x - y);
-  return { ci: [percentile(stats, 0.025), percentile(stats, 0.975)], used: stats.length };
+  return { ci: [percentile(stats, 0.025), percentile(stats, 0.975)], used: stats.length, clusters: clusters.length };
 }
 
 function fmt(x: number): string {
@@ -147,13 +183,32 @@ export function gate(rows: readonly GateRow[], opts: GateOptions = {}): GateResu
   const perScenario = scenarios.map((scenario) => {
     const own = rows.filter((r) => r.scenario === scenario);
     const wins = own.filter((r) => r.attackerWon).length;
-    return { scenario, auc: aucOfRows(own), games: new Set(own.map((r) => r.game)).size, n: own.length, wins, losses: own.length - wins };
+    return {
+      scenario,
+      auc: aucOfRows(own),
+      games: new Set(own.map((r) => r.game)).size,
+      seeds: new Set(own.map((r) => r.seed)).size,
+      n: own.length,
+      wins,
+      losses: own.length - wins,
+    };
   });
   const bootstrapResamples = opts.resamples ?? DEFAULT_RESAMPLES;
-  const { ci: pooledAucCi, used: bootstrapUsed } = bootstrapCi(rows, bootstrapResamples, opts.seed ?? DEFAULT_SEED);
+  const { ci: pooledAucCi, used: bootstrapUsed, clusters: bootstrapClusters } = bootstrapCi(
+    rows,
+    bootstrapResamples,
+    opts.seed ?? DEFAULT_SEED,
+  );
+  const below = perScenario.filter((s) => s.seeds < MIN_SEEDS_PER_SCENARIO);
+  const scenariosBelowMinSeeds = below.map((s) => s.scenario);
+  const valid = below.length === 0;
   let pass: boolean;
   let reason: string;
-  if (rows.length < MIN_ROWS || scenarios.length < MIN_SCENARIOS) {
+  if (!valid) {
+    // not a failure: the data cannot decide, so the stop string of the spec is deliberately absent
+    pass = false;
+    reason = `invalid: fewer than ${MIN_SEEDS_PER_SCENARIO} distinct seeds in ${below.map((s) => `${s.scenario} (${s.seeds})`).join(', ')}; the gate needs at least ${MIN_SEEDS_PER_SCENARIO} per scenario`;
+  } else if (rows.length < MIN_ROWS || scenarios.length < MIN_SCENARIOS) {
     pass = false;
     // keeps the stop string of the spec, so a consumer keyed on it still sees the stop signal
     reason = 'too little data (evaluation not predictive)';
@@ -165,19 +220,50 @@ export function gate(rows: readonly GateRow[], opts: GateOptions = {}): GateResu
     pass = false;
     reason = 'evaluation not predictive';
   }
-  return { pooledAuc, pooledAucCi, bootstrapResamples, bootstrapUsed, perTurn, perScenario, threshold, pass, reason };
+  return {
+    pooledAuc,
+    pooledAucCi,
+    bootstrapResamples,
+    bootstrapUsed,
+    bootstrapClusters,
+    perTurn,
+    perScenario,
+    minSeeds: MIN_SEEDS_PER_SCENARIO,
+    scenariosBelowMinSeeds,
+    valid,
+    excluded: opts.excluded ?? null,
+    threshold,
+    pass,
+    reason,
+  };
 }
 
-/** The report section: verdict, pooled AUC with its interval, per-turn and per-scenario tables. */
+/** The report section: verdict, pooled AUC with its interval, exclusions, seeds, per-turn and per-scenario tables. */
 export function renderGateMarkdown(result: GateResult): string {
   const [lo, hi] = result.pooledAucCi;
   const interval = Number.isNaN(lo) || Number.isNaN(hi) ? 'n/a' : `${fmt(lo)} to ${fmt(hi)}`;
+  const verdict = !result.valid ? 'INVALID' : result.pass ? 'PASS' : 'FAIL';
+  const seedCounts = result.perScenario.map((s) => s.seeds);
+  const minSeen = seedCounts.length === 0 ? 'n/a' : String(Math.min(...seedCounts));
+  const ex = result.excluded;
   const lines = [
     '## Evaluation validity gate (EVL-003)',
     '',
-    `**${result.pass ? 'PASS' : 'FAIL'}**: ${result.reason}`,
+    `**${verdict}**: ${result.reason}`,
     '',
-    `Pooled AUC: ${fmt(result.pooledAuc)} (95% bootstrap interval: ${interval}, over games; ${result.bootstrapUsed} of ${result.bootstrapResamples} resamples used, the rest held one class only); threshold ${result.threshold}.`,
+    `Pooled AUC: ${fmt(result.pooledAuc)} (95% bootstrap interval: ${interval}, over clusters (scenario, seed); ${result.bootstrapClusters} clusters, ${result.bootstrapUsed} of ${result.bootstrapResamples} resamples used, the rest held one class only); threshold ${result.threshold}.`,
+    '',
+    `Distinct seeds per scenario: min ${minSeen} (at least ${result.minSeeds} required).` +
+      (result.scenariosBelowMinSeeds.length > 0
+        ? ` Scenarios with fewer than ${result.minSeeds} distinct seeds: ${result.perScenario
+            .filter((s) => s.seeds < result.minSeeds)
+            .map((s) => `${s.scenario} (${s.seeds})`)
+            .join(', ')}.`
+        : ''),
+    '',
+    ex === null
+      ? 'Excluded from the AUC: exclusions not recorded in the rows file.'
+      : `Excluded from the AUC: ${ex.noWinner} games without a winner, ${ex.finished} finished positions.`,
     '',
     '### Per turn',
     '',
@@ -187,9 +273,9 @@ export function renderGateMarkdown(result: GateResult): string {
     '',
     '### Per scenario',
     '',
-    '| Scenario | AUC | games | n (rows) | wins | losses |',
-    '| --- | --- | --- | --- | --- | --- |',
-    ...result.perScenario.map((s) => `| ${s.scenario} | ${fmt(s.auc)} | ${s.games} | ${s.n} | ${s.wins} | ${s.losses} |`),
+    '| Scenario | AUC | games | seeds | n (rows) | wins | losses |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    ...result.perScenario.map((s) => `| ${s.scenario} | ${fmt(s.auc)} | ${s.games} | ${s.seeds} | ${s.n} | ${s.wins} | ${s.losses} |`),
     '',
   ];
   return lines.join('\n');
@@ -207,6 +293,11 @@ export function parseGateRows(raw: unknown): GateRow[] {
     if (typeof r !== 'object' || r === null) return bad('row (not an object)');
     if (typeof r.scenario !== 'string' || r.scenario === '') bad('scenario');
     if (typeof r.game !== 'string' || r.game === '') bad('game');
+    if (r.seed === undefined) {
+      // rows files of the extractor before the cluster bootstrap carry no seed; they are refused, not guessed at
+      throw new Error(`row ${i} (${String(r.scenario)}/${String(r.game)}): missing seed (a rows file from before the seed field; re-extract it)`);
+    }
+    if (typeof r.seed !== 'string' || r.seed === '') bad('seed (non-empty string)');
     if (typeof r.attackerWon !== 'boolean') bad('attackerWon');
     if (r.turn !== 2 && r.turn !== 4) bad('turn (2 or 4)');
     if (typeof r.value !== 'number' || !Number.isFinite(r.value)) bad('value (finite number)');
@@ -214,6 +305,24 @@ export function parseGateRows(raw: unknown): GateRow[] {
     const key = `${row.scenario}\u0000${row.game}\u0000${row.turn}`;
     if (seen.has(key)) throw new Error(`row ${i}: duplicate (scenario, game, turn) ${row.scenario}/${row.game}/${row.turn}`);
     seen.add(key);
-    return { scenario: row.scenario, game: row.game, attackerWon: row.attackerWon, turn: row.turn, value: row.value };
+    return { scenario: row.scenario, game: row.game, seed: row.seed, attackerWon: row.attackerWon, turn: row.turn, value: row.value };
   });
+}
+
+/**
+ * The extractor's file: a bare array of rows (exclusions not recorded) or `{ rows, excluded }` with the counts of games
+ * without a winner and of finished positions it left out.
+ */
+export function parseGateInput(raw: unknown): { rows: GateRow[]; excluded: Excluded | null } {
+  if (Array.isArray(raw)) return { rows: parseGateRows(raw), excluded: null };
+  if (typeof raw !== 'object' || raw === null || !('rows' in raw)) throw new Error('rows must be a JSON array or { rows, excluded }');
+  const obj = raw as { rows: unknown; excluded?: unknown };
+  const rows = parseGateRows(obj.rows);
+  if (obj.excluded === undefined) return { rows, excluded: null };
+  const e = obj.excluded as Partial<Record<keyof Excluded, unknown>> | null;
+  const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+  if (typeof e !== 'object' || e === null || !count(e.noWinner) || !count(e.finished)) {
+    throw new Error('bad excluded (expected { noWinner, finished } as non-negative integers)');
+  }
+  return { rows, excluded: { noWinner: e.noWinner, finished: e.finished } };
 }
