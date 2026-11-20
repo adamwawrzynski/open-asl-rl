@@ -20,7 +20,13 @@ import { loadConfig } from './tune/config';
 import { evaluateGeneration } from './tune/evaluate';
 import { assertLocalMlflowUri, tuneTags } from './tune/log';
 import { runTune } from './tune/run';
-import { loadSpace } from './tune/space';
+import { loadSpace, vectorHash } from './tune/space';
+import { checkAgainstSpace, loadCandidates } from './validate/candidates';
+import { compareCanaries, deriveCanaries, readCanaryGames } from './validate/canary';
+import { buildPlan, formatPlan } from './validate/plan';
+import { renderValidationReport } from './validate/report';
+import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
+import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
 import { isVariantSpec, resolveVariant } from './variant';
 
 /** Where the CLI writes; `env` stands in for `process.env` (tests pass their own). */
@@ -140,6 +146,32 @@ Commands:
       single-candidate queue (pessimistic: a campaign queues a whole population).
       --reaggregate recomputes the aggregate of a finished <dir>/calibration.json from its raw repeats with the
       current code, rewrites it and prints the table.
+
+  arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
+             [--canary-from <dir> [--canary-mirrored]] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
+             [--record <mode>] [--max-steps 3000] [--timeout-ms 120000] [--resamples ${DEFAULT_VALIDATE_RESAMPLES}] [--report <file>]
+  arena validate --plan ...        prints the games per arm and bot and the estimated core-seconds; plays nothing
+  arena validate --report-only --out <dir> [--report <file>]
+      The acceptance validation of a tuned vector (TUN-007): the default vector and each candidate (the best vector of
+      best.json, or the top --top of history.jsonl by objective; ties go to the earlier generation, then the lower index;
+      flagged candidates, the default vector and repeated hashes are left out) play the same games on fresh seeds
+      <seed-prefix>-<k>, plain and mirrored, through the worker pool: V1 attacker vs the default H2 defender (25 rated
+      scenarios, 1000 games), V2 vs pass (500), V3 each canary scenario vs pass (20 games), V4 the held-out scenarios vs
+      the default H2 defender (200), V5 the candidate as defender vs the default H2 attacker (500), V6 vs random (500).
+      Writes <out>/validation.json (per candidate: V1-V6 numbers, paired 95% bootstrap intervals, verdicts, hash, engine
+      commit, command, git commit, local diff), the game records (games-NNNN.jsonl.gz, run.json, diffs/) and the markdown
+      report (--report, default <out>/M1-r2b-validation.md). Running again with the same --out plays only the missing
+      games. Failed and capped games are non-wins and stay in the denominators; fewer games than the requirement names
+      give "insufficient data", never a pass. A candidate is accepted only when every game of the default and of the
+      candidate ended with a record and no cap; otherwise the verdict is "insufficient data (rerun the same --out)".
+      The canary scenarios are the 16 of the survey (the default wins 10 of 10 games against pass), pre-registered;
+      --canaries replaces them. --canary-from <arena run dir> derives a list from the default's games against pass
+      (--canary-mirrored counts mirrored games too) for comparison only: it is printed with the difference and
+      recorded, and never gates acceptance. --space checks that each candidate lies in
+      the search space. The run is refused unless the engine is the clean commit recorded in the campaign's run.json
+      (--campaign-run, default: beside the candidates file). Seed prefixes of the campaign, calibration, gate and
+      baselines are refused. A rerun of the same --out with another --max-steps or --record is refused. --record default ${DEFAULTS.record}. Exit code 0 also when no vector is accepted: read
+      the report ("no accepted improvement").
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -758,6 +790,136 @@ async function cmdTuneCalibrate(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+/** The scenario ids of a `--canaries` list: known and rated. */
+function parseCanaries(s: string): string[] {
+  const ids = list(s, 'canaries');
+  for (const id of ids) if (!RATED_SCENARIOS.includes(id)) throw new UsageError(`--canaries: "${id}" is not one of the 25 rated scenarios`);
+  return ids;
+}
+
+async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    candidates: { type: 'string' },
+    top: { type: 'string' },
+    space: { type: 'string' },
+    out: { type: 'string' },
+    workers: { type: 'string' },
+    'seed-prefix': { type: 'string' },
+    'campaign-run': { type: 'string' },
+    canaries: { type: 'string' },
+    'canary-from': { type: 'string' },
+    'canary-mirrored': { type: 'boolean' },
+    record: { type: 'string' },
+    'max-steps': { type: 'string' },
+    'timeout-ms': { type: 'string' },
+    resamples: { type: 'string' },
+    report: { type: 'string' },
+    plan: { type: 'boolean' },
+    'report-only': { type: 'boolean' },
+  });
+  const outDir = resolve(required(v, 'out'));
+  const reportPath = resolve(optional(v, 'report') ?? join(outDir, 'M1-r2b-validation.md'));
+
+  if (v['report-only'] === true) {
+    const file = join(outDir, 'validation.json');
+    if (!existsSync(file)) throw new UsageError(`--report-only: ${file} does not exist`);
+    const data = JSON.parse(readFileSync(file, 'utf8')) as ValidationFile;
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, renderValidationReport(data));
+    io.stdout.write(`wrote ${reportPath}\n`);
+    return 0;
+  }
+
+  const candidatesPath = resolve(required(v, 'candidates'));
+  const spacePath = required(v, 'space');
+  const top = positiveInt(v, 'top', 3);
+  const workers = positiveInt(v, 'workers', 6);
+  const prefix = optional(v, 'seed-prefix') ?? 'val';
+  const record = oneOf(v, 'record', RECORD_MODES, DEFAULTS.record);
+  const maxSteps = positiveInt(v, 'max-steps', 3000);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 120000);
+  const resamples = positiveInt(v, 'resamples', DEFAULT_VALIDATE_RESAMPLES);
+  const planOnly = v['plan'] === true;
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+
+  let space: ReturnType<typeof loadSpace>;
+  try {
+    space = loadSpace(loadJsonFile(spacePath, 'search space'));
+  } catch (e) {
+    throw new UsageError(e instanceof UsageError ? e.message : `invalid search space ${spacePath}: ${(e as Error).message}`);
+  }
+  let loaded: ReturnType<typeof loadCandidates>;
+  try {
+    loaded = loadCandidates(candidatesPath, top);
+    for (const c of loaded.candidates) checkAgainstSpace(c, space);
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+
+  // The canary scenarios: the 16 of the survey (pre-registered), or the list given. A list derived from data is advisory only.
+  const given = optional(v, 'canaries');
+  const from = optional(v, 'canary-from');
+  const canaries: string[] = given !== undefined ? parseCanaries(given) : [...SURVEY_CANARIES];
+  const canarySource = given !== undefined ? '--canaries' : 'pre-registered survey list (open-asl/experiments/M1-r2b-survey.md, section 4: the default wins 10 of 10 games vs pass)';
+  let canaryAdvisory: { source: string; derived: string[]; onlyDerived: string[]; onlyUsed: string[] } | undefined;
+  if (from !== undefined) {
+    const dir = resolve(from);
+    try {
+      const derived = deriveCanaries(readCanaryGames(dir, vectorHash({})), { includeMirrored: v['canary-mirrored'] === true });
+      canaryAdvisory = { source: dir, ...compareCanaries(canaries, derived) };
+    } catch (e) {
+      throw new UsageError((e as Error).message);
+    }
+    note(`advisory only (never gates acceptance): ${canaryAdvisory.derived.length} canaries derived from ${dir} (${v['canary-mirrored'] === true ? 'plain and mirrored' : 'plain'} games of the default against pass): ${canaryAdvisory.derived.join(', ') || 'none'}`);
+    note(`  only in the derived list: ${canaryAdvisory.onlyDerived.join(', ') || 'none'}; only in the list in use: ${canaryAdvisory.onlyUsed.join(', ') || 'none'}`);
+  }
+
+  let plan: ReturnType<typeof buildPlan>;
+  try {
+    plan = buildPlan({ prefix, candidates: loaded.candidates, canaries });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  note(`candidates: ${loaded.candidates.map((c) => `${c.rank}:${c.hash.slice(0, 12)}`).join(', ')} (from ${loaded.file})`);
+  if (planOnly) {
+    io.stdout.write(formatPlan(plan, workers));
+    return 0;
+  }
+
+  const campaignRunPath = resolve(optional(v, 'campaign-run') ?? loaded.runJson);
+  let campaignRun: { engineCommit?: unknown; engineGit?: { commit?: unknown } };
+  try {
+    campaignRun = JSON.parse(readFileSync(campaignRunPath, 'utf8')) as typeof campaignRun;
+  } catch (e) {
+    throw new UsageError(`cannot read the campaign run.json ${campaignRunPath} (needed for the engine pin): ${(e as Error).message}`);
+  }
+  const pinned = typeof campaignRun.engineCommit === 'string' ? campaignRun.engineCommit : typeof campaignRun.engineGit?.commit === 'string' ? campaignRun.engineGit.commit : null;
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = collectGit(ENGINE_DIR);
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { candidates: candidatesPath, top, spaceFile: spacePath, seedPrefix: prefix, canaries, canarySource, record, maxSteps, taskTimeoutMs, resamples, workers },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const result = await runValidation(
+    { outDir, prefix, candidates: loaded.candidates, canaries, canarySource, ...(canaryAdvisory !== undefined ? { canaryAdvisory } : {}), campaign: { file: loaded.file, runJson: campaignRunPath, engineCommit: pinned, top }, space, workers, maxSteps, taskTimeoutMs, record, resamples, reportPath },
+    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
+  );
+  for (const c of result.candidates) {
+    io.stdout.write(`candidate ${c.rank} ${c.hash.slice(0, 12)}: ${c.verdict} (V1 ${c.verdicts.v1.verdict}, V2 ${c.verdicts.v2.verdict}, V3 ${c.verdicts.v3.verdict}, V4 ${c.verdicts.v4.verdict}, V5 ${c.verdicts.v5.verdict}, V6 ${c.verdicts.v6.verdict})\n`);
+  }
+  io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
+  return 0;
+}
+
 async function cmdReport(argv: string[], io: CliIo): Promise<number> {
   const v = parse(argv.slice(1), {
     in: { type: 'string' },
@@ -1070,6 +1232,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   manifest: cmdManifest,
   tune: cmdTune,
   'tune-calibrate': cmdTuneCalibrate,
+  validate: cmdValidate,
 };
 
 /** Runs the arena CLI and returns its exit code: 0 success, 1 runtime failure, 2 bad invocation. */
