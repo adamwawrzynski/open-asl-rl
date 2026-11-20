@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_PARAMS2 } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import { attackerOfScenario } from '../src/attacker';
 import type { GauntletTask } from '../src/gauntlet';
@@ -10,6 +11,7 @@ import { RotatingWriter, type PoolOptions, type PoolResult } from '../src/pool';
 import { summarize } from '../src/record';
 import { defaultEvalConfig, type EvalConfig } from '../src/tune/config';
 import { evaluateGeneration } from '../src/tune/evaluate';
+import { decode, encode, loadSpace, vectorHash, type SearchSpace } from '../src/tune/space';
 import { encodeVariant } from '../src/variant';
 import { fakeRecord } from './fixtures';
 
@@ -145,5 +147,75 @@ describe('defender objective', () => {
     expect(r).toMatchObject({ flagged: true, objective: -1, diagnostics: { dispatchErrors: 1, outcomeThrows: 0 } });
     expect(r!.perScenario[SCENARIO]).toEqual({ wins: 20, games: 20 }); // the counts stay real
     expect(logs.some((m) => /flagged/.test(m))).toBe(true);
+  });
+});
+
+const SPACE_FILE = new URL('../../../experiments/tune/stageB.space.json', import.meta.url);
+const BASE_FILE = new URL('../../../experiments/tune/stageB.base.json', import.meta.url);
+const stageB = (): SearchSpace => loadSpace(JSON.parse(readFileSync(SPACE_FILE, 'utf8')));
+const GENES = ['pCounterattackRatio', 'wPreserve', 'pDefFireEndBelow'];
+const DEFAULTS = DEFAULT_PARAMS2 as unknown as Record<string, number | boolean>;
+
+/** A deterministic spread of unit-cube points: corners, centre and a van der Corput style fill. */
+function cubePoints(): number[][] {
+  const pts: number[][] = [];
+  for (const a of [0, 1]) for (const b of [0, 1]) for (const c of [0, 1]) pts.push([a, b, c]);
+  pts.push([0.5, 0.5, 0.5]);
+  for (let i = 1; i <= 60; i++) pts.push([(i * 0.618033988749895) % 1, (i * 0.7548776662466927) % 1, (i * 0.5698402909980532) % 1]);
+  return pts;
+}
+
+describe('defender search space', () => {
+  it('DEF-001: the three genes, with their bounds and scales, and nothing else is searched', () => {
+    const space = stageB();
+    expect(space.genes).toEqual([
+      { name: 'pCounterattackRatio', lo: 0.5, hi: 4, scale: 'log' },
+      { name: 'wPreserve', lo: 0, hi: 4, scale: 'linear' },
+      { name: 'pDefFireEndBelow', lo: 0, hi: 0.5, scale: 'linear' },
+    ]);
+    expect(space.fixed['pDefKeepAchieved']).toBe(1);
+  });
+
+  it('DEF-001: three genes, base held: at most the three searched parameters differ from the base, within bounds, hash stable under key order', () => {
+    const space = stageB();
+    for (const x of cubePoints()) {
+      const v = decode(space, x);
+      const differing = Object.keys(DEFAULTS).filter((k) => v[k] !== DEFAULTS[k]);
+      expect(differing.every((k) => GENES.includes(k)), differing.join()).toBe(true);
+      expect(Object.keys(v).sort()).toEqual(Object.keys(DEFAULTS).sort()); // every parameter is present: the base is fully specified
+      expect(v['pCounterattackRatio'] as number).toBeGreaterThanOrEqual(0.5);
+      expect(v['pCounterattackRatio'] as number).toBeLessThanOrEqual(4);
+      expect(v['wPreserve'] as number).toBeGreaterThanOrEqual(0);
+      expect(v['wPreserve'] as number).toBeLessThanOrEqual(4);
+      expect(v['pDefFireEndBelow'] as number).toBeGreaterThanOrEqual(0);
+      expect(v['pDefFireEndBelow'] as number).toBeLessThanOrEqual(0.5);
+      expect(v['pDefKeepAchieved']).toBe(1);
+      const reversed = Object.fromEntries(Object.entries(v).reverse());
+      expect(vectorHash(reversed)).toBe(vectorHash(v));
+    }
+  });
+
+  it('DEF-001: a base other than the default is held at every point (fixture base: Stage A style values)', () => {
+    const fixtureBase = { wKill: 2.5, pStopThreat: 3, fireEndBelow: 0.2 };
+    const raw = JSON.parse(readFileSync(SPACE_FILE, 'utf8')) as { genes: unknown[]; fixed: Record<string, number | boolean> };
+    const space = loadSpace({ genes: raw.genes, fixed: { ...raw.fixed, ...fixtureBase } });
+    for (const x of cubePoints()) {
+      const v = decode(space, x);
+      for (const [k, val] of Object.entries(fixtureBase)) expect(v[k]).toBe(val);
+      const differing = Object.keys(DEFAULTS).filter((k) => v[k] !== (k in fixtureBase ? fixtureBase[k as keyof typeof fixtureBase] : DEFAULTS[k]));
+      expect(differing.every((k) => GENES.includes(k))).toBe(true);
+    }
+  });
+
+  it('DEF-001: centre is the base: the base values of the three genes decode to the base vector and carry its hash', () => {
+    const space = stageB();
+    const baseGenes = Object.fromEntries(GENES.map((g) => [g, DEFAULTS[g] as number]));
+    const decoded = decode(space, encode(space, baseGenes));
+    expect(decoded).toEqual(DEFAULTS);
+    const note = JSON.parse(readFileSync(BASE_FILE, 'utf8')) as { base: string; hash: string };
+    expect(note.base).toBe('default');
+    expect(vectorHash(decoded)).toBe(vectorHash({}));
+    expect(vectorHash(decoded)).toBe(note.hash); // the space file's sibling records the base vector hash
+    expect(decode(space, encode(space, {}))).toEqual(DEFAULTS); // encode of an empty vector is the base too
   });
 });
