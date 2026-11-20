@@ -78,10 +78,12 @@ export function readStoredDiagnostics(path: string): Map<string, Diag> {
 /**
  * Plays every candidate of one generation in ONE worker-pool queue and scores each. Candidates with equal vectors (equal
  * hash) are played once and share the result; the results come back in the order of `candidates`. Every candidate plays
- * the same games, seeds `cfg.seedPrefix(gen)-<k>` plain and mirrored, against each opponent as the scenario's attacker.
+ * the same games, seeds `cfg.seedPrefix(gen)-<k>` plain and mirrored, against each opponent. The seat follows the
+ * opponent's role: against a `defender` opponent the candidate is the scenario's attacker (Stage A), against an
+ * `attacker` opponent it is the scenario's defender (Stage B); `wins` are the candidate's own side's wins in both.
  *
  * The objective is the mean over `cfg.train` of the sum over the opponents of `weight x wins / games`, where `games` is
- * the number of games queued: a failed, crashed or timed-out game is a game without a win. A candidate with a swallowed
+ * the number of games queued: a failed, crashed or timed-out game is a game without a win, in either seat. A candidate with a swallowed
  * planner error or fire-outcome error (`dispatchErrors` or `outcomeThrows` above 0) is flagged with objective -1.
  *
  * `outDir` holds the generation's records. A game whose record is already there (a resumed generation) is not played
