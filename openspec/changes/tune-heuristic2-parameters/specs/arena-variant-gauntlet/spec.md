@@ -37,7 +37,7 @@ demo-crossroads am, demo-gun-line am, demo-armor am, demo-pacific am, demo-jungl
 ### Requirement: ARN-003 — Gauntlet task expansion
 The arena SHALL expand candidates, opponents, scenarios and seeds into game tasks in which the candidate plays only the
 scenario's attacker side (or the defender side when the opponent role is `attacker`), with `count` plain and `count`
-mirrored seeds per (candidate, opponent, scenario). No task SHALL pit a candidate against a candidate or an opponent against itself. Task keys
+mirrored seeds per (candidate, opponent, scenario). Every task SHALL seat exactly one candidate and one opponent: there SHALL be no candidate-versus-candidate and no opponent-versus-opponent task. A candidate whose spec equals an opponent's spec (the default vector against the frozen default defender) is allowed. Task keys
 SHALL be unique and stable, and the longest scenarios (`sk-s34`, `sk-s28`, `sk-s36`, `lma-8`) SHALL be queued first.
 
 #### Scenario: Task count and seating
