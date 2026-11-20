@@ -349,6 +349,11 @@ const metricsOf = (s: GenerationStat): MlflowMetric[] => [
   { key: 'wall_seconds', value: s.wallSeconds, step: s.generation },
 ];
 
+/** The files uploaded to MLflow at the end of a run. */
+function artifactsOf(outDir: string): RunArtifact[] {
+  return ['best.json', 'history.jsonl'].filter((n) => existsSync(join(outDir, n))).map((n) => ({ path: n, data: readFileSync(join(outDir, n)) }));
+}
+
 function mlflowParams(o: TuneOptions): Record<string, string> {
   const c = o.config;
   return {
@@ -420,11 +425,21 @@ export async function runTune(opts: TuneOptions, deps: TuneDeps): Promise<TuneRe
     const prev = existsSync(runPath) ? (readJson(runPath, 'run.json') as Partial<TuneManifest>) : {};
     previousMlflowRunId = prev.mlflowRunId;
     if (state.stopReason !== null) {
-      // Finished: nothing to do, but make sure run.json carries the reason (a crash may have come before it was written).
-      if (prev.stopReason === undefined || prev.stopReason === null) {
-        writeJson(runPath, { ...prev, stopReason: state.stopReason, generationsDone: state.nextGeneration });
+      // Finished. A kill can still have come after the final state write: complete what is derived from the history
+      // (best.json), the reason and end time of run.json, and the MLflow run, so that a finished run is always complete.
+      const best = bestOf(history);
+      if (best !== null) writeJson(bestPath, best);
+      let mlflowRunId = prev.mlflowRunId;
+      if (deps.mlflow && (prev.endedAt === undefined || prev.mlflowRunId === undefined || existsSync(join(outDir, 'mlflow-pending.json')))) {
+        const ml = new TuneMlflow({ client: deps.mlflow.client, tags: deps.mlflow.tags, outDir, warn: log });
+        await ml.start(prev.id ?? deps.manifest.id, mlflowParams(opts), new Date(prev.startedAt ?? deps.manifest.startedAt), prev.mlflowRunId);
+        if (prev.mlflowRunId === undefined) await ml.metrics(state.stats.flatMap(metricsOf));
+        await ml.finish(artifactsOf(outDir), 'FINISHED');
+        mlflowRunId = ml.runId ?? mlflowRunId;
       }
-      return { generationsDone: state.nextGeneration, stopReason: state.stopReason, best: bestOf(history), alreadyFinished: true };
+      const next = { ...prev, stopReason: state.stopReason, generationsDone: state.nextGeneration, endedAt: prev.endedAt ?? new Date().toISOString(), ...(mlflowRunId !== undefined ? { mlflowRunId } : {}) };
+      if (canonical(next) !== canonical(prev)) writeJson(runPath, next);
+      return { generationsDone: state.nextGeneration, stopReason: state.stopReason, best, alreadyFinished: true };
     }
     if (prev.id !== undefined) {
       const { previousRuns: older, ...head } = prev as TuneManifest;
@@ -548,9 +563,7 @@ export async function runTune(opts: TuneOptions, deps: TuneDeps): Promise<TuneRe
   manifest.generationsDone = es.generation();
   manifest.endedAt = new Date().toISOString();
   if (ml) {
-    const artifacts: RunArtifact[] = [];
-    for (const name of ['best.json', 'history.jsonl']) if (existsSync(join(outDir, name))) artifacts.push({ path: name, data: readFileSync(join(outDir, name)) });
-    await ml.finish(artifacts, 'FINISHED');
+    await ml.finish(artifactsOf(outDir), 'FINISHED');
     if (ml.runId !== undefined) manifest.mlflowRunId = ml.runId;
   }
   writeJson(runPath, manifest);

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MlflowClient, type MlflowMetric, type RunArtifact } from '../mlflow';
 import type { RunManifest } from '../provenance';
@@ -20,12 +20,15 @@ export function assertLocalMlflowUri(uri: string): void {
   try {
     url = new URL(uri);
   } catch {
-    throw new Error(`MLflow address "${uri}" is not a valid URL; only a local MLflow server is accepted`);
+    // The raw text is not echoed: it may carry credentials.
+    throw new Error('the MLflow address is not a valid URL; only a local MLflow server is accepted');
   }
-  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !isLocalHost(url.hostname)) {
-    url.username = '';
-    url.password = '';
-    throw new Error(`MLflow address ${url.toString()} is not local; the tuner logs only to a local MLflow server (localhost, 127.x.x.x or ::1)`);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('the MLflow address is not an http(s) URL; only a local MLflow server is accepted');
+  }
+  if (!isLocalHost(url.hostname)) {
+    // scheme and host only: the userinfo, path and query are not echoed
+    throw new Error(`MLflow address ${url.protocol}//${url.host} is not local; the tuner logs only to a local MLflow server (localhost, 127.x.x.x or ::1)`);
   }
 }
 
@@ -75,6 +78,9 @@ export class TuneMlflow {
   private runName = '';
   private params: Record<string, string> = {};
   private readonly metricLog: MlflowMetric[] = [];
+  private readonly seen = new Set<string>();
+  /** The leading `metricLog` entries the server has got. */
+  private sent = 0;
   private finished = false;
 
   constructor(private readonly o: TuneMlflowOptions) {}
@@ -91,6 +97,47 @@ export class TuneMlflow {
     this.o.warn(`warning: MLflow logging failed (${this.failure}); the data is queued in ${join(this.o.outDir, 'mlflow-pending.json')}`);
   }
 
+  private get pendingPath(): string {
+    return join(this.o.outDir, 'mlflow-pending.json');
+  }
+
+  /** Adds metrics to the log unless the same key and step are in it already (a resumed run backfills generations the queue holds). */
+  private remember(list: readonly MlflowMetric[]): void {
+    for (const m of list) {
+      const id = `${m.key}\n${m.step ?? 0}`;
+      if (this.seen.has(id)) continue;
+      this.seen.add(id);
+      this.metricLog.push(m);
+    }
+  }
+
+  /** The queue an earlier invocation left, or null (absent, unreadable or not a tune queue). */
+  private loadPending(): { runId: string | null; sent: number } | null {
+    if (!existsSync(this.pendingPath)) return null;
+    try {
+      const p = JSON.parse(readFileSync(this.pendingPath, 'utf8')) as { experiment?: unknown; runId?: unknown; metrics?: unknown; sentMetrics?: unknown };
+      if (p.experiment !== TUNE_EXPERIMENT || !Array.isArray(p.metrics)) return null;
+      const metrics = (p.metrics as unknown[]).filter((m): m is MlflowMetric => typeof m === 'object' && m !== null && typeof (m as MlflowMetric).key === 'string' && typeof (m as MlflowMetric).value === 'number');
+      this.remember(metrics);
+      const sent = typeof p.sentMetrics === 'number' ? Math.min(Math.max(0, Math.floor(p.sentMetrics)), metrics.length) : 0;
+      return { runId: typeof p.runId === 'string' ? p.runId : null, sent };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Sends the metrics the server has not got; `sent` advances only when the call succeeded. */
+  private async flush(): Promise<void> {
+    if (this.failure !== undefined || this.runId === undefined || this.sent >= this.metricLog.length) return;
+    const upto = this.metricLog.length;
+    try {
+      await this.o.client.logBatch(this.runId, { metrics: this.metricLog.slice(this.sent) });
+      this.sent = upto;
+    } catch (e) {
+      this.fail(e);
+    }
+  }
+
   private writePending(artifacts: RunArtifact[] = []): void {
     if (this.failure === undefined) return;
     try {
@@ -104,42 +151,45 @@ export class TuneMlflow {
         params: this.params,
         tags: this.o.tags,
         metrics: this.metricLog,
+        sentMetrics: this.sent,
         artifacts: artifacts.map((a) => ({ path: a.path, base64: Buffer.from(a.data).toString('base64') })),
       };
-      writeFileSync(join(this.o.outDir, 'mlflow-pending.json'), `${JSON.stringify(pending, null, 2)}\n`);
+      writeFileSync(this.pendingPath, `${JSON.stringify(pending, null, 2)}\n`);
     } catch (e) {
       this.o.warn(`warning: cannot write mlflow-pending.json (${errorMessage(e)})`);
     }
   }
 
-  /** Creates the run (or continues `existingRunId`, a resumed run) and logs the params and tags. */
+  /**
+   * Creates the run (or continues `existingRunId`, a resumed run), logs the params, and replays the queue an earlier
+   * invocation left in `mlflow-pending.json`: everything the server has not got (for the same run, the metrics after
+   * the ones that were sent; for a new run, all). When the server is still down the queued metrics stay in the queue.
+   */
   async start(name: string, params: Record<string, string>, startedAt: Date, existingRunId?: string): Promise<void> {
     this.runName = name;
     this.params = { ...params };
+    const old = this.loadPending();
     try {
       if (existingRunId !== undefined) {
         this.runId = existingRunId;
-        return;
+      } else {
+        const experimentId = await this.o.client.getOrCreateExperiment(TUNE_EXPERIMENT);
+        this.runId = await this.o.client.createRun(experimentId, name, this.o.tags, startedAt.getTime());
+        await this.o.client.logBatch(this.runId, { params: this.params });
       }
-      const experimentId = await this.o.client.getOrCreateExperiment(TUNE_EXPERIMENT);
-      this.runId = await this.o.client.createRun(experimentId, name, this.o.tags, startedAt.getTime());
-      await this.o.client.logBatch(this.runId, { params: this.params });
+      this.sent = old !== null && old.runId === this.runId ? old.sent : 0;
+      await this.flush();
+      if (this.failure === undefined && old !== null) rmSync(this.pendingPath, { force: true });
     } catch (e) {
       this.fail(e);
-      this.writePending();
     }
+    if (this.failure !== undefined) this.writePending();
   }
 
   /** Logs metrics (kept for the pending file as well). */
   async metrics(list: MlflowMetric[]): Promise<void> {
-    this.metricLog.push(...list);
-    if (this.failure === undefined && this.runId !== undefined) {
-      try {
-        await this.o.client.logBatch(this.runId, { metrics: list });
-      } catch (e) {
-        this.fail(e);
-      }
-    }
+    this.remember(list);
+    await this.flush();
     this.writePending();
   }
 

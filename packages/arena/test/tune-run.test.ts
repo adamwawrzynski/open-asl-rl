@@ -408,6 +408,55 @@ describe('best.json', () => {
     expect(best.x).toEqual(entry.x);
   });
 
+  it('[TUN-004] a kill between the final state write and best.json leaves a run that --resume completes: best.json is rewritten from the history', async () => {
+    const dirB = newDir();
+    try {
+      const top = (_p: unknown, i: number, gen: number): number => (gen === 4 && i === 2 ? 0.99 : 0.3);
+      // best.json writes: one per generation; the fifth (generation 4, which ends the run) fails after state.json was written
+      let bestWrites = 0;
+      const fileOps = {
+        writeFile: (p: string, d: string | Uint8Array): void => {
+          if (p.includes('best.json') && ++bestWrites === 5) throw new Error('killed before best.json');
+          writeFileSync(p, d);
+        },
+        rename: renameSyncLoose,
+      };
+      await expect(runTune(optsOf({ outDir: dirB }), depsOf(toyEvaluator({ objective: top }).evaluate, { fileOps }))).rejects.toThrow(/killed/);
+      expect(json('state.json', dirB).stopReason).toMatch(/^budget/);
+      expect(json('best.json', dirB).objective).toBe(0.3); // the stale best of generation 3
+
+      const again = toyEvaluator();
+      const r = await runTune(optsOf({ outDir: dirB, resume: true }), depsOf(again.evaluate));
+      expect(again.calls).toHaveLength(0);
+      expect(r.alreadyFinished).toBe(true);
+      const hist = lines('history.jsonl', dirB).map((l) => JSON.parse(l) as HistoryEntry);
+      const entry = hist.find((h) => h.objective === 0.99)!;
+      expect(json('best.json', dirB)).toMatchObject({ generation: 4, index: 2, objective: 0.99, hash: entry.hash });
+      expect(r.best).toMatchObject({ generation: 4, index: 2 });
+
+      // the same when best.json was never written (a one-generation run)
+      const dirC = newDir();
+      try {
+        let writes = 0;
+        const ops = {
+          writeFile: (p: string, d: string | Uint8Array): void => {
+            if (p.includes('best.json') && ++writes === 1) throw new Error('killed before best.json');
+            writeFileSync(p, d);
+          },
+          rename: renameSyncLoose,
+        };
+        await expect(runTune(optsOf({ outDir: dirC, generations: 1 }), depsOf(toyEvaluator().evaluate, { fileOps: ops }))).rejects.toThrow(/killed/);
+        expect(existsSync(join(dirC, 'best.json'))).toBe(false);
+        await runTune(optsOf({ outDir: dirC, generations: 1, resume: true }), depsOf(toyEvaluator().evaluate));
+        expect(json('best.json', dirC).paramsHash).toEqual(expect.any(String));
+      } finally {
+        rmSync(dirC, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
   it('[TUN-004] on equal objectives the first best entry wins, deterministically', async () => {
     await runTune(optsOf({ generations: 2 }), depsOf(toyEvaluator({ objective: () => 0.5 }).evaluate));
     expect(json('best.json')).toMatchObject({ generation: 0, index: 0, hash: vectorHash({}) });
@@ -502,10 +551,101 @@ describe('MLflow', () => {
     expect(decodeURIComponent(get.query)).toContain('experiment_name=open-asl/tune');
   });
 
+  it('[TUN-004] a finished run whose final steps were cut by a kill gets its MLflow artifacts uploaded by --resume', async () => {
+    fake = await fakeMlflow();
+    const client = new MlflowClient(fake.url);
+    let bestWrites = 0;
+    const fileOps = {
+      writeFile: (p: string, d: string | Uint8Array): void => {
+        if (p.includes('best.json') && ++bestWrites === 3) throw new Error('killed before best.json');
+        writeFileSync(p, d);
+      },
+      rename: renameSyncLoose,
+    };
+    await expect(runTune(optsOf({ generations: 3 }), depsOf(toyEvaluator().evaluate, { fileOps, mlflow: { client, tags: {} } }))).rejects.toThrow(/killed/);
+    fake.requests.length = 0;
+    const again = toyEvaluator();
+    await runTune(optsOf({ generations: 3, resume: true }), depsOf(again.evaluate, { mlflow: { client, tags: {} } }));
+    expect(again.calls).toHaveLength(0);
+    const puts = fake.requests.filter((r) => r.method === 'PUT').map((r) => decodeURIComponent(r.path));
+    expect(puts.some((p) => p.endsWith('/best.json'))).toBe(true);
+    expect(puts.some((p) => p.endsWith('/history.jsonl'))).toBe(true);
+    expect(fake.requests.filter((r) => r.path.endsWith('runs/update')).map((r) => JSON.parse(r.body).status)).toEqual(['FINISHED']);
+    expect(json('run.json').endedAt).toEqual(expect.any(String));
+  });
+
+  const stepsOf = (requests: { path: string; body: string }[], key: string): number[] =>
+    requests
+      .filter((r) => r.path.endsWith('runs/log-batch'))
+      .flatMap((r) => (JSON.parse(r.body) as { metrics: { key: string; step: number }[] }).metrics)
+      .filter((m) => m.key === key)
+      .map((m) => m.step);
+
+  it('[TUN-004] a resume with the server still down keeps the data queued earlier and adds the new generations', async () => {
+    const down = { client: new MlflowClient('http://127.0.0.1:1'), tags: {} };
+    await expect(runTune(optsOf(), depsOf(toyEvaluator({ throwAt: 3 }).evaluate, { mlflow: down, log: () => {} }))).rejects.toThrow();
+    const first = json('mlflow-pending.json');
+    expect(first.metrics.filter((m: { key: string }) => m.key === 'best_objective').map((m: { step: number }) => m.step)).toEqual([0, 1, 2]);
+
+    await runTune(optsOf({ resume: true }), depsOf(toyEvaluator().evaluate, { mlflow: down, log: () => {} }));
+    const second = json('mlflow-pending.json');
+    expect(second.metrics.filter((m: { key: string }) => m.key === 'best_objective').map((m: { step: number }) => m.step)).toEqual([0, 1, 2, 3, 4]);
+    expect(second.artifacts.map((a: { path: string }) => a.path)).toEqual(['best.json', 'history.jsonl']);
+  });
+
+  it('[TUN-004] a resume with the server back replays the queued data first, once, and removes the pending file', async () => {
+    const down = { client: new MlflowClient('http://127.0.0.1:1'), tags: {} };
+    await expect(runTune(optsOf(), depsOf(toyEvaluator({ throwAt: 3 }).evaluate, { mlflow: down, log: () => {} }))).rejects.toThrow();
+    expect(existsSync(join(dir, 'mlflow-pending.json'))).toBe(true);
+
+    fake = await fakeMlflow();
+    await runTune(optsOf({ resume: true }), depsOf(toyEvaluator().evaluate, { mlflow: { client: new MlflowClient(fake.url), tags: {} } }));
+    expect(stepsOf(fake.requests, 'best_objective')).toEqual([0, 1, 2, 3, 4]);
+    expect(existsSync(join(dir, 'mlflow-pending.json'))).toBe(false);
+    expect(json('run.json').mlflowRunId).toBe('runT');
+  });
+
+  it('[TUN-004] a replay skips the metrics the server already got before it went away', async () => {
+    const first = await fakeMlflow();
+    const evaluate = toyEvaluator({ throwAt: 3 }).evaluate;
+    // the server goes away at the start of generation 2; generations 0 and 1 reached it, and the run is killed in generation 3
+    const dying: Evaluator = async (c, g, ctx) => {
+      if (g === 2) {
+        first.server.closeAllConnections();
+        await new Promise((r) => first.server.close(r));
+      }
+      return evaluate(c, g, ctx);
+    };
+    await expect(runTune(optsOf(), depsOf(dying, { mlflow: { client: new MlflowClient(first.url), tags: {} }, log: () => {} }))).rejects.toThrow();
+    const pending = json('mlflow-pending.json');
+    expect(pending.sentMetrics).toBe(18); // generations 0 and 1, nine metrics each
+    expect(pending.runId).toBe('runT');
+
+    fake = await fakeMlflow();
+    await runTune(optsOf({ resume: true }), depsOf(toyEvaluator().evaluate, { mlflow: { client: new MlflowClient(fake.url), tags: {} } }));
+    // the stored run is continued, so only what the server never got is sent: generations 2 to 4, each once
+    expect(stepsOf(fake.requests, 'best_objective')).toEqual([2, 3, 4]);
+    expect(existsSync(join(dir, 'mlflow-pending.json'))).toBe(false);
+  });
+
   it('[TUN-004] only a local server is accepted for MLflow logging', () => {
     for (const ok of ['http://127.0.0.1:5000', 'http://localhost:5000', 'http://[::1]:5000/', 'http://127.0.0.5:1']) expect(() => assertLocalMlflowUri(ok)).not.toThrow();
-    for (const bad of ['http://mlflow.example.com:5000', 'https://10.0.0.5', 'http://192.168.1.2:5000', 'http://127.0.0.1.evil.com', 'not a url', 'http://localhost.evil.com']) {
+    for (const bad of ['http://mlflow.example.com:5000', 'https://10.0.0.5', 'http://192.168.1.2:5000', 'http://127.0.0.1.evil.com', 'not a url', 'http://localhost.evil.com', 'http://0.0.0.0:5000', 'http://user@mlflow.example.com', 'http://127.0.0.1@evil.com']) {
       expect(() => assertLocalMlflowUri(bad)).toThrow(/local/i);
+    }
+  });
+
+  it('[TUN-004] the MLflow address error never echoes credentials, for a bad URL or a non-local one', () => {
+    for (const bad of ['http://user:p4ssw0rd@', 'http://user:p4ssw0rd@mlflow.example.com:5000', 'user:p4ssw0rd@mlflow.example.com', 'https://token:p4ssw0rd@10.0.0.5']) {
+      let message = '';
+      try {
+        assertLocalMlflowUri(bad);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).not.toBe('');
+      expect(message).not.toContain('p4ssw0rd');
+      expect(message).not.toContain('user:');
     }
   });
 });
