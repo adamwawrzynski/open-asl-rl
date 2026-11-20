@@ -14,6 +14,8 @@ import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verif
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
+import { formatCalibration } from './tune/calibrate';
+import { coreSecondsOf, realEvaluator, runCalibration } from './tune/calibrateRun';
 import { loadConfig } from './tune/config';
 import { evaluateGeneration } from './tune/evaluate';
 import { assertLocalMlflowUri, tuneTags } from './tune/log';
@@ -121,6 +123,18 @@ Commands:
       --workers overrides the worker count of the config. --mlflow logs to the experiment open-asl/tune of the
       LOCAL server at $MLFLOW_TRACKING_URI (default ${DEFAULT_MLFLOW_URI}); another host is refused. An MLflow failure
       never fails the run: the data is kept in mlflow-pending.json.
+
+  arena tune-calibrate --space <json> --config <json> --out <dir> [--repeats 5] [--seed-tag cal] [--workers <n>]
+             [--games <n,n>] [--scenarios <id,id>] [--campaign 16x30,...]
+      The calibration run of the Stage A config (TUN-005): evaluates the default vector --repeats times, one
+      evaluation after the other, each under its own seed prefix <seed-tag><k>-g (generation 0), then the ALL_IN
+      probe once under <seed-tag>P-g, with the records of the tuner (--record actions) in <out>/default-<k>/ and
+      <out>/all-in/. Writes <out>/calibration.json (objective mean/SD/SE, wall time, core-seconds and parallel
+      efficiency per candidate, per-scenario win-rate SD, the gate SD <= 0.03, estimates of the SD at more games and
+      of the wall time of the --campaign popSize x generations sizes, provenance) and prints a markdown summary.
+      Core-seconds are the sum of the per-game play times of the records. --games replaces gamesPerScenario of the
+      opponents in the order of the config, --scenarios restricts the training list. Exit code 0 even when the gate
+      fails: read gate.pass. --out must not already hold calibration games.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -570,6 +584,23 @@ function loadJsonFile(path: string, what: string): unknown {
   }
 }
 
+/** Loads and validates the search space and the evaluation config of a tuning command; a bad file is a usage error. */
+function loadTuneInputs(spacePath: string, configPath: string): { space: ReturnType<typeof loadSpace>; config: ReturnType<typeof loadConfig> } {
+  let space: ReturnType<typeof loadSpace>;
+  let config: ReturnType<typeof loadConfig>;
+  try {
+    space = loadSpace(loadJsonFile(spacePath, 'search space'));
+  } catch (e) {
+    throw new UsageError(e instanceof UsageError ? e.message : `invalid search space ${spacePath}: ${(e as Error).message}`);
+  }
+  try {
+    config = loadConfig(loadJsonFile(configPath, 'evaluation config'));
+  } catch (e) {
+    throw new UsageError(e instanceof UsageError ? e.message : `invalid evaluation config ${configPath}: ${(e as Error).message}`);
+  }
+  return { space, config };
+}
+
 async function cmdTune(argv: string[], io: CliIo): Promise<number> {
   const env = io.env ?? process.env;
   const v = parse(argv.slice(1), {
@@ -604,18 +635,7 @@ async function cmdTune(argv: string[], io: CliIo): Promise<number> {
       throw new UsageError((e as Error).message);
     }
   }
-  let space: ReturnType<typeof loadSpace>;
-  let config: ReturnType<typeof loadConfig>;
-  try {
-    space = loadSpace(loadJsonFile(spacePath, 'search space'));
-  } catch (e) {
-    throw new UsageError(e instanceof UsageError ? e.message : `invalid search space ${spacePath}: ${(e as Error).message}`);
-  }
-  try {
-    config = loadConfig(loadJsonFile(configPath, 'evaluation config'));
-  } catch (e) {
-    throw new UsageError(e instanceof UsageError ? e.message : `invalid evaluation config ${configPath}: ${(e as Error).message}`);
-  }
+  const { space, config } = loadTuneInputs(spacePath, configPath);
   if (workers !== undefined) config.workers = workers;
 
   const git = collectGit(REPO_ROOT);
@@ -647,6 +667,74 @@ async function cmdTune(argv: string[], io: CliIo): Promise<number> {
   const best = result.best;
   io.stdout.write(`${result.generationsDone} generations, stopped: ${result.stopReason}\n`);
   if (best !== null) io.stdout.write(`best objective ${best.objective.toFixed(4)} (generation ${best.generation}, ${best.paramsHash}): ${join(outDir, 'best.json')}\n`);
+  return 0;
+}
+
+/** `16x30,12x20` as campaign sizes. */
+function parseCampaigns(s: string): { popSize: number; generations: number }[] {
+  return list(s, 'campaign').map((item) => {
+    const m = /^(\d+)x(\d+)$/.exec(item);
+    if (m === null || Number(m[1]) < 1 || Number(m[2]) < 1) throw new UsageError(`--campaign entries are <popSize>x<generations>, got "${item}"`);
+    return { popSize: Number(m[1]), generations: Number(m[2]) };
+  });
+}
+
+async function cmdTuneCalibrate(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    space: { type: 'string' },
+    config: { type: 'string' },
+    out: { type: 'string' },
+    repeats: { type: 'string' },
+    'seed-tag': { type: 'string' },
+    workers: { type: 'string' },
+    games: { type: 'string' },
+    scenarios: { type: 'string' },
+    campaign: { type: 'string' },
+  });
+  const spacePath = required(v, 'space');
+  const configPath = required(v, 'config');
+  const outDir = resolve(required(v, 'out'));
+  const repeats = positiveInt(v, 'repeats', 5);
+  const seedTag = optional(v, 'seed-tag') ?? 'cal';
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(seedTag)) throw new UsageError(`--seed-tag must be letters, digits and underscores, starting with a letter, got "${seedTag}"`);
+  const workers = optional(v, 'workers') === undefined ? undefined : positiveInt(v, 'workers', 1);
+  const gamesArg = optional(v, 'games');
+  const games = gamesArg === undefined ? undefined : gamesArg.split(',').map((g) => {
+    // not `list`: equal entries (--games 2,2) are fine
+    if (!/^\d+$/.test(g) || Number(g) <= 0 || Number(g) % 2 !== 0) throw new UsageError(`--games entries must be positive even integers, got "${g}"`);
+    return Number(g);
+  });
+  const scenariosArg = optional(v, 'scenarios');
+  const scenarios = scenariosArg === undefined ? undefined : list(scenariosArg, 'scenarios');
+  const campaignArg = optional(v, 'campaign');
+  const campaigns = parseCampaigns(campaignArg ?? '16x30');
+  const { space, config } = loadTuneInputs(spacePath, configPath);
+  if (workers !== undefined) config.workers = workers;
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = collectGit(ENGINE_DIR);
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { spaceFile: spacePath, configFile: configPath, repeats, seedTag, games: games ?? null, scenarios: scenarios ?? null, workers: config.workers },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+  const run = toRunRef(manifest);
+  const result = await runCalibration(
+    { space, config, outDir, repeats, seedTag, campaigns, ...(games !== undefined ? { games } : {}), ...(scenarios !== undefined ? { scenarios } : {}) },
+    { evaluate: realEvaluator(run, note), coreSeconds: coreSecondsOf, now: () => performance.now(), run, manifest, diff: git.diff, log: note },
+  );
+  manifest.endedAt = new Date().toISOString();
+  writeFileSync(join(outDir, 'run.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  io.stdout.write(formatCalibration(result.aggregate, run));
+  io.stdout.write(`wrote ${join(outDir, 'calibration.json')}\n`);
   return 0;
 }
 
@@ -961,6 +1049,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   serve: cmdServe,
   manifest: cmdManifest,
   tune: cmdTune,
+  'tune-calibrate': cmdTuneCalibrate,
 };
 
 /** Runs the arena CLI and returns its exit code: 0 success, 1 runtime failure, 2 bad invocation. */
