@@ -1,11 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { main } from '../src/cli';
-import type { RunRef } from '../src/provenance';
-import { aggregateCalibration, GATE_SD, type CalibrationEval } from '../src/tune/calibrate';
-import { runCalibration } from '../src/tune/calibrateRun';
+import type { RunManifest, RunRef } from '../src/provenance';
+import { aggregateCalibration, formatCalibration, GATE_SD, MIN_REPEATS, type CalibrationEval } from '../src/tune/calibrate';
+import { reaggregate, runCalibration } from '../src/tune/calibrateRun';
 import { defaultEvalConfig } from '../src/tune/config';
 import type { CandidateResult } from '../src/tune/evaluate';
 import { ALL_IN_PROBE } from '../src/tune/run';
@@ -47,23 +47,67 @@ describe('[TUN-005] aggregateCalibration', () => {
     expect(a.objective.se).toBeCloseTo(Math.sqrt(0.001) / Math.sqrt(5), 12);
   });
 
-  it('fails the gate at SD 0.04 and passes it at SD 0.02 (the threshold is 0.03, SD > 0.03 fails)', () => {
-    const at = (d: number) => aggregateCalibration({ repeats: [0.5 - d, 0.5, 0.5 + d].map((o) => evalOf(o)), probe: null, workers: 6, opponents: OPPONENTS }).gate;
+  /** Five clean repeats whose SD is exactly `d`: [m-d, m-d, m, m+d, m+d] has sum of squares 4 d^2, / 4 = d^2. */
+  const fiveWithSd = (d: number): CalibrationEval[] => [0.5 - d, 0.5 - d, 0.5, 0.5 + d, 0.5 + d].map((o) => evalOf(o));
+
+  it('fails the gate at SD 0.04 and passes it at SD 0.02 with five clean repeats (the threshold is 0.03, SD > 0.03 fails)', () => {
+    const at = (d: number) => aggregateCalibration({ repeats: fiveWithSd(d), probe: null, workers: 6, opponents: OPPONENTS }).gate;
     const bad = at(0.04);
     expect(bad.sd).toBeCloseTo(0.04, 12);
     expect(bad.threshold).toBe(0.03);
     expect(bad.pass).toBe(false);
+    expect(bad.reason).toMatch(/SD/);
     const good = at(0.02);
     expect(good.sd).toBeCloseTo(0.02, 12);
     expect(good.pass).toBe(true);
+    expect(good.reason).toBeNull();
     expect(GATE_SD).toBe(0.03);
+    expect(MIN_REPEATS).toBe(5);
   });
 
-  it('cannot judge the gate from a single repeat: SD is null and the gate does not pass', () => {
-    const a = aggregateCalibration({ repeats: [evalOf(0.5)], probe: null, workers: 6, opponents: OPPONENTS });
-    expect(a.objective.sd).toBeNull();
-    expect(a.objective.se).toBeNull();
-    expect(a.gate).toEqual({ sd: null, threshold: 0.03, pass: false });
+  it('cannot pass with fewer than 5 repeats, however small the SD', () => {
+    for (const n of [1, 2, 4]) {
+      const g = aggregateCalibration({ repeats: Array.from({ length: n }, () => evalOf(0.5)), probe: null, workers: 6, opponents: OPPONENTS }).gate;
+      expect(g.pass).toBe(false);
+      expect(g.reason).toMatch(new RegExp(`${n} repeat`));
+      expect(g.reason).toMatch(/5/);
+    }
+    const one = aggregateCalibration({ repeats: [evalOf(0.5)], probe: null, workers: 6, opponents: OPPONENTS });
+    expect(one.objective.sd).toBeNull();
+    expect(one.objective.se).toBeNull();
+    expect(one.gate.sd).toBeNull();
+  });
+
+  it('fails the gate when all five default repeats are flagged (objective -1, SD 0) and says why', () => {
+    const repeats = Array.from({ length: 5 }, () => evalOf(-1, { flagged: true }));
+    const a = aggregateCalibration({ repeats, probe: null, workers: 6, opponents: OPPONENTS });
+    expect(a.objective.sd).toBe(0); // still computed as before
+    expect(a.flaggedRepeats).toEqual([0, 1, 2, 3, 4]);
+    expect(a.gate.pass).toBe(false);
+    expect(a.gate.reason).toMatch(/flagged repeat\(s\): 0,1,2,3,4/);
+  });
+
+  it('fails the gate when one repeat is flagged and names it', () => {
+    const repeats = [0.5, 0.5, 0.5, 0.5, 0.5].map((o, i) => evalOf(i === 3 ? -1 : o, { flagged: i === 3 }));
+    const a = aggregateCalibration({ repeats, probe: null, workers: 6, opponents: OPPONENTS });
+    expect(a.flaggedRepeats).toEqual([3]);
+    expect(a.gate.pass).toBe(false);
+    expect(a.gate.reason).toMatch(/flagged repeat\(s\): 3/);
+    expect(a.flagged).toBe(1);
+    // five clean repeats at the same spread would have passed the SD part: the reason is not the SD
+    expect(aggregateCalibration({ repeats: fiveWithSd(0.01), probe: null, workers: 6, opponents: OPPONENTS }).flaggedRepeats).toEqual([]);
+  });
+
+  it('joins the reasons when a gate fails for several', () => {
+    const repeats = [evalOf(-1, { flagged: true }), evalOf(0.5)];
+    const g = aggregateCalibration({ repeats, probe: null, workers: 6, opponents: OPPONENTS }).gate;
+    expect(g.reason).toMatch(/flagged repeat\(s\): 0/);
+    expect(g.reason).toMatch(/2 repeat/);
+  });
+
+  it('prints the gate reason in the markdown table', () => {
+    const a = aggregateCalibration({ repeats: [evalOf(-1, { flagged: true }), evalOf(0.5)], probe: null, workers: 6, opponents: OPPONENTS });
+    expect(formatCalibration(a, { id: 'r' })).toMatch(/gate.*FAIL.*flagged repeat\(s\): 0/);
   });
 
   it('averages wall time, core-seconds and the parallel efficiency per candidate and sums failed and flagged', () => {
@@ -88,15 +132,16 @@ describe('[TUN-005] aggregateCalibration', () => {
     expect(a.perScenario['b']!.sd).toBeCloseTo(0, 12);
   });
 
-  it('estimates the campaign wall time from the mean wall per candidate and from core-seconds over measured workers x efficiency', () => {
-    const repeats = [evalOf(0.5, { wallSeconds: 100, coreSeconds: 480, efficiency: 0.8 }), evalOf(0.5, { wallSeconds: 100, coreSeconds: 480, efficiency: 0.8 })];
+  it('estimates the campaign wall time as generations x popSize x mean wall per candidate, named as an estimate', () => {
+    const repeats = [evalOf(0.5, { wallSeconds: 90 }), evalOf(0.5, { wallSeconds: 110 })];
     const a = aggregateCalibration({ repeats, probe: null, workers: 6, opponents: OPPONENTS, campaigns: [{ popSize: 16, generations: 30 }] });
     const c = a.campaigns[0]!;
     expect(c).toMatchObject({ popSize: 16, generations: 30 });
-    expect(c.wallSecondsFromWall).toBe(30 * 16 * 100);
-    // 480 core-seconds / (6 workers x 0.8) = 100 s per candidate
-    expect(c.wallSecondsFromCore).toBeCloseTo(30 * 16 * 100, 9);
-    expect(c.wallHoursFromWall).toBeCloseTo((30 * 16 * 100) / 3600, 9);
+    expect(c.estimateWallSeconds).toBe(30 * 16 * 100);
+    expect(c.estimateWallHours).toBeCloseTo((30 * 16 * 100) / 3600, 9);
+    // the core-seconds formula equals the wall formula by construction (efficiency = core / (workers x wall)): dropped
+    expect(Object.keys(c).sort()).toEqual(['estimateWallHours', 'estimateWallSeconds', 'generations', 'popSize']);
+    expect(formatCalibration(a, { id: 'r' })).toMatch(/Campaign wall-time estimate \(single-candidate queue, pessimistic\)/);
   });
 
   it('parallel efficiency estimate for a record is core-seconds / (workers x wall)', () => {
@@ -105,7 +150,7 @@ describe('[TUN-005] aggregateCalibration', () => {
   });
 
   it('projects how the SD shrinks with more games (SD ~ 1/sqrt(n), an estimate) and the games that reach the target SD', () => {
-    const repeats = [0.46, 0.5, 0.54].map((o) => evalOf(o, { games: 20 })); // SD 0.04
+    const repeats = fiveWithSd(0.04).map((r) => ({ ...r, games: 20 })); // SD 0.04
     const a = aggregateCalibration({ repeats, probe: null, workers: 6, opponents: OPPONENTS });
     expect(a.projection.formula).toMatch(/1\/sqrt/);
     const at = (k: number) => a.projection.byMultiplier.find((p) => p.multiplier === k)!;
@@ -115,7 +160,17 @@ describe('[TUN-005] aggregateCalibration', () => {
     expect(a.projection.targetSd).toBe(0.02);
     // (0.04 / 0.02)^2 = 4 times the games
     expect(a.projection.multiplierForTarget).toBeCloseTo(4, 9);
+    // 6 and 4 games per scenario become 24 and 16 (already even), 2 scenarios: 80 games per candidate
+    expect(a.projection.gamesPerScenarioForTarget).toEqual({ heuristic2: 24, pass: 16 });
     expect(a.projection.gamesForTarget).toBe(80);
+  });
+
+  it('rounds the games for the target SD up to even games per opponent and scenario', () => {
+    // SD 0.03 -> (0.03 / 0.02)^2 = 2.25: 6 x 2.25 = 13.5 -> 14, 4 x 2.25 = 9 -> 10; 2 scenarios -> 2 x 24
+    const a = aggregateCalibration({ repeats: fiveWithSd(0.03), probe: null, workers: 6, opponents: OPPONENTS });
+    expect(a.projection.multiplierForTarget).toBeCloseTo(2.25, 9);
+    expect(a.projection.gamesPerScenarioForTarget).toEqual({ heuristic2: 14, pass: 10 });
+    expect(a.projection.gamesForTarget).toBe(48);
   });
 
   it('binomial model SD from the recorded per-scenario wins: Var = 1/S^2 x sum_s p_s(1-p_s) x sum_o w_o^2 / g_o', () => {
@@ -195,11 +250,14 @@ describe('[TUN-005] runCalibration', () => {
     expect(file.probe).toMatchObject({ label: 'all-in', seedPrefix: 'calP-g0', objective: 0.1 });
     expect(file.aggregate.objective.mean).toBeCloseTo(0.5, 12);
     expect(file.aggregate.gate).toMatchObject({ threshold: 0.03, pass: false });
+    expect(file.aggregate.flaggedRepeats).toEqual([]);
     expect(file.aggregate.gate.sd).toBeCloseTo(Math.sqrt(0.001), 12);
     // the clock ticks 100 s between the two reads around each call; 480 core-seconds / (6 x 100 s)
     expect(file.repeats[0]).toMatchObject({ wallSeconds: 100, coreSeconds: 480, games: 20 });
     expect(file.repeats[0].efficiency).toBeCloseTo(0.8, 12);
-    expect(file.aggregate.campaigns[0]).toMatchObject({ popSize: 16, generations: 30 });
+    expect(file.aggregate.campaigns[0]).toMatchObject({ popSize: 16, generations: 30, estimateWallSeconds: 30 * 16 * 100 });
+    // the raw per-repeat fields keep their names (the aggregate can be recomputed from them)
+    expect(Object.keys(file.repeats[0]).sort()).toEqual(['coreSeconds', 'diagnostics', 'efficiency', 'failed', 'flagged', 'games', 'label', 'objective', 'perOpponent', 'perScenario', 'seedPrefix', 'wallSeconds']);
     expect(result.aggregate.n).toBe(5);
   });
 
@@ -211,6 +269,42 @@ describe('[TUN-005] runCalibration', () => {
     );
     expect(s.calls.every((c) => c.train.join() === 'sk-s7' && c.games.join() === '2,2')).toBe(true);
     expect(s.calls).toHaveLength(2); // one default repeat and the probe
+  });
+
+  it('checks every record directory before it writes run.json or plays anything', async () => {
+    mkdirSync(join(out, 'default-3'), { recursive: true });
+    writeFileSync(join(out, 'default-3', 'games-0001.jsonl.gz'), '');
+    const s = stub([0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+    const manifest = { id: 'm', command: 'c', argv: [], cwd: '.', params: {}, startedAt: 'x', env: {}, git: { commit: null, branch: null, dirty: false, diffHash: null }, engineGit: { commit: null, branch: null, dirty: false, diffHash: null }, diffFile: null } as unknown as RunManifest;
+    await expect(
+      runCalibration({ space, config: { ...defaultEvalConfig(), train: ['sk-s7'] }, outDir: out, repeats: 5, seedTag: 'cal' }, { evaluate: s.evaluate, coreSeconds: () => 1, now: () => 0, run: RUN, manifest }),
+    ).rejects.toThrow(/default-3/);
+    expect(s.calls).toHaveLength(0);
+    expect(existsSync(join(out, 'run.json'))).toBe(false);
+  });
+
+  it('--reaggregate recomputes the aggregate of a finished run from its raw repeats and keeps them unchanged', async () => {
+    // a calibration.json as the first version wrote it: raw repeats, probe and an aggregate with the old campaign fields
+    const raw = [0.5, 0.54, 0.46, 0.52, 0.48].map((o, i) => evalOf(o, { seedPrefix: `cal${i}-g0` }));
+    raw[2] = evalOf(-1, { seedPrefix: 'cal2-g0', flagged: true });
+    const probe = evalOf(0.1, { label: 'all-in', seedPrefix: 'calP-g0' });
+    const old = { run: RUN, workers: 6, config: { train: ['a', 'b'], opponents: OPPONENTS.map((o) => ({ ...o, role: 'defender' })), maxSteps: 3000, taskTimeoutMs: 120000 }, repeats: raw, probe, aggregate: { gate: { sd: 0.01, threshold: 0.03, pass: true }, campaigns: [{ wallSecondsFromWall: 1 }] } };
+    writeFileSync(join(out, 'calibration.json'), JSON.stringify(old));
+    const result = reaggregate(out, [{ popSize: 16, generations: 30 }]);
+    const file = JSON.parse(readFileSync(join(out, 'calibration.json'), 'utf8'));
+    expect(file.repeats).toEqual(JSON.parse(JSON.stringify(raw)));
+    expect(file.probe).toEqual(JSON.parse(JSON.stringify(probe)));
+    expect(file.run).toEqual(RUN);
+    expect(file.aggregate.flaggedRepeats).toEqual([2]);
+    expect(file.aggregate.gate.pass).toBe(false);
+    expect(file.aggregate.gate.reason).toMatch(/flagged repeat\(s\): 2/);
+    expect(file.aggregate.campaigns[0]).toMatchObject({ popSize: 16, generations: 30 });
+    expect(file.aggregate.campaigns[0].estimateWallSeconds).toBe(30 * 16 * 100);
+    expect(result.aggregate.n).toBe(5);
+  });
+
+  it('--reaggregate refuses a directory without calibration.json', () => {
+    expect(() => reaggregate(out, [])).toThrow(/calibration\.json/);
   });
 
   it('refuses a games list that does not match the opponents and a scenario outside the config', async () => {
@@ -234,10 +328,20 @@ describe('[TUN-005] arena tune-calibrate arguments', () => {
     expect((await run(['--space', 'x'])).code).toBe(2);
   });
 
+  it('--reaggregate needs only the run directory and reports a missing calibration.json as a bad invocation', async () => {
+    const r = await run(['--reaggregate', join(tmpdir(), 'no-such-calibration-dir')]);
+    expect(r.code).toBe(2);
+    expect(r.err).toMatch(/calibration\.json/);
+  });
+
   it('refuses an odd --games entry, a malformed --campaign and a non-numeric --repeats before any game is played', async () => {
     expect((await run([...base, '--games', '5,4'])).err).toMatch(/--games/);
     expect((await run([...base, '--campaign', '16-30'])).err).toMatch(/--campaign/);
     expect((await run([...base, '--repeats', 'x'])).code).toBe(2);
+    // a games count that does not match the two opponents and a scenario outside the training list are bad invocations (exit 2)
+    expect((await run([...base, '--games', '2'])).code).toBe(2);
+    expect((await run([...base, '--scenarios', 'sk-s34'])).code).toBe(2);
+    expect((await run([...base, '--scenarios', 'nope'])).code).toBe(2);
     expect(existsSync(join(tmpdir(), 'never-written-cal'))).toBe(false);
   });
 });

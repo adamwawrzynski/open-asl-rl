@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunManifest, RunRef } from '../provenance';
 import { writeManifest } from '../provenance';
@@ -86,13 +86,17 @@ export async function runCalibration(opts: CalibrationOptions, deps: Calibration
 
   const defaultVector = decode(opts.space, encode(opts.space, {}));
   const probeVector = decode(opts.space, encode(opts.space, ALL_IN_PROBE));
+  // Every directory is checked before anything is written or played: a directory that already holds games would be
+  // resumed, not replayed, so its timings would be meaningless, and the earlier ones would be replayed for nothing.
+  const dirNames = [...Array.from({ length: opts.repeats }, (_, k) => `default-${k}`), 'all-in'];
+  for (const name of dirNames) {
+    if (gameFiles(join(opts.outDir, name)).length > 0) throw new Error(`${join(opts.outDir, name)} already holds game records; calibration needs fresh games (use a new --out)`);
+  }
   mkdirSync(opts.outDir, { recursive: true });
   if (deps.manifest !== undefined) writeManifest(opts.outDir, deps.manifest, deps.diff ?? null);
 
   const measure = async (label: CalibrationEval['label'], overrides: VariantOverrides, base: string, dirName: string): Promise<CalibrationEval> => {
     const dir = join(opts.outDir, dirName);
-    // A directory that already holds games would be resumed, not replayed: its timings would be meaningless.
-    if (gameFiles(dir).length > 0) throw new Error(`${dir} already holds game records; calibration needs fresh games (use a new --out)`);
     const c = withSeedBase(cfg, base);
     log(`${label} ${dirName}: seed prefix ${c.seedPrefix(0)}`);
     const t0 = deps.now();
@@ -136,6 +140,20 @@ export async function runCalibration(opts: CalibrationOptions, deps: Calibration
     aggregate,
   };
   writeFileSync(join(opts.outDir, 'calibration.json'), `${JSON.stringify(result, null, 2)}\n`);
+  return result;
+}
+
+/**
+ * Recomputes the aggregate of a finished run from the raw repeats in `<dir>/calibration.json` (the per-repeat numbers
+ * are not touched) with the current aggregation code, e.g. for a run written by an older version, and rewrites the file.
+ */
+export function reaggregate(dir: string, campaigns: CampaignSize[]): CalibrationResult {
+  const path = join(dir, 'calibration.json');
+  if (!existsSync(path)) throw new Error(`${path}: no calibration.json to re-aggregate`);
+  const file = JSON.parse(readFileSync(path, 'utf8')) as CalibrationResult;
+  const aggregate = aggregateCalibration({ repeats: file.repeats, probe: file.probe, workers: file.workers, opponents: file.config.opponents, campaigns });
+  const result: CalibrationResult = { ...file, aggregate };
+  writeFileSync(path, `${JSON.stringify(result, null, 2)}\n`);
   return result;
 }
 

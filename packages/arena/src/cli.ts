@@ -15,7 +15,7 @@ import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, typ
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
 import { formatCalibration } from './tune/calibrate';
-import { coreSecondsOf, realEvaluator, runCalibration } from './tune/calibrateRun';
+import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
 import { loadConfig } from './tune/config';
 import { evaluateGeneration } from './tune/evaluate';
 import { assertLocalMlflowUri, tuneTags } from './tune/log';
@@ -126,6 +126,7 @@ Commands:
 
   arena tune-calibrate --space <json> --config <json> --out <dir> [--repeats 5] [--seed-tag cal] [--workers <n>]
              [--games <n,n>] [--scenarios <id,id>] [--campaign 16x30,...]
+  arena tune-calibrate --reaggregate <dir> [--campaign 16x30,...]
       The calibration run of the Stage A config (TUN-005): evaluates the default vector --repeats times, one
       evaluation after the other, each under its own seed prefix <seed-tag><k>-g (generation 0), then the ALL_IN
       probe once under <seed-tag>P-g, with the records of the tuner (--record actions) in <out>/default-<k>/ and
@@ -134,7 +135,11 @@ Commands:
       of the wall time of the --campaign popSize x generations sizes, provenance) and prints a markdown summary.
       Core-seconds are the sum of the per-game play times of the records. --games replaces gamesPerScenario of the
       opponents in the order of the config, --scenarios restricts the training list. Exit code 0 even when the gate
-      fails: read gate.pass. --out must not already hold calibration games.
+      fails: read gate.pass (the gate also fails with a reason when a default repeat is flagged or there are fewer than 5
+      repeats). --out must not already hold calibration games. The campaign wall times are ESTIMATES from a
+      single-candidate queue (pessimistic: a campaign queues a whole population).
+      --reaggregate recomputes the aggregate of a finished <dir>/calibration.json from its raw repeats with the
+      current code, rewrites it and prints the table.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -690,7 +695,18 @@ async function cmdTuneCalibrate(argv: string[], io: CliIo): Promise<number> {
     games: { type: 'string' },
     scenarios: { type: 'string' },
     campaign: { type: 'string' },
+    reaggregate: { type: 'string' },
   });
+  const campaigns = parseCampaigns(optional(v, 'campaign') ?? '16x30');
+  const again = optional(v, 'reaggregate');
+  if (again !== undefined) {
+    const dir = resolve(again);
+    if (!existsSync(join(dir, 'calibration.json'))) throw new UsageError(`--reaggregate: ${join(dir, 'calibration.json')} does not exist`);
+    const result = reaggregate(dir, campaigns);
+    io.stdout.write(formatCalibration(result.aggregate, result.run));
+    io.stdout.write(`rewrote the aggregate in ${join(dir, 'calibration.json')}\n`);
+    return 0;
+  }
   const spacePath = required(v, 'space');
   const configPath = required(v, 'config');
   const outDir = resolve(required(v, 'out'));
@@ -706,9 +722,13 @@ async function cmdTuneCalibrate(argv: string[], io: CliIo): Promise<number> {
   });
   const scenariosArg = optional(v, 'scenarios');
   const scenarios = scenariosArg === undefined ? undefined : list(scenariosArg, 'scenarios');
-  const campaignArg = optional(v, 'campaign');
-  const campaigns = parseCampaigns(campaignArg ?? '16x30');
   const { space, config } = loadTuneInputs(spacePath, configPath);
+  // Bad invocations (exit 2) before anything is written.
+  if (games !== undefined && games.length !== config.opponents.length) {
+    throw new UsageError(`--games needs one value per opponent (${config.opponents.map((o) => o.spec).join(', ')}), got ${games.length}`);
+  }
+  const unknown = (scenarios ?? []).filter((id) => !config.train.includes(id));
+  if (unknown.length > 0) throw new UsageError(`--scenarios ${unknown.join(', ')} not in the training list of the config (${config.train.join(', ')})`);
   if (workers !== undefined) config.workers = workers;
 
   const git = collectGit(REPO_ROOT);

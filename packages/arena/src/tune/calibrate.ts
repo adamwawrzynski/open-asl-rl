@@ -8,6 +8,8 @@ import type { CandidateResult, WinCount } from './evaluate';
 
 /** The gate: when the SD of the default's objective exceeds this at the affordable n, there is no campaign. */
 export const GATE_SD = 0.03;
+/** TUN-005 evaluates the default vector at least this many times; fewer repeats cannot pass the gate. */
+export const MIN_REPEATS = 5;
 /** The SD the campaign sizing aims for (TUN-005: the smallest games per candidate whose objective SD is at most this). */
 export const TARGET_SD = 0.02;
 /** Game-count multipliers the projection lists. */
@@ -39,13 +41,15 @@ export interface CampaignSize {
   generations: number;
 }
 
+/**
+ * ESTIMATE of the wall time of a campaign: `generations x popSize x meanWallPerCandidate`. It is measured with one
+ * candidate per queue, which pays the tail of the workers every time; a campaign queues a whole population, so the real
+ * time is expected to be lower. (A second formula, core-seconds / (workers x efficiency), is the same number by
+ * construction, since efficiency is core-seconds / (workers x wall), and is not reported.)
+ */
 export interface CampaignEstimate extends CampaignSize {
-  /** `generations x popSize x meanWallPerCandidate`. */
-  wallSecondsFromWall: number;
-  wallHoursFromWall: number;
-  /** `generations x popSize x meanCoreSeconds / (workers x meanEfficiency)`. */
-  wallSecondsFromCore: number;
-  wallHoursFromCore: number;
+  estimateWallSeconds: number;
+  estimateWallHours: number;
 }
 
 export interface CalibrationInput {
@@ -67,8 +71,12 @@ export interface CalibrationAggregate {
   /** Win rate (wins / games) of each scenario across the repeats. */
   perScenario: Record<string, { mean: number; sd: number | null }>;
   failed: number;
+  /** Number of flagged default repeats (objective -1). */
   flagged: number;
-  gate: { sd: number | null; threshold: number; pass: boolean };
+  /** Indices of the flagged default repeats. */
+  flaggedRepeats: number[];
+  /** `reason` is why the gate failed (several reasons are joined with "; "), null when it passed. */
+  gate: { sd: number | null; threshold: number; pass: boolean; reason: string | null };
   campaigns: CampaignEstimate[];
   /** ESTIMATES only: the SD is assumed to scale with 1/sqrt(games), which holds for independent games. */
   projection: {
@@ -76,6 +84,9 @@ export interface CalibrationAggregate {
     targetSd: number;
     /** `(sd / targetSd)^2`; null without an SD. */
     multiplierForTarget: number | null;
+    /** The opponents' `gamesPerScenario` scaled by the multiplier and rounded up to an even number (plain and mirrored seeds). */
+    gamesPerScenarioForTarget: Record<string, number> | null;
+    /** Games per candidate with those counts over the scenarios of the repeats. */
     gamesForTarget: number | null;
     byMultiplier: { multiplier: number; gamesPerCandidate: number; sd: number | null }[];
     /** SD of the objective if every game were an independent coin with the pooled per-scenario win rate. */
@@ -104,7 +115,7 @@ const scaled = (sd: number | null, multiplier: number): number | null => (sd ===
  * The projections are estimates: nothing here replays games with a different count.
  */
 export function aggregateCalibration(input: CalibrationInput): CalibrationAggregate {
-  const { repeats, probe, workers, opponents } = input;
+  const { repeats, probe, opponents } = input;
   if (repeats.length === 0) throw new Error('no repeats to aggregate');
   const objectives = repeats.map((r) => r.objective);
   const sd = sampleSd(objectives);
@@ -133,6 +144,14 @@ export function aggregateCalibration(input: CalibrationInput): CalibrationAggreg
   const modelSd = scenarios.length === 0 ? null : Math.sqrt(varSum / (scenarios.length * scenarios.length));
 
   const multiplierForTarget = sd === null ? null : (sd / TARGET_SD) ** 2;
+  // Even counts: half plain seeds, half their mirrors. 1e-9 absorbs floating-point noise like 4.000000000001.
+  const gamesPerScenarioForTarget =
+    multiplierForTarget === null ? null : Object.fromEntries(opponents.map((o) => [o.spec, 2 * Math.ceil((o.gamesPerScenario * multiplierForTarget) / 2 - 1e-9)]));
+  const flaggedRepeats = repeats.flatMap((r, i) => (r.flagged ? [i] : []));
+  const reasons: string[] = [];
+  if (flaggedRepeats.length > 0) reasons.push(`flagged repeat(s): ${flaggedRepeats.join(',')} (objective -1, the SD is not a noise figure)`);
+  if (repeats.length < MIN_REPEATS) reasons.push(`${repeats.length} repeat(s), TUN-005 needs ${MIN_REPEATS}`);
+  if (sd !== null && sd > GATE_SD) reasons.push(`SD ${sd.toFixed(4)} > ${GATE_SD}`);
   return {
     n: repeats.length,
     gamesPerCandidate: games,
@@ -142,19 +161,19 @@ export function aggregateCalibration(input: CalibrationInput): CalibrationAggreg
     efficiency: { mean: efficiency },
     perScenario,
     failed: repeats.reduce((s, r) => s + r.failed, 0),
-    flagged: repeats.filter((r) => r.flagged).length,
-    gate: { sd, threshold: GATE_SD, pass: sd !== null && sd <= GATE_SD },
+    flagged: flaggedRepeats.length,
+    flaggedRepeats,
+    gate: { sd, threshold: GATE_SD, pass: reasons.length === 0, reason: reasons.length === 0 ? null : reasons.join('; ') },
     campaigns: (input.campaigns ?? []).map((c) => {
-      const evaluations = c.generations * c.popSize;
-      const fromWall = evaluations * wall;
-      const fromCore = (evaluations * core) / (workers * efficiency);
-      return { ...c, wallSecondsFromWall: fromWall, wallHoursFromWall: fromWall / 3600, wallSecondsFromCore: fromCore, wallHoursFromCore: fromCore / 3600 };
+      const seconds = c.generations * c.popSize * wall;
+      return { ...c, estimateWallSeconds: seconds, estimateWallHours: seconds / 3600 };
     }),
     projection: {
       formula: 'SD ~ 1/sqrt(games), so SD(k x games) = SD(games) / sqrt(k) (estimate: independent games, nothing is re-played)',
       targetSd: TARGET_SD,
       multiplierForTarget,
-      gamesForTarget: multiplierForTarget === null ? null : Math.ceil(games * multiplierForTarget - 1e-9) /* floating-point slack */,
+      gamesPerScenarioForTarget,
+      gamesForTarget: gamesPerScenarioForTarget === null ? null : scenarios.length * Object.values(gamesPerScenarioForTarget).reduce((t, g) => t + g, 0),
       byMultiplier: MULTIPLIERS.map((k) => ({ multiplier: k, gamesPerCandidate: games * k, sd: scaled(sd, k) })),
       modelSd,
       modelFormula: 'Var(objective) = 1/S^2 x sum_s p_s (1 - p_s) x sum_o w_o^2 / g_o, p_s pooled over the repeats (estimate)',
@@ -173,7 +192,7 @@ export function formatCalibration(a: CalibrationAggregate, run: Pick<RunRef, 'id
   lines.push(`| objective mean | ${f(a.objective.mean)} |`);
   lines.push(`| objective SD (n-1) | ${f(a.objective.sd)} |`);
   lines.push(`| objective SE | ${f(a.objective.se)} |`);
-  lines.push(`| gate (SD <= ${a.gate.threshold}) | ${a.gate.sd === null ? 'cannot judge (one repeat)' : a.gate.pass ? 'PASS' : 'FAIL'} |`);
+  lines.push(`| gate (SD <= ${a.gate.threshold}, ${MIN_REPEATS}+ clean repeats) | ${a.gate.pass ? 'PASS' : `FAIL: ${a.gate.reason}`} |`);
   lines.push(`| wall s / candidate | ${f(a.wallSeconds.mean, 1)} |`);
   lines.push(`| core-s / candidate | ${f(a.coreSeconds.mean, 1)} |`);
   lines.push(`| parallel efficiency | ${f(a.efficiency.mean, 3)} |`);
@@ -183,10 +202,13 @@ export function formatCalibration(a: CalibrationAggregate, run: Pick<RunRef, 'id
   for (const [id, s] of Object.entries(a.perScenario)) lines.push(`| ${id} | ${f(s.mean, 3)} | ${f(s.sd, 3)} |`);
   lines.push('', `SD projection (estimate, ${a.projection.formula}):`, '', '| x games | games / candidate | SD (empirical) | SD (binomial model) |', '| --- | --- | --- | --- |');
   a.projection.byMultiplier.forEach((p, i) => lines.push(`| ${p.multiplier} | ${p.gamesPerCandidate} | ${f(p.sd)} | ${f(a.projection.modelSdByMultiplier[i]!.sd)} |`));
-  if (a.projection.gamesForTarget !== null) lines.push('', `Games per candidate for SD <= ${a.projection.targetSd}: about ${a.projection.gamesForTarget} (x${f(a.projection.multiplierForTarget, 2)})`);
+  if (a.projection.gamesForTarget !== null) {
+    const per = Object.entries(a.projection.gamesPerScenarioForTarget!).map(([spec, g]) => `${spec} ${g}`).join(', ');
+    lines.push('', `Games for SD <= ${a.projection.targetSd} (estimate; the SD of ${a.n} repeats is itself uncertain by about ${f(100 / Math.sqrt(2 * (a.n - 1)), 0)}%, and this scales with its square): x${f(a.projection.multiplierForTarget, 2)}, gamesPerScenario ${per}, ${a.projection.gamesForTarget} games per candidate`);
+  }
   if (a.campaigns.length > 0) {
-    lines.push('', '| campaign | wall h (mean wall) | wall h (core-s / workers x efficiency) |', '| --- | --- | --- |');
-    for (const c of a.campaigns) lines.push(`| ${c.popSize} x ${c.generations} | ${f(c.wallHoursFromWall, 2)} | ${f(c.wallHoursFromCore, 2)} |`);
+    lines.push('', 'Campaign wall-time estimate (single-candidate queue, pessimistic): generations x popSize x mean wall per candidate; a campaign queues a whole population and should run faster.', '', '| campaign | estimate wall h |', '| --- | --- |');
+    for (const c of a.campaigns) lines.push(`| ${c.popSize} x ${c.generations} | ${f(c.estimateWallHours, 2)} |`);
   }
   return lines.join('\n') + '\n';
 }
