@@ -14,6 +14,7 @@ import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verif
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
+import { gate, parseGateRows, renderGateMarkdown } from './search/gate';
 import { formatCalibration } from './tune/calibrate';
 import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
 import { loadConfig } from './tune/config';
@@ -138,6 +139,14 @@ Commands:
       fails: read gate.pass (the gate also fails with a reason when a default repeat is flagged or there are fewer than 5
       repeats). --out must not already hold calibration games. The campaign wall times are ESTIMATES from a
       single-candidate queue (pessimistic: a campaign queues a whole population).
+
+  arena search-gate --rows <rows.json> [--out <dir>]
+      The predictive validity gate of the state evaluation (EVL-003): <rows.json> is an array of
+      { scenario, game, attackerWon, turn: 2 | 4, value } (the evaluation of the attacker at the end of Player Turn
+      turn of a finished game). Prints a markdown report (pooled AUC over both turns with a seeded 95% bootstrap
+      interval over games, per-turn and per-scenario AUC, verdict) and, with --out, writes gate.json and gate.md
+      there. The gate passes iff the pooled AUC >= 0.65 (and there are at least 50 rows over 2 scenarios).
+      Exit code 0 even when the gate fails: read the verdict ("pass") in the output.
       --reaggregate recomputes the aggregate of a finished <dir>/calibration.json from its raw repeats with the
       current code, rewrites it and prints the table.
 
@@ -1061,6 +1070,30 @@ async function cmdManifest(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function cmdSearchGate(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { rows: { type: 'string' }, out: { type: 'string' } });
+  const rowsPath = resolve(required(v, 'rows'));
+  if (!existsSync(rowsPath)) throw new UsageError(`--rows: ${rowsPath} does not exist`);
+  let rows;
+  try {
+    rows = parseGateRows(JSON.parse(readFileSync(rowsPath, 'utf8')));
+  } catch (e) {
+    throw new UsageError(`--rows: ${(e as Error).message}`);
+  }
+  const result = gate(rows);
+  const markdown = renderGateMarkdown(result);
+  io.stdout.write(markdown);
+  const outArg = optional(v, 'out');
+  if (outArg !== undefined) {
+    const outDir = resolve(outArg);
+    mkdirSync(outDir, { recursive: true });
+    writeAtomic(join(outDir, 'gate.json'), `${JSON.stringify(result, null, 2)}\n`);
+    writeAtomic(join(outDir, 'gate.md'), markdown);
+    io.stdout.write(`wrote ${join(outDir, 'gate.json')} and ${join(outDir, 'gate.md')}\n`);
+  }
+  return 0;
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -1070,6 +1103,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   manifest: cmdManifest,
   tune: cmdTune,
   'tune-calibrate': cmdTuneCalibrate,
+  'search-gate': cmdSearchGate,
 };
 
 /** Runs the arena CLI and returns its exit code: 0 success, 1 runtime failure, 2 bad invocation. */

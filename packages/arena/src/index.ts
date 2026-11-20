@@ -19,3 +19,4 @@ export * from './tune/config';
 export * from './tune/evaluate';
 export * from './tune/run';
 export * from './tune/log';
+export * from './search/gate';
