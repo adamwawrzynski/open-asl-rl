@@ -86,6 +86,8 @@ export interface GenerationStat {
   games: number;
   failed: number;
   flagged: number;
+  /** Training scenarios in which every candidate of the generation has the same wins (DEF-002); they stay in the objective. */
+  flat: number;
   wallSeconds: number;
 }
 
@@ -319,6 +321,12 @@ function bestOf(history: readonly HistoryEntry[]): BestRecord | null {
   };
 }
 
+/** The scenarios in which every candidate has the same wins; 0 for fewer than two candidates (nothing to compare). */
+export function flatCells(entries: readonly Pick<HistoryEntry, 'perScenario'>[]): number {
+  if (entries.length < 2) return 0;
+  return Object.keys(entries[0]!.perScenario).filter((sc) => entries.every((e) => e.perScenario[sc]?.wins === entries[0]!.perScenario[sc]!.wins)).length;
+}
+
 function statOf(generation: number, entries: readonly HistoryEntry[], sigma: number, wallSeconds: number): GenerationStat {
   const objectives = entries.map((e) => e.objective).sort((a, b) => a - b);
   const n = objectives.length;
@@ -333,6 +341,7 @@ function statOf(generation: number, entries: readonly HistoryEntry[], sigma: num
     games: entries.reduce((s, e) => s + gamesOf(e), 0),
     failed: entries.reduce((s, e) => s + e.failed, 0),
     flagged: entries.filter((e) => e.flagged).length,
+    flat: flatCells(entries),
     wallSeconds,
   };
 }
@@ -548,7 +557,7 @@ export async function runTune(opts: TuneOptions, deps: TuneDeps): Promise<TuneRe
       reason = stopReason(history, stopOpts);
       writeState({ version: 1, identity, engineCommit, generations: opts.generations, nextGeneration: es.generation(), historyLines: history.length, stopReason: reason, stats, cma: es.toJSON() });
       writeJson(bestPath, bestOf(history));
-      log(`generation ${g}: best ${stat.best.toFixed(4)}, mean ${stat.mean.toFixed(4)}, failed ${stat.failed}/${stat.games}, flagged ${stat.flagged}, sigma ${stat.sigma.toFixed(4)}, ${stat.wallSeconds.toFixed(1)} s`);
+      log(`generation ${g}: best ${stat.best.toFixed(4)}, mean ${stat.mean.toFixed(4)}, failed ${stat.failed}/${stat.games}, flagged ${stat.flagged}, flat ${stat.flat}, sigma ${stat.sigma.toFixed(4)}, ${stat.wallSeconds.toFixed(1)} s`);
       if (ml) await ml.metrics(metricsOf(stat));
     }
   } catch (e) {

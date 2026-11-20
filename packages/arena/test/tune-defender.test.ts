@@ -10,7 +10,9 @@ import { taskKey, type GameTask } from '../src/play';
 import { RotatingWriter, type PoolOptions, type PoolResult } from '../src/pool';
 import { summarize } from '../src/record';
 import { defaultEvalConfig, loadConfig, TRAIN_SCENARIOS, type EvalConfig } from '../src/tune/config';
-import { evaluateGeneration } from '../src/tune/evaluate';
+import type { RunManifest } from '../src/provenance';
+import { evaluateGeneration, type CandidateResult } from '../src/tune/evaluate';
+import { flatCells, runTune, type Evaluator } from '../src/tune/run';
 import { decode, encode, loadSpace, vectorHash, type SearchSpace } from '../src/tune/space';
 import { encodeVariant } from '../src/variant';
 import { fakeRecord } from './fixtures';
@@ -245,5 +247,86 @@ describe('defender config', () => {
     expect(b.maxSteps).toBe(a.maxSteps);
     expect(b.taskTimeoutMs).toBe(a.taskTimeoutMs);
     expect(b.workers).toBe(5);
+  });
+});
+
+describe('flat cells', () => {
+  const cleanups: string[] = [];
+  afterEach(() => {
+    for (const d of cleanups.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const space = loadSpace({
+    genes: [
+      { name: 'pCounterattackRatio', lo: 0.5, hi: 4, scale: 'log' },
+      { name: 'wPreserve', lo: 0, hi: 4, scale: 'linear' },
+    ],
+    fixed: {},
+  });
+  const manifest: RunManifest = {
+    id: 'flat-test',
+    command: 'arena tune --out x',
+    argv: ['tune', '--out', 'x'],
+    cwd: '/work',
+    params: {},
+    startedAt: '2026-01-01T00:00:00.000Z',
+    env: { hostname: 'h', platform: 'p', arch: 'a', cpus: 1, node: 'v', gpu: null },
+    git: { commit: 'abc123', branch: 'feat', dirty: false, diffHash: null },
+    engineGit: { commit: '53dda1fc94a8338a93dab73df0c76035d386a2e8', branch: null, dirty: false, diffHash: null },
+    diffFile: null,
+  };
+  const TRAIN = ['sk-s7', 'lma-4', 'demo-crossroads'];
+
+  /** `winsOf(scenario, candidateIndex)` gives the wins of that candidate in that scenario out of 20 games. */
+  async function runOne(winsOf: (scenario: string, index: number) => number, popSize = 4) {
+    const logs: string[] = [];
+    const runDir = mkdtempSync(join(tmpdir(), 'tune-flat-'));
+    cleanups.push(runDir);
+    const evaluate: Evaluator = async (candidates) =>
+      candidates.map((p, i): CandidateResult => ({
+        hash: vectorHash(p),
+        objective: 0.5,
+        perOpponent: { heuristic2: { wins: 10, games: 10 } },
+        perScenario: Object.fromEntries(TRAIN.map((sc) => [sc, { wins: winsOf(sc, i), games: 20 }])),
+        failed: 0,
+        diagnostics: { outcomeThrows: 0, dispatchErrors: 0 },
+        flagged: false,
+      }));
+    await runTune(
+      { space, config: loadConfig({ train: TRAIN }), generations: 1, popSize, sigma0: 0.25, seed: 7, outDir: runDir, resume: false },
+      { evaluate, manifest, log: (m) => logs.push(m), clock: () => 0 },
+    );
+    const state = JSON.parse(readFileSync(join(runDir, 'state.json'), 'utf8')) as { stats: Record<string, unknown>[] };
+    return { logs, stat: state.stats[0]!, runDir };
+  }
+
+  it('DEF-002: flat cells reported: a scenario where every candidate has the same wins is counted, the others are not', async () => {
+    // sk-s7 and demo-crossroads: every candidate wins 9 (flat); lma-4: the wins follow the candidate index
+    const { stat, logs } = await runOne((sc, i) => (sc === 'lma-4' ? i : 9));
+    expect(stat['flat']).toBe(2);
+    expect(logs.find((m) => m.startsWith('generation 0:'))).toMatch(/flat 2\b/);
+  });
+
+  it('DEF-002: a scenario in which only one candidate differs is not flat, and a generation with no flat scenario reports 0', async () => {
+    const one = await runOne((sc, i) => (sc === 'sk-s7' ? (i === 0 ? 3 : 9) : sc === 'lma-4' ? i : 9));
+    expect(one.stat['flat']).toBe(1); // only demo-crossroads
+    const none = await runOne((_sc, i) => i);
+    expect(none.stat['flat']).toBe(0);
+    expect(none.logs.find((m) => m.startsWith('generation 0:'))).toMatch(/flat 0\b/);
+  });
+
+  it('DEF-002: flatCells counts nothing for fewer than two candidates (there is nothing to compare)', () => {
+    const entry = (wins: number) => ({ perScenario: { 'sk-s7': { wins, games: 20 } } });
+    expect(flatCells([entry(5)])).toBe(0);
+    expect(flatCells([])).toBe(0);
+    expect(flatCells([entry(5), entry(5)])).toBe(1);
+    expect(flatCells([entry(5), entry(6)])).toBe(0);
+  });
+
+  it('DEF-002: flat cells stay in the objective data: perScenario of the history is untouched and the existing generation fields keep their meaning', async () => {
+    const { stat, runDir } = await runOne((sc, i) => (sc === 'lma-4' ? i : 9));
+    for (const k of ['generation', 'best', 'mean', 'median', 'worst', 'sigma', 'games', 'failed', 'flagged', 'wallSeconds']) expect(stat, k).toHaveProperty(k);
+    expect(stat['games']).toBe(4 * 10);
+    const history = readFileSync(join(runDir, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { perScenario: Record<string, { wins: number }> });
+    expect(Object.keys(history[0]!.perScenario).sort()).toEqual([...TRAIN].sort()); // flat scenarios are not removed
   });
 });
