@@ -115,13 +115,13 @@ function reflect(x: number): number {
   let r = x % 2;
   if (r < 0) r += 2;
   if (r > 1) r = 2 - r;
-  return r < 0 ? 0 : r > 1 ? 1 : r;
+  return (r < 0 ? 0 : r > 1 ? 1 : r) + 0; // + 0 turns -0 into 0
 }
 
 const norm = (v: number[]): number => Math.sqrt(v.reduce((s, e) => s + e * e, 0));
 
 /** Strategy constants derived from (dim, popSize); recomputed on restore, they are pure functions of those two. */
-function constants(n: number, lambda: number) {
+export function constants(n: number, lambda: number) {
   const mu = Math.floor(lambda / 2);
   const raw = Array.from({ length: mu }, (_, i) => Math.log(mu + 0.5) - Math.log(i + 1));
   const sum = raw.reduce((s, w) => s + w, 0);
@@ -135,6 +135,33 @@ function constants(n: number, lambda: number) {
   // E||N(0,I)||
   const chiN = Math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n));
   return { mu, w, mueff, cs, ds, cc, c1, cmu, chiN };
+}
+
+/** Normalise -0 to 0 so serialised and restored states compare equal. */
+const nz = (v: number): number => v + 0;
+
+function validateState(s: CmaState): void {
+  const bad = (what: string): never => {
+    throw new Error(`CmaEs.fromJSON: corrupted state (${what})`);
+  };
+  if (!s || typeof s !== 'object') return bad('not an object');
+  if (s.version !== 1) throw new Error(`CmaEs: unsupported state version ${String(s.version)}`);
+  const fin = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+  const vec = (v: unknown, len: number): boolean => Array.isArray(v) && v.length === len && v.every(fin);
+  const mat = (v: unknown, r: number, c: number): boolean => Array.isArray(v) && v.length === r && v.every((row) => vec(row, c));
+  if (!Number.isInteger(s.dim) || s.dim < 1) return bad('dim');
+  if (!Number.isInteger(s.popSize) || s.popSize < 2) return bad('popSize');
+  if (!fin(s.seed)) return bad('seed');
+  if (!fin(s.sigma) || !(s.sigma > 0)) return bad('sigma');
+  if (!Number.isInteger(s.gen) || s.gen < 0) return bad('gen');
+  if (!vec(s.mean, s.dim) || s.mean.some((v) => v < -1e-12 || v > 1 + 1e-12)) return bad('mean');
+  if (!mat(s.C, s.dim, s.dim)) return bad('C');
+  if (!mat(s.B, s.dim, s.dim)) return bad('B');
+  if (!vec(s.D, s.dim) || s.D.some((v) => !(v > 0))) return bad('D');
+  if (!vec(s.ps, s.dim)) return bad('ps');
+  if (!vec(s.pc, s.dim)) return bad('pc');
+  if (!s.rng || !fin(s.rng.s) || !(s.rng.spare === null || fin(s.rng.spare))) return bad('rng');
+  if (s.pending !== null && !mat(s.pending, s.popSize, s.dim)) return bad('pending');
 }
 
 const zeros = (n: number): number[] => new Array<number>(n).fill(0);
@@ -217,7 +244,8 @@ export class CmaEs {
     const invSqrt = zeros(n);
     for (let r = 0; r < n; r++) for (let j = 0; j < n; j++) invSqrt[r]! += (B[r]![j]! * bty[j]!) / D[j]!;
 
-    for (let j = 0; j < n; j++) this.m[j] = this.m[j]! + this.sig * yw[j]!;
+    // The mean is a convex combination of in-cube points, but rounding can push it a few ulp outside; clamp it.
+    for (let j = 0; j < n; j++) this.m[j] = nz(Math.min(1, Math.max(0, this.m[j]! + this.sig * yw[j]!)));
     const csf = Math.sqrt(k.cs * (2 - k.cs) * k.mueff);
     this.ps = this.ps.map((p, j) => (1 - k.cs) * p + csf * invSqrt[j]!);
     const psn = norm(this.ps);
@@ -256,19 +284,20 @@ export class CmaEs {
   }
 
   toJSON(): CmaState {
-    const copy = (a: number[][]): number[][] => a.map((r) => r.slice());
+    const copy = (a: number[][]): number[][] => a.map((r) => r.map(nz));
+    const vec = (a: number[]): number[] => a.map(nz);
     return {
       version: 1,
       dim: this.n,
       popSize: this.lambda,
       seed: this.seed,
-      mean: this.m.slice(),
+      mean: vec(this.m),
       sigma: this.sig,
       C: copy(this.C),
       B: copy(this.B),
-      D: this.D.slice(),
-      ps: this.ps.slice(),
-      pc: this.pc.slice(),
+      D: vec(this.D),
+      ps: vec(this.ps),
+      pc: vec(this.pc),
       gen: this.gen,
       rng: { s: this.rng.s, spare: this.rng.spare },
       pending: this.pending ? copy(this.pending) : null,
@@ -276,9 +305,11 @@ export class CmaEs {
   }
 
   static fromJSON(s: CmaState): CmaEs {
-    if (s.version !== 1) throw new Error(`CmaEs: unsupported state version ${String(s.version)}`);
-    const es = new CmaEs({ dim: s.dim, sigma0: s.sigma, popSize: s.popSize, seed: s.seed, x0: s.mean });
+    validateState(s);
+    const es = new CmaEs({ dim: s.dim, sigma0: s.sigma, popSize: s.popSize, seed: s.seed });
     const copy = (a: number[][]): number[][] => a.map((r) => r.slice());
+    // A mean a few ulp outside the cube (floating point) is accepted and clamped, like `tell` does.
+    es.m = s.mean.map((v) => Math.min(1, Math.max(0, v)));
     es.sig = s.sigma;
     es.C = copy(s.C);
     es.B = copy(s.B);
