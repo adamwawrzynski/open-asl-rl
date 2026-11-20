@@ -6,7 +6,8 @@
  * The gate passes iff the pooled ROC AUC over all (game, turn) observations reaches the threshold (default 0.65).
  * The bootstrap interval resamples clusters of (scenario, seed), seeded, because games sharing a seed are correlated; it
  * is informative only, the decision uses the point estimate. The gate is only valid with at least 12 distinct seeds in
- * every scenario; otherwise it is marked invalid (not failed) and no decision is taken.
+ * every expected scenario (the 14 search scenarios; a scenario without rows has 0 seeds); otherwise it is marked invalid
+ * (not failed) and no decision is taken.
  */
 
 /** One observation: the attacker's evaluation at the end of Player Turn `turn` of one game. */
@@ -27,6 +28,8 @@ export interface GateOptions {
   seed?: number;
   /** Bootstrap resamples (default 2000). */
   resamples?: number;
+  /** The scenarios the records must cover (default: the 14 search scenarios, `GATE_SCENARIOS`); a missing one has 0 seeds. */
+  expectedScenarios?: readonly string[];
   /** Counts the extractor excluded before the rows were written; echoed into the result and the report. */
   excluded?: Excluded;
 }
@@ -69,9 +72,11 @@ export interface GateResult {
 }
 
 export const DEFAULT_THRESHOLD = 0.65;
-export const MIN_ROWS = 50;
-/** The search set has 14 scenarios; fewer than 10 covered is too little to call the evaluation valid. */
-export const MIN_SCENARIOS = 10;
+/** The 14 `SEARCH_SCENARIOS` of SRC-001 (the fork's `search/scenarios.ts`): the scenarios the gate records must cover. */
+export const GATE_SCENARIOS: readonly string[] = [
+  'sk-s7', 'sk-s8', 'sk-s19', 'sk-s28', 'sk-s29', 'sk-s31', 'sk-s33',
+  'lma-6', 'lma-7', 'lma-8', 'lma-9', 'lma-10', 'demo-crossroads', 'demo-armor',
+];
 /** Largest share of bootstrap resamples that may be dropped as single-class before the interval is withheld. */
 const MAX_DROPPED = 0.05;
 /** EVL-003: the records cover at least this many distinct seeds per scenario, else the gate is invalid. */
@@ -179,7 +184,8 @@ export function gate(rows: readonly GateRow[], opts: GateOptions = {}): GateResu
     const own = rows.filter((r) => r.turn === turn);
     return { turn, auc: aucOfRows(own), n: own.length };
   });
-  const scenarios = [...new Set(rows.map((r) => r.scenario))].sort();
+  // the scenarios present plus the expected ones; an expected scenario without rows is listed with 0 seeds
+  const scenarios = [...new Set([...rows.map((r) => r.scenario), ...(opts.expectedScenarios ?? GATE_SCENARIOS)])].sort();
   const perScenario = scenarios.map((scenario) => {
     const own = rows.filter((r) => r.scenario === scenario);
     const wins = own.filter((r) => r.attackerWon).length;
@@ -208,10 +214,6 @@ export function gate(rows: readonly GateRow[], opts: GateOptions = {}): GateResu
     // not a failure: the data cannot decide, so the stop string of the spec is deliberately absent
     pass = false;
     reason = `invalid: fewer than ${MIN_SEEDS_PER_SCENARIO} distinct seeds in ${below.map((s) => `${s.scenario} (${s.seeds})`).join(', ')}; the gate needs at least ${MIN_SEEDS_PER_SCENARIO} per scenario`;
-  } else if (rows.length < MIN_ROWS || scenarios.length < MIN_SCENARIOS) {
-    pass = false;
-    // keeps the stop string of the spec, so a consumer keyed on it still sees the stop signal
-    reason = 'too little data (evaluation not predictive)';
   } else if (pooledAuc >= threshold) {
     pass = true;
     reason = `evaluation predictive: pooled AUC ${fmt(pooledAuc)} >= ${threshold}`;
@@ -310,19 +312,19 @@ export function parseGateRows(raw: unknown): GateRow[] {
 }
 
 /**
- * The extractor's file: a bare array of rows (exclusions not recorded) or `{ rows, excluded }` with the counts of games
- * without a winner and of finished positions it left out.
+ * The extractor's file: `{ rows, excluded }` with the counts of games without a winner and of finished positions it left
+ * out. A bare array (the format before the exclusion counts) is refused: a verdict needs the counts.
  */
-export function parseGateInput(raw: unknown): { rows: GateRow[]; excluded: Excluded | null } {
-  if (Array.isArray(raw)) return { rows: parseGateRows(raw), excluded: null };
-  if (typeof raw !== 'object' || raw === null || !('rows' in raw)) throw new Error('rows must be a JSON array or { rows, excluded }');
+export function parseGateInput(raw: unknown): { rows: GateRow[]; excluded: Excluded } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || !('rows' in raw)) {
+    throw new Error('the rows file must be { rows, excluded } (a bare array is the format before the exclusion counts; re-extract it)');
+  }
   const obj = raw as { rows: unknown; excluded?: unknown };
   const rows = parseGateRows(obj.rows);
-  if (obj.excluded === undefined) return { rows, excluded: null };
-  const e = obj.excluded as Partial<Record<keyof Excluded, unknown>> | null;
+  const e = obj.excluded as Partial<Record<keyof Excluded, unknown>> | null | undefined;
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
   if (typeof e !== 'object' || e === null || !count(e.noWinner) || !count(e.finished)) {
-    throw new Error('bad excluded (expected { noWinner, finished } as non-negative integers)');
+    throw new Error('bad or missing excluded (expected { noWinner, finished } as non-negative integers)');
   }
   return { rows, excluded: { noWinner: e.noWinner, finished: e.finished } };
 }

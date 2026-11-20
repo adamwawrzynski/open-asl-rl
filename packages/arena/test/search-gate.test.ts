@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   auc,
-  gate,
-  MIN_SCENARIOS,
+  gate as gateOf,
+  GATE_SCENARIOS,
   MIN_SEEDS_PER_SCENARIO,
   parseGateInput,
   parseGateRows,
   renderGateMarkdown,
+  type GateOptions,
   type GateRow,
 } from '../src/search/gate';
+
+/** The synthetic fixtures use ten scenarios `s0`..`s9`. */
+const MIN_SCENARIOS = 10;
+const S10 = Array.from({ length: MIN_SCENARIOS }, (_, k) => `s${k}`);
+/** `gate` over the ten fixture scenarios; the default expected list (the 14 search scenarios) is tested with `gateOf`. */
+const gate = (rows: readonly GateRow[], opts: GateOptions = {}) => gateOf(rows, { expectedScenarios: S10, ...opts });
 
 /**
  * Synthetic rows with a known pooled AUC. Games are split into winners and losers (`winners` of them
@@ -168,24 +175,52 @@ describe('[EVL-003] gate', () => {
     expect(result.reason).not.toContain('not predictive');
   });
 
-  it('fails with "too little data (evaluation not predictive)" below 10 scenarios, even at a high AUC', () => {
-    expect(MIN_SCENARIOS).toBe(10);
+  it('marks the gate invalid, not failed, when an expected scenario has no rows at all (9 of 10), even at a high AUC', () => {
     const rows = syntheticRows(100, 100, 100).filter((r) => r.scenario !== 's9');
-    expect(rows.length).toBeGreaterThanOrEqual(50);
     expect(new Set(rows.map((r) => r.scenario)).size).toBe(9);
     const result = gate(rows);
     expect(result.pooledAuc).toBe(1);
-    expect(result.valid).toBe(true);
+    expect(result.valid).toBe(false);
     expect(result.pass).toBe(false);
-    expect(result.reason).toBe('too little data (evaluation not predictive)');
+    expect(result.scenariosBelowMinSeeds).toEqual(['s9']);
+    expect(result.perScenario.find((s) => s.scenario === 's9')).toMatchObject({ seeds: 0, games: 0, n: 0 });
+    expect(result.reason).toContain('s9 (0)');
+    expect(result.reason).not.toContain('not predictive');
+    const md = renderGateMarkdown(result);
+    expect(md).toContain('INVALID');
+    expect(md).toContain('s9 (0)');
   });
 
-  it('handles no rows at all', () => {
-    const result = gate([]);
+  it('defaults the expected scenarios to the 14 search scenarios: 13 of them at 12 seeds each is INVALID', () => {
+    expect(GATE_SCENARIOS).toHaveLength(14);
+    expect(new Set(GATE_SCENARIOS).size).toBe(14);
+    const rows = (ids: readonly string[]): GateRow[] =>
+      ids.flatMap((scenario) =>
+        Array.from({ length: 12 }, (_, i): GateRow => ({ scenario, game: `${scenario}-${i}`, seed: `seed${i}`, attackerWon: i < 6, turn: 2, value: i < 6 ? 1 : 0 })),
+      );
+    const full = gateOf(rows(GATE_SCENARIOS));
+    expect(full.valid).toBe(true);
+    expect(full.pass).toBe(true);
+    const thirteen = gateOf(rows(GATE_SCENARIOS.slice(1)));
+    expect(thirteen.pooledAuc).toBe(1);
+    expect(thirteen.valid).toBe(false);
+    expect(thirteen.pass).toBe(false);
+    expect(thirteen.scenariosBelowMinSeeds).toEqual([GATE_SCENARIOS[0]]);
+    expect(thirteen.reason).toContain(`${GATE_SCENARIOS[0]} (0)`);
+  });
+
+  it('marks empty input INVALID with every expected scenario missing, never "evaluation not predictive"', () => {
+    const result = gateOf([]);
+    expect(result.valid).toBe(false);
     expect(result.pass).toBe(false);
-    expect(result.reason).toBe('too little data (evaluation not predictive)');
+    expect(result.scenariosBelowMinSeeds).toEqual([...GATE_SCENARIOS].sort());
+    expect(result.reason).not.toContain('not predictive');
     expect(result.pooledAuc).toBeNaN();
     expect(result.pooledAucCi[0]).toBeNaN();
+    const md = renderGateMarkdown(result);
+    expect(md).toContain('INVALID');
+    expect(md).not.toContain('evaluation not predictive');
+    expect(md).not.toContain('FAIL');
   });
 
   it('requires 12 distinct seeds per scenario: 12 is valid, 11 in one scenario makes the gate invalid, not failed', () => {
@@ -388,11 +423,8 @@ describe('[EVL-003] renderGateMarkdown', () => {
     expect(md).toMatch(/\| s1 \| [^|]+ \| 6 \| 6 \|/);
   });
 
-  it('states "too little data" when there is too little', () => {
-    const md = renderGateMarkdown(gate([]));
-    expect(md).toContain('FAIL');
-    expect(md).toContain('too little data (evaluation not predictive)');
-    expect(md).toContain('n/a');
+  it('prints n/a for the missing scenarios of an empty gate', () => {
+    expect(renderGateMarkdown(gate([]))).toContain('n/a');
   });
 });
 
@@ -433,8 +465,10 @@ describe('[EVL-003] parseGateRows', () => {
 describe('[EVL-003] parseGateInput', () => {
   const ok = { scenario: 's', game: 'g', seed: 'arena-0', attackerWon: true, turn: 2, value: 0.5 };
 
-  it('takes a bare array (exclusions not recorded) or { rows, excluded }', () => {
-    expect(parseGateInput([ok])).toEqual({ rows: [ok], excluded: null });
+  it('requires { rows, excluded }: a bare array or a missing excluded block is refused with a clear error', () => {
+    expect(() => parseGateInput([ok])).toThrow(/\{ rows, excluded \}/);
+    expect(() => parseGateInput([ok])).toThrow(/re-extract/);
+    expect(() => parseGateInput({ rows: [ok] })).toThrow(/excluded/);
     expect(parseGateInput({ rows: [ok], excluded: { noWinner: 4, finished: 2 } })).toEqual({
       rows: [ok],
       excluded: { noWinner: 4, finished: 2 },
@@ -445,6 +479,6 @@ describe('[EVL-003] parseGateInput', () => {
     expect(() => parseGateInput({ rows: [ok], excluded: { noWinner: -1, finished: 0 } })).toThrow(/excluded/);
     expect(() => parseGateInput({ rows: [ok], excluded: { noWinner: 1 } })).toThrow(/excluded/);
     expect(() => parseGateInput({ rows: [{ ...ok, seed: undefined }] })).toThrow(/missing seed/);
-    expect(() => parseGateInput(42)).toThrow(/array/);
+    expect(() => parseGateInput(42)).toThrow(/\{ rows, excluded \}/);
   });
 });

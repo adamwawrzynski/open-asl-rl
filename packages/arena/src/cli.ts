@@ -145,13 +145,13 @@ Commands:
   arena search-gate --rows <rows.json> [--out <dir>]
       The predictive validity gate of the state evaluation (EVL-003): <rows.json> is an array of
       { scenario, game, seed, attackerWon, turn: 2 | 4, value } (the evaluation of the attacker at the end of Player
-      Turn turn of a finished game; a row without seed is refused), or { rows, excluded: { noWinner, finished } } with
-      the counts the extractor left out (games without a winner, finished positions). Prints a markdown report (pooled
+      Turn turn of a finished game; a row without seed is refused) as { rows, excluded: { noWinner, finished } }, the
+      counts the extractor left out (games without a winner, finished positions); a bare array is refused. Prints a markdown report (pooled
       AUC over both turns with a seeded 95% bootstrap interval over clusters of (scenario, seed), 2000 resamples, the
       number of resamples used, distinct seeds per scenario, exclusions, per-turn and per-scenario AUC, verdict) and,
       with --out, writes gate.json and gate.md there. The gate passes iff the pooled AUC >= 0.65 and is INVALID (neither
-      passed nor failed) when a scenario has fewer than 12 distinct seeds; with fewer than 10 scenarios it fails as
-      "too little data (evaluation not predictive)".
+      passed nor failed) when a search scenario (the 14 of SRC-001, a missing one counts 0) has fewer than 12 distinct
+      seeds.
       Exit code 0 even when the gate fails or is invalid: read the verdict ("pass", "valid") in the output.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
@@ -1084,7 +1084,7 @@ async function cmdSearchGate(argv: string[], io: CliIo): Promise<number> {
   } catch (e) {
     throw new UsageError(`--rows: ${(e as Error).message}`);
   }
-  const result = gate(input.rows, input.excluded ? { excluded: input.excluded } : {});
+  const result = gate(input.rows, { excluded: input.excluded });
   const markdown = renderGateMarkdown(result);
   io.stdout.write(markdown);
   const outArg = optional(v, 'out');
