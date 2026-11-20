@@ -1,0 +1,42 @@
+{
+  "train": [
+    "demo-armor",
+    "demo-crossroads",
+    "demo-gun-line",
+    "demo-jungle",
+    "demo-pacific",
+    "lma-2",
+    "lma-4",
+    "lma-6",
+    "lma-7",
+    "lma-8",
+    "lma-9",
+    "sk-s7",
+    "sk-s8",
+    "sk-s17",
+    "sk-s18",
+    "sk-s19",
+    "sk-s29",
+    "sk-s30",
+    "sk-s31",
+    "sk-s33"
+  ],
+  "opponents": [
+    {
+      "spec": "heuristic2",
+      "role": "defender",
+      "weight": 0.6,
+      "gamesPerScenario": 6
+    },
+    {
+      "spec": "pass",
+      "role": "defender",
+      "weight": 0.4,
+      "gamesPerScenario": 4
+    }
+  ],
+  "seedPrefix": "tune-g",
+  "maxSteps": 3000,
+  "taskTimeoutMs": 120000,
+  "workers": 6
+}

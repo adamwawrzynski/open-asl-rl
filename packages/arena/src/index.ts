@@ -14,3 +14,6 @@ export * from './attacker';
 export * from './gauntlet';
 export * from './diagnostics';
 export * from './tune/cmaes';
+export * from './tune/space';
+export * from './tune/config';
+export * from './tune/evaluate';
