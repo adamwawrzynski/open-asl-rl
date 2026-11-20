@@ -226,16 +226,16 @@ const CONFIG_B_FILE = new URL('../../../experiments/tune/stageB.config.json', im
 const CONFIG_A_FILE = new URL('../../../experiments/tune/stageA.config.json', import.meta.url);
 
 describe('defender config', () => {
-  it('DEF-002: the committed Stage B config loads: the 20 Stage A scenarios, two attacker opponents of weight 0.5 with 10 games, seeds tune-d<generation>', () => {
+  it('DEF-002: the committed Stage B config loads: the 20 Stage A scenarios, two attacker opponents of weight 0.5 with 16 games (8 plain seeds and their mirrors, set by the calibration), seeds tune-d<generation>', () => {
     const raw = readFileSync(CONFIG_B_FILE, 'utf8');
     const cfg = loadConfig(raw);
     expect(cfg.train).toEqual([...TRAIN_SCENARIOS]);
     expect(cfg.train).toEqual(JSON.parse(readFileSync(CONFIG_A_FILE, 'utf8')).train);
     expect(cfg.opponents).toHaveLength(2);
-    expect(cfg.opponents[0]).toEqual({ spec: 'heuristic2', role: 'attacker', weight: 0.5, gamesPerScenario: 10 });
+    expect(cfg.opponents[0]).toEqual({ spec: 'heuristic2', role: 'attacker', weight: 0.5, gamesPerScenario: 16 });
     // The stronger frozen attacker is the `heuristic2-t0` vector as a variant spec (the pinned engine has no such id).
     const strong = cfg.opponents[1]!;
-    expect(strong).toMatchObject({ role: 'attacker', weight: 0.5, gamesPerScenario: 10 });
+    expect(strong).toMatchObject({ role: 'attacker', weight: 0.5, gamesPerScenario: 16 });
     const decoded = decodeVariant(strong.spec);
     expect(decoded?.base).toBe('heuristic2');
     expect(vectorHash(decoded!.overrides)).toMatch(/^599b09ff4eef/);

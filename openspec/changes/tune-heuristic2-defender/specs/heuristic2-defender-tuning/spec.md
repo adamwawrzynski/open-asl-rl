@@ -16,10 +16,10 @@ SHALL be held at the **base vector**: the Stage A vector accepted by its validat
 
 ### Requirement: DEF-002 — Defender objective
 The tuner SHALL score a candidate as the **defender**: the objective J SHALL be the sum over the configured attacker opponents of
-`weight x defender wins / games`, averaged over the training scenarios (initially the 20 of TUN-002; DEF-003 lets the calibration reduce them), where each opponent has the role `attacker`
+`weight x defender wins / games`, averaged over the training scenarios (initially the 20 of TUN-002; DEF-003 lets the calibration change them), where each opponent has the role `attacker`
 (the candidate is seated as the scenario's defender) and a failed, crashed or timed-out game counts as a game without a win. The Stage B
 config SHALL list two opponents of weight 0.5: the frozen default `heuristic2` attacker and a frozen stronger attacker (the base
-vector when it is not the default, else the vector of `heuristic2-t0` given as a `heuristic2+…` variant spec, because the pinned engine registry has no `heuristic2-t0`), 10 initial games per scenario each (5 plain seeds and their mirrors; DEF-003 lets the calibration reduce them), seed prefix
+vector when it is not the default, else the vector of `heuristic2-t0` given as a `heuristic2+…` variant spec, because the pinned engine registry has no `heuristic2-t0`), 10 initial games per scenario each (5 plain seeds and their mirrors; DEF-003 lets the calibration change them), seed prefix
 `tune-d<generation>` (all candidates of one generation play the same seeds). A candidate with any swallowed planner error or fire-outcome error SHALL be flagged and receive objective -1 (TUN-002). A scenario in which every candidate of a generation scored the same SHALL be counted and reported (flat cells), not removed.
 
 #### Scenario: Candidate seated as defender
@@ -46,7 +46,7 @@ vector when it is not the default, else the vector of `heuristic2-t0` given as a
 The campaign SHALL reuse the Stage A tuner without new search code: CMA-ES (TUN-003), a resumable run with provenance and local-only MLflow
 logging (TUN-004), population 8, a budget of 12 generations and the stopping rules of TUN-006. The first population SHALL contain the base vector as the probe in place of the default and `ALL_IN` probes of TUN-004 (`ALL_IN` is an attacker setting). Before the campaign the base vector SHALL be
 evaluated 5 times under the Stage B config with 5 seed prefixes (TUN-005); the campaign SHALL NOT start when the standard deviation of the
-base objective exceeds 0.03, and its size SHALL be reduced, not the acceptance criteria, when the measured cost exceeds 5 hours at 5 workers; this cap replaces the 6 hours at 6 workers of TUN-005 because the machine is shared. Of TUN-005 only the repeat-and-gate part applies, with the base vector under the Stage B config: the calibration of the default vector under the Stage A config and the `ALL_IN` probe are not repeated. The calibration MAY reduce the games per scenario and MAY replace the 20 training scenarios by a subset of them (never by a held-out scenario), as TUN-002 allows, and the final values SHALL be recorded in the committed Stage B config before the campaign starts.
+base objective exceeds 0.03, and its size SHALL be reduced, not the acceptance criteria, when the measured cost exceeds 5 hours at 5 workers; this cap replaces the 6 hours at 6 workers of TUN-005 because the machine is shared. Of TUN-005 only the repeat-and-gate part applies, with the base vector under the Stage B config: the calibration of the default vector under the Stage A config and the `ALL_IN` probe are not repeated. The calibration MAY change the games per scenario (more games to bring the noise under the gate, fewer to fit the cost cap) and MAY replace the 20 training scenarios by a subset of them (never by a held-out scenario), as TUN-002 allows, and the final values SHALL be recorded in the committed Stage B config before the campaign starts.
 
 #### Scenario: Gate on noise
 - **WHEN** the base objective has a standard deviation of 0.04 over the five repeats
