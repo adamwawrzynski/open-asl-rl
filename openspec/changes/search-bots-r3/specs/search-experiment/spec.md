@@ -37,7 +37,7 @@ a non-win for the search bot and stay in its game count, and its search statisti
 
 ### Requirement: SEA-003 — Cost calibration and affordability gate
 Once the validity gate of EVL-003 has passed, and before any validation, the cost of search SHALL be measured: median and 90th-percentile milliseconds per rollout and per `evaluate`
-call on `sk-s7, sk-s18, lma-6, demo-crossroads, sk-s35`, the standard deviation of the rollout value for the default preset, and the
+call on `sk-s7, sk-s28, lma-6, lma-8, demo-crossroads`, the standard deviation of the rollout value for the default preset, and the
 core-seconds per game of `mcts2` at 4, 8, 16, 32 and 128 simulations on the same scenarios. The primary budget SHALL be 32 simulations
 if the 90th-percentile core-seconds per game at 32 simulations is at most 300; otherwise it SHALL be the largest of 16, 8 and 4 that
 fits, and if even 4 does not fit the change SHALL stop with "search not affordable". The primary budget and the exploratory grid (8, 32, 128 or the reduced one)
@@ -58,13 +58,13 @@ SHALL be written to the committed experiment config before validation.
 ### Requirement: SEA-004 — Acceptance validation
 A search bot configuration at the primary budget of SEA-003 SHALL be accepted only if all of the following hold on fresh seeds (`sval-*`), disjoint from every earlier seed, with
 every arm played on the same seeds, plain and mirrored, in the `grid` line-of-sight mode with `--max-steps` 3000 and a per-game watchdog.
-SV1: as attacker against the frozen default Heuristic 2 defender over the 19 `SEARCH_SCENARIOS`, with at least 600 games per arm,
+SV1: as attacker against the frozen default Heuristic 2 defender over the 14 `SEARCH_SCENARIOS`, with 44 games per scenario (at least 600 games per arm),
 the search bot's win rate exceeds that of the default Heuristic 2 attacker by at least 0.05 with a paired 95% confidence interval above
 0; when `heuristic2-t1` exists it SHALL also be an arm, and the search bot SHALL exceed it with a paired 95% confidence interval above 0,
-otherwise the result SHALL say that the comparison with tuned Heuristic 2 was not possible. SV2: as attacker against `pass` over the 19 scenarios (at least
-380 games) not lower than the default by more than 0.02. SV3: on every canary scenario among the 19 (canary here means those the default attacker wins
+otherwise the result SHALL say that the comparison with tuned Heuristic 2 was not possible. SV2: as attacker against `pass` over the 14 scenarios (28 games per scenario, at least
+392 games) not lower than the default by more than 0.02. SV3: on every canary scenario among the 14 (canary here means those the default attacker wins
 10 of 10 plain-seed games against `pass`), 20 games, at most 2 fewer wins than the default on the same seeds. SV4: as defender
-against the default Heuristic 2 attacker over the 19 scenarios (at least 380 games) at most 0.03 lower win rate than the default defender. SV5: over all games of SV1-SV4, zero failed,
+against the default Heuristic 2 attacker over the 14 scenarios (28 games per scenario, at least 392 games) at most 0.03 lower win rate than the default defender. SV5: over all games of SV1-SV4, zero failed,
 crashed or timed-out games and zero swallowed errors. Core-seconds per game (median and p90) of every arm SHALL be reported next to its
 win rate. Other budgets are exploratory and never grant acceptance. If the primary budget does not pass, the result SHALL be reported as "no accepted improvement" with the numbers.
 

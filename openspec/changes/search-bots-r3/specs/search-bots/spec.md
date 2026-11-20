@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: SRC-001 — Search only where the view is the whole state
-The search bots SHALL search only in the 19 `SEARCH_SCENARIOS`, namely `sk-s7, sk-s8, sk-s17, sk-s18, sk-s19, sk-s28, sk-s29, sk-s30,
-sk-s31, sk-s33, sk-s35, lma-6, lma-7, lma-8, lma-9, lma-10, demo-crossroads, demo-gun-line, demo-armor`. They are the 25 rated
-scenarios (the 27 playable Starter Kit scenarios minus `lma-5` and `sk-s32`) without the six hidden-information scenarios
-`lma-2, lma-4, sk-s34, sk-s36, demo-jungle, demo-pacific`. In every other scenario (the six hidden-information ones and the two
-unrated ones) a search bot SHALL return exactly the decisions of plain
-Heuristic 2 with the same base parameters and SHALL count each such decision as a fallback. Search SHALL use only the redacted view
+The search bots SHALL search only in the 14 `SEARCH_SCENARIOS`, namely `sk-s7, sk-s8, sk-s19, sk-s28, sk-s29, sk-s31, sk-s33, lma-6,
+lma-7, lma-8, lma-9, lma-10, demo-crossroads, demo-armor`. They are the 25 rated scenarios (the 27 playable Starter Kit scenarios
+minus `lma-5` and `sk-s32`) without the six hidden-information scenarios `lma-2, lma-4, sk-s34, sk-s36, demo-jungle, demo-pacific` and
+without the five scenarios in which an emplaced gun crew starts hidden (HIP), `sk-s17, sk-s18, sk-s30, sk-s35, demo-gun-line` (the
+enemy view omits those pieces; found by the view check of this requirement). In every other scenario (these eleven and the two
+unrated ones) a search bot SHALL return exactly the decisions of plain Heuristic 2 with the same base parameters and SHALL count each such decision as a fallback. Search SHALL use only the redacted view
 the bot receives (`redactState`), never the true state; in every `SEARCH_SCENARIO` the view SHALL equal the true state except for
 its random number generator.
 

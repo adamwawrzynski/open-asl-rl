@@ -5,8 +5,8 @@ given `state.rng`, and fast enough for search only in the `grid` line-of-sight m
 2.25 ms/action in sk-s35 (~280/s); `pixel` is 20-30x slower. `legalActions` is 54-89% of an expansion. One decision is one action
 (a unit step, a shot), so an action-level tree is very deep. H2 plays a full game in 2.5 s against `pass` and 3.6 s against a live H2
 (measured; 16 of 25 scenarios under 1 s, sk-s34 20 s). A bot receives `redactState(engine, state, side)`; `legal` comes from the true
-state and cannot be reused on a different state. In 6 of the 27 scenarios the view hides pieces (HIP, secret weapons, concealment,
-secret length). A redacted view carries the constant `VIEW_RNG`, so rollouts must reseed. Details and file references:
+state and cannot be reused on a different state. In 11 of the 27 scenarios the view hides pieces: 6 with secret information (HIP, secret weapons, concealment,
+secret length) and 5 whose emplaced gun crews start hidden (found by the view check, `sk-s17, sk-s18, sk-s30, sk-s35, demo-gun-line`). A redacted view carries the constant `VIEW_RNG`, so rollouts must reseed. Details and file references:
 `open-asl/experiments/M1-r3-recon.md`. Choosing between H2 presets per Player Turn already matters (sk-s31 0/10 vs 10/10 between
 default and all-in; lma-4 the other way), and H2 rebuilds its plan every Player Turn, so a preset is a natural macro-action.
 
@@ -21,7 +21,7 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
 ## Experiment protocol (pre-registered)
 
 - **Hypothesis H1:** `mcts2` at the primary budget raises the attacker win rate over the default H2 attacker by at least 0.05 (paired,
-  fresh seeds, 600+ games per arm) on the 19 perfect-information scenarios, exceeds `heuristic2-t1` with a paired confidence interval above 0 when that bot exists, and does not break SV2-SV5 (SEA-004). **H0:** the primary budget does not;
+  fresh seeds, 600+ games per arm) on the 14 perfect-information scenarios, exceeds `heuristic2-t1` with a paired confidence interval above 0 when that bot exists, and does not break SV2-SV5 (SEA-004). **H0:** the primary budget does not;
   the result is "no accepted improvement" and, with the curve, still informs R4 (a learned value).
 - **Phases:** (0) evaluation validity gate (EVL-003) on existing records, no new games; (1) simulator + bots with tests; (2) cost
   calibration and affordability gate (SEA-003); (3) validation of the primary budget, then the curve at 8 and 128 simulations with
@@ -51,7 +51,7 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
    (EVL-003) is the pre-registered brake: a non-predictive evaluation stops the change before any compute is spent on validation.
 4. **Search only where the view is the whole state; fall back to H2 elsewhere.** Alternative: determinization from the view in the six
    hidden-information scenarios (needs a sampler that does not exist and `legal` from the true state; ISMCTS is a separate change).
-   Cost: 6 of 25 rated scenarios (and `lma-5`, `sk-s32`) play as H2.
+   Cost: 11 of 25 rated scenarios (and `lma-5`, `sk-s32`) play as H2.
 5. **Budget counted in simulations, determinism over wall-clock.** Alternative: `budgetMs` in the bot (non-reproducible, records would
    not replay). The application layer may convert ms to simulations from calibration later.
 6. **Search specs as `greedy2+…` / `mcts2+…` in the arena**, like `heuristic2+…` variants (no registry entry per budget); budgets are
@@ -65,8 +65,8 @@ logic or the rules; per-scenario presets; the application's default opponent; wa
 
 - **Evaluation not predictive:** caught by EVL-003 before spending compute; if it fails, the change reports it and stops.
 - **Rollout cost higher than expected:** SEA-003 reduces the budget or stops with "search not affordable"; nothing else is relaxed.
-- **View is not the whole state in some "perfect-information" scenario:** SRC-001's test finds it; the scenario moves to the fallback set
-  and the 19 shrink (the spec's list is then amended through the delta before validation).
+- **View is not the whole state in some "perfect-information" scenario:** this happened: the SRC-001 view check moved 5 scenarios
+  (HIP gun crews) to the fallback set, so the search set is 14, not 19; the per-arm game counts were recomputed (44 per scenario for SV1).
 - **Preset diversity too small / opponent model too crude:** gain could be near zero; H0 is a valid outcome and the curve says so.
 - **H2 per-session memory:** every rollout needs a fresh H2 policy (plan rebuilt per Player Turn, loop caps restart); cost of
   `redactState` + plan per decision is unmeasured and is part of calibration.

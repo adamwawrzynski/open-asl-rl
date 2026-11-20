@@ -1,7 +1,7 @@
 ## 1. Workspace and spikes
 
 - [ ] 1.1 Create the fork worktree and branch off `feat/rl-training` (`feat/rl-r3-search`), install offline; record the pinned engine commit
-- [ ] 1.2 Write failing test: the redacted view equals the true state except `rng` for the first 40 decision points of each of the 19 `SEARCH_SCENARIOS` [SRC-001]; if a scenario fails, move it to the fallback set and amend the delta spec
+- [ ] 1.2 Write failing test: the redacted view equals the true state except `rng` for the first 40 decision points of each of the initially listed 19 scenarios [SRC-001]; a scenario that fails moves to the fallback set and the delta spec is amended (done: 5 moved, the search set is 14)
 - [ ] 1.3 Write failing test: two rollouts from one redacted view with different indices diverge, equal seeds repeat, and the constant view generator is never used for dice [SRC-003]
 
 ## 2. State evaluation (EVL-001, EVL-002)

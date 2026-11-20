@@ -28,7 +28,7 @@ mutation of the view. It SHALL be fast enough to call after every rollout (cost 
 
 ### Requirement: EVL-003 — Predictive validity gate
 Before any search bot is built on `evaluate`, its predictive validity SHALL be measured on existing game records of the
-perfect-information scenarios (the 19 `SEARCH_SCENARIOS` listed in requirement SRC-001 of the `search-bots` capability), played by decided bots (not `random`), on seeds that are
+perfect-information scenarios (the 14 `SEARCH_SCENARIOS` listed in requirement SRC-001 of the `search-bots` capability), played by decided bots (not `random`), on seeds that are
 disjoint from every training and validation seed: for each record the value for the attacker is computed at the end of Player Turn 2
 and of Player Turn 4 (when the game lasts that long) and compared with the final winner. The pooled area under the ROC curve over
 both turns SHALL be at least 0.65, and the per-scenario AUC SHALL be reported. If the pooled AUC is below 0.65, the change SHALL

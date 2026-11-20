@@ -15,7 +15,7 @@ is also the natural source of **difficulty levels** (the same bot at 8 / 32 / 12
   (one-step look-ahead over H2's best candidate actions; mostly a probe of the evaluation) and `mcts2` (turn-level Monte-Carlo tree
   search whose macro-actions are H2 parameter presets, UCB1, depth 1-2 own Player Turns, budget counted in simulations, never in
   wall-clock time).
-- **Scope limit:** only scenarios where the player's view is the whole state. In the 6 hidden-information scenarios (and the
+- **Scope limit:** only scenarios where the player's view is the whole state. In the 11 scenarios whose view hides pieces (6 hidden-information, 5 HIP gun crews; and the
   two H2-excluded ones) the search bots play plain H2. ISMCTS is a separate, later change.
 - Arena support for search bot specs (`greedy2+…`, `mcts2+…`), per-game search statistics, and a **pre-registered experiment
   protocol**: evaluation gate, cost calibration, attacker-seat validation on fresh seeds with canary, defender-seat and `pass` guards, a
