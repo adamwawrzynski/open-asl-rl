@@ -1,4 +1,4 @@
-import { HELD_OUT_SCENARIOS } from '../tune/config';
+import { HELD_OUT_SCENARIOS, type EvalConfig } from '../tune/config';
 import { LONG_SCENARIOS, expandGauntlet, type GauntletTask, type OpponentRole } from '../gauntlet';
 import { RATED_SCENARIOS } from './scenarios';
 
@@ -73,6 +73,17 @@ export function defenderArmDefs(canaries: readonly string[], strongAttacker: str
     { id: 'v5', name: 'W5', mirrored: false, label: 'attacker-seat neutrality: attacker vs the default H2 defender, 25 rated scenarios, plain seeds', opponent: 'heuristic2', role: 'defender', scenarios: rated, seeds: seeds.v5 },
     { id: 'v6', name: 'W6', mirrored: true, label: 'defender vs random attacker, 25 rated scenarios', opponent: 'random', role: 'attacker', scenarios: rated, seeds: seeds.v6 },
   ];
+}
+
+/**
+ * The frozen stronger attacker of W2: the second opponent of the Stage B config (the first is the default heuristic2
+ * attacker). Both must be attackers.
+ */
+export function strongAttackerOf(config: Pick<EvalConfig, 'opponents'>): string {
+  const second = config.opponents[1];
+  if (second === undefined) throw new Error('the config has no second opponent: the stronger attacker of W2 is the second opponent of the Stage B config');
+  if (second.role !== 'attacker') throw new Error(`the second opponent of the config (${second.spec.slice(0, 40)}) must have the role attacker, not ${second.role}`);
+  return second.spec;
 }
 
 /** Seed prefixes of other phases and baselines: a validation seed must not start like any of them. */
@@ -242,6 +253,7 @@ export function formatPlan(plan: Plan, workers: number): string {
       ? '  shared games are played once: W3 and the first 20 seeds of W4 are inside W1, and the base\'s W5 games are its W1 games (the base is the default heuristic2 vector)'
       : '  shared games are played once: V3 is inside V2, the first 20 seeds of V4 are V1\'s, and the default\'s V5 games are its V1 games',
   );
+  if (defender) lines.push(`  stronger attacker of W2: ${plan.arms[1]!.opponent.length > 60 ? `${plan.arms[1]!.opponent.slice(0, 60)}...` : plan.arms[1]!.opponent}`);
   lines.push('');
   lines.push(`bots (${plan.bots.length}, each plays the same games):`);
   for (const bot of plan.bots) lines.push(`  ${bot.label === 'default' ? 'default (heuristic2)' : bot.label.slice(0, 12)}  ${plan.uniquePerBot[bot.label]} unique games`);
