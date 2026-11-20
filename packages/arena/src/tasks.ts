@@ -29,7 +29,7 @@ export const ALL_STARTER_KIT: string[] = PLAYABLE_SCENARIOS.filter((s) => scenar
 export const R1_SCENARIOS: string[] = ['sk-s7', 'sk-s8', 'sk-s18', 'sk-s19', 'sk-s29', 'sk-s31', 'lma-6', 'lma-7', 'lma-9', 'demo-crossroads'];
 
 /** `resolveBot` falls back to the random bot for unknown ids, which would silently mislabel a result: refuse them here. */
-function assertKnownBot(id: string): void {
+export function assertKnownBot(id: string): void {
   if (id.startsWith(REMOTE_PREFIX)) return;
   if (isVariantSpec(id)) {
     resolveVariant(id); // throws on a malformed variant or invalid overrides

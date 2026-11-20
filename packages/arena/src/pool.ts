@@ -4,10 +4,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { hashValue } from '@asl/engine';
+import type { GameDiagnostics } from './diagnostics';
 import { taskKey, type GameTask, type PlayOptions } from './play';
 import type { RunRef } from './provenance';
-import { RecordWriter, forEachRecord, scanFile, type GameRecord, type RecordMode } from './record';
-import type { WorkerJob } from './worker';
+import { RecordWriter, forEachRecord, scanFile, summarize, type GameRecord, type RecordMode, type RecordSummary } from './record';
+import type { WorkerJob, WorkerReply } from './worker';
 
 export interface PoolOptions {
   /** Worker threads to run; clamped to the number of tasks that are left to play. */
@@ -38,16 +39,37 @@ export interface PoolOptions {
    * then does not read the output files for them again. Default: read them.
    */
   done?: Set<string>;
+  /**
+   * Wall-clock limit per game, in milliseconds, counted from the moment the worker starts the game. A game that is
+   * still running after it is failed with reason `timeout`: its worker thread is terminated and replaced, and the
+   * other tasks carry on. Default: no limit (a game then runs until it ends or `maxSteps`).
+   */
+  taskTimeoutMs?: number;
+  /**
+   * Called once for every record that was written, right after it was, with its summary and the game's context. A
+   * throw from the hook ends the run like an unwritable output does.
+   */
+  onRecord?(rec: RecordSummary, info: RecordInfo): void;
   /** The worker module to run. Default `./worker.ts`; a test hook for workers that misbehave. */
   workerScript?: URL;
   /** Test hook: the pool counts the worker threads it starts and sees exit, to show that none outlives the run. */
   workerCounts?: { started: number; exited: number };
 }
 
+/** What the record hook gets besides the summary. */
+export interface RecordInfo {
+  task: GameTask;
+  /** Planner and fire-outcome errors Heuristic 2 swallowed in this game (zeros from a worker that does not report them). */
+  diagnostics: GameDiagnostics;
+}
+
+/** Why a task has no record: the game threw (`error`), its worker died (`crash`) or it hit `taskTimeoutMs` (`timeout`). */
+export type FailureReason = 'error' | 'crash' | 'timeout';
+
 export interface PoolResult {
   written: number;
   skipped: number;
-  failed: { key: string; error: string }[];
+  failed: { key: string; error: string; reason: FailureReason }[];
 }
 
 const RECORDS_PER_FILE = 2000;
@@ -158,13 +180,14 @@ export class RotatingWriter {
   }
 }
 
-type WorkerReply = { record: GameRecord } | { error: string };
+const NO_DIAGNOSTICS: GameDiagnostics = { dispatchErrors: 0, outcomeThrows: 0 };
 
 /**
  * Plays the tasks that are not yet in `outDir` on a pool of worker threads and appends each finished game to the
  * output files. The calling thread is the only writer. A game that throws in a worker, or a worker that dies
  * mid-task, is reported in `failed` (no record is written, so a resumed run tries it again) and the pool carries on,
- * with a fresh worker in the place of a dead one. Tasks are not validated up front. If the output cannot be written
+ * with a fresh worker in the place of a dead one. With `taskTimeoutMs` a game that runs too long is failed the same way
+ * (reason `timeout`) after its worker thread was terminated, which also stops a bot stuck in a loop. Tasks are not validated up front. If the output cannot be written
  * the run rejects, after every worker thread has been stopped; nothing is dispatched, respawned, written or reported
  * to `onProgress` once the returned promise has settled.
  *
@@ -223,6 +246,11 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
         let job: { task: GameTask; key: string } | null = null;
         let over = false;
         let markExited = (): void => {};
+        let timer: NodeJS.Timeout | null = null;
+        const disarm = (): void => {
+          if (timer) clearTimeout(timer);
+          timer = null;
+        };
         started.push({ worker, exited: new Promise<void>((r) => (markExited = r)) });
 
         const dispatch = (): void => {
@@ -240,15 +268,46 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
           worker.postMessage(msg);
         };
 
+        // The game's wall-clock limit ran out: terminate the worker (a bot in a loop never yields) and replace it.
+        const timedOut = (): void => {
+          timer = null;
+          const current = job;
+          if (over || aborted || !current) return;
+          over = true;
+          live.delete(worker);
+          void worker.terminate();
+          job = null;
+          result.failed.push({ key: current.key, error: `no result within ${opts.taskTimeoutMs} ms`, reason: 'timeout' });
+          try {
+            settle();
+          } catch (e) {
+            aborted = true;
+            reject(e);
+            return;
+          }
+          if (next < queue.length) startWorker();
+          else finishIfIdle();
+        };
+
         worker.on('message', (reply: WorkerReply) => {
           const current = job;
           if (!current || aborted) return;
+          if ('started' in reply) {
+            // The game begins now (the worker has loaded its code): the clock starts.
+            if (opts.taskTimeoutMs !== undefined) {
+              disarm();
+              timer = setTimeout(timedOut, opts.taskTimeoutMs);
+            }
+            return;
+          }
+          disarm();
           try {
             if ('record' in reply) {
               writer.append(reply.record);
               result.written++;
+              opts.onRecord?.(summarize(reply.record), { task: current.task, diagnostics: reply.diagnostics ?? NO_DIAGNOSTICS });
             } else {
-              result.failed.push({ key: current.key, error: reply.error });
+              result.failed.push({ key: current.key, error: reply.error, reason: 'error' });
             }
             settle();
           } catch (e) {
@@ -262,11 +321,12 @@ export async function runTasks(tasks: GameTask[], opts: PoolOptions): Promise<Po
 
         // A worker that dies takes its task with it; a replacement picks up the rest of the queue.
         const died = (error: string): void => {
+          disarm();
           if (over || aborted) return;
           over = true;
           live.delete(worker);
           if (job) {
-            result.failed.push({ key: job.key, error });
+            result.failed.push({ key: job.key, error, reason: 'crash' });
             job = null;
             settle();
           }

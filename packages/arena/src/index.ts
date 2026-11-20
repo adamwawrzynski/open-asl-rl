@@ -10,3 +10,6 @@ export { main as arenaMain, type CliIo } from './cli';
 export * from './manifest';
 export * from './serve';
 export * from './variant';
+export * from './attacker';
+export * from './gauntlet';
+export * from './diagnostics';
