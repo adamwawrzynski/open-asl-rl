@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: EVL-001 — Evaluation function
-The bots package SHALL provide `evaluate(view, side)` returning a number in [-1, 1]: the root goal progress of `side` minus the
+The bots package SHALL provide `evaluate(view, side, engine)` returning a number in [-1, 1] (the engine is used only to build the query environment of the goal tree): the root goal progress of `side` minus the
 root goal progress of the opponent, both read from `buildGoalTree` (parameter-free, progress in [0, 1]) on the same view, clipped to
 [-1, 1]. A side without a goal tree SHALL contribute progress 0. For a finished game the value SHALL be +1 for the winner of
 `side`, -1 for its loser and 0 for a draw, taken from the engine outcome and not from the goal tree.
@@ -19,7 +19,7 @@ root goal progress of the opponent, both read from `buildGoalTree` (parameter-fr
 - **THEN** its progress is taken as 0, the value equals minus the other side's progress, and no error is raised
 
 ### Requirement: EVL-002 — Purity
-`evaluate` SHALL be a pure function of its two arguments: no random numbers, no clock, no state kept between calls, and no
+`evaluate` SHALL be a pure function of its arguments (the engine is stateless for this purpose): no random numbers, no clock, no state kept between calls, and no
 mutation of the view. It SHALL be fast enough to call after every rollout (cost per call reported by the calibration).
 
 #### Scenario: Same input, same value
