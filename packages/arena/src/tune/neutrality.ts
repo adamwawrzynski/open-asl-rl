@@ -45,14 +45,25 @@ export function neutralityGame(rec: GameRecord): NeutralityGame {
 
 const idOf = (g: NeutralityGame): string => `${g.scenarioId}\n${g.seed}\n${g.mirror}`;
 
+/** Indexes an arm's games by (scenario, seed, mirror); a game listed twice is an error, not a silent overwrite. */
+function indexGames(games: readonly NeutralityGame[], arm: string): Map<string, NeutralityGame> {
+  const out = new Map<string, NeutralityGame>();
+  for (const g of games) {
+    const id = idOf(g);
+    if (out.has(id)) throw new Error(`neutrality: the ${arm} arm lists the game ${g.scenarioId} seed ${g.seed} (${g.mirror ? 'mirrored' : 'plain'}) twice`);
+    out.set(id, g);
+  }
+  return out;
+}
+
 /**
  * Compares the games of a vector and of the base, played in the attacker seat on the same seeds. Passes when both arms
  * hold the same games and every game has the same winner and action count; an empty sample does not pass, because
- * nothing was checked. Every differing game is listed with its scenario and seed.
+ * nothing was checked. Every differing game is listed with its scenario and seed. A game listed twice in one arm throws.
  */
 export function checkNeutrality(vectorGames: readonly NeutralityGame[], baseGames: readonly NeutralityGame[]): NeutralityResult {
-  const base = new Map(baseGames.map((g) => [idOf(g), g]));
-  const vector = new Map(vectorGames.map((g) => [idOf(g), g]));
+  const base = indexGames(baseGames, 'base');
+  const vector = indexGames(vectorGames, 'vector');
   const differences: NeutralityDifference[] = [];
   for (const [id, v] of vector) {
     const b = base.get(id);

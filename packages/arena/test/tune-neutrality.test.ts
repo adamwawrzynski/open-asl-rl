@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_PARAMS2 } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import { attackerOfScenario } from '../src/attacker';
 import { expandGauntlet } from '../src/gauntlet';
@@ -72,6 +73,12 @@ describe('neutrality check', () => {
     expect(checkNeutrality([], []).pass).toBe(false);
   });
 
+  it('DEF-004: a game listed twice in one arm is reported with its scenario and seed instead of being collapsed', () => {
+    const dup = [...copy(), game('sk-s7', 'valb-1', 'ge', 98)];
+    expect(() => checkNeutrality(dup, SAMPLE)).toThrow(/vector arm.*sk-s7 seed valb-1.*twice/);
+    expect(() => checkNeutrality(copy(), [...SAMPLE, game('lma-4', 'valb-0', 'am', 210)])).toThrow(/base arm.*lma-4 seed valb-0.*twice/);
+  });
+
   it('DEF-004: neutralityGame reads scenario, seed, mirror, winner and action count from a game record', () => {
     const rec = { ...fakeRecord({ scenarioId: 'sk-s7', bots: { am: 'a', ge: 'b' }, winner: 'ge', seed: 'valb-3', mirror: true }), steps: 77 };
     expect(neutralityGame(rec)).toEqual({ scenarioId: 'sk-s7', seed: 'valb-3', mirror: true, winner: 'ge', actions: 77 });
@@ -84,9 +91,8 @@ describe('neutrality of a real vector', () => {
   it('DEF-004: a decoded vector of the Stage B space and the default play the attacker seat identically on 3 scenarios, 2 plain seeds (valb) against the default defender', async () => {
     const space = loadSpace(JSON.parse(readFileSync(new URL('../../../experiments/tune/stageB.space.json', import.meta.url), 'utf8')));
     const overrides = decode(space, [0.9, 0.8, 0.7]); // all three genes moved from the base
-    const baseOverrides = decode(space, [0.5, 0.5, 0.5]);
-    const GENES = ['pCounterattackRatio', 'wPreserve', 'pDefFireEndBelow'];
-    for (const g of GENES) expect(overrides[g], g).not.toBe(baseOverrides[g]);
+    const GENES = ['pCounterattackRatio', 'wPreserve', 'pDefFireEndBelow'] as const;
+    for (const g of GENES) expect(overrides[g], g).not.toBe(DEFAULT_PARAMS2[g]); // the base is the default vector, not the cube centre
     const vectorSpec = encodeVariant('heuristic2', overrides);
     const DEFENDER = 'heuristic2';
 
