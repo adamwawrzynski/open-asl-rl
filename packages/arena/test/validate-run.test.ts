@@ -388,4 +388,20 @@ describe('orchestration', () => {
     await runValidation(optionsOf({ seeds: SMALL_SEEDS, reportPath }), depsOf(pool));
     expect(readFileSync(reportPath, 'utf8')).toMatch(/no accepted improvement/);
   });
+
+  it('DEF-006: Default mode unchanged: without --mode the run is the Stage A run (V1-V6 verdicts, no mode field, Stage A report); mode attacker is the same', async () => {
+    const second = mkdtempSync(join(tmpdir(), 'val-run-b-'));
+    try {
+      const implicit = await runValidation(optionsOf({ seeds: SMALL_SEEDS }), depsOf(stubPool(world({ good: cand(1, GOOD).spec, loser: cand(2, CANARY_LOSER).spec }))));
+      const explicit = await runValidation(optionsOf({ seeds: SMALL_SEEDS, outDir: second, mode: 'attacker' }), depsOf(stubPool(world({ good: cand(1, GOOD).spec, loser: cand(2, CANARY_LOSER).spec }))));
+      const strip = (v: ValidationFile) => JSON.stringify({ ...v, run: undefined });
+      expect(strip(explicit)).toBe(strip(implicit));
+      expect('mode' in implicit).toBe(false);
+      expect(Object.keys(implicit.candidates[0]!.verdicts).sort()).toEqual(['completeness', 'accepted', 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'verdict'].sort());
+      expect(implicit.config.thresholds.v1.minGain).toBe(0.05);
+      expect(implicit.plan.perArm).toEqual({ v1: 50, v2: 50, v3: 6, v4: 8, v5: 50, v6: 50 }); // 1 seed per scenario, plain and mirrored
+    } finally {
+      rmSync(second, { recursive: true, force: true });
+    }
+  }, TIMEOUT);
 });

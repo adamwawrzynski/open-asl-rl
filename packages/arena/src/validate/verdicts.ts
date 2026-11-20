@@ -437,12 +437,15 @@ const neutralityGameOf = (g: GameOutcome): NeutralityGame => ({ scenarioId: g.sc
 
 /**
  * W5: attacker-seat neutrality (DEF-004): the vector and the base play the attacker seat on the same games and every
- * game has the same winner and action count. Any difference fails and is named; a failed game (no record) or fewer than
- * 250 games leave the check unproven (insufficient data) unless a difference was already found.
+ * game has the same winner and action count. Any difference fails and is named; a failed game (no record), a game the
+ * base left capped, or fewer than 250 games leave the check unproven (insufficient data) unless a difference was already found.
  */
 export function verdictW5(pair: ArmPair): W5Result {
   const t = DEFENDER_THRESHOLDS.w5;
+  // A game without a record, or one the base could not finish (capped), cannot be compared: unproven, not a difference.
   const failedIds = new Set([...pair.cand, ...pair.def].filter((g) => g.failed).map(idOf));
+  const baseCapped = pair.def.filter((g) => g.capped && !g.failed).map(idOf);
+  for (const id of baseCapped) failedIds.add(id);
   const played = (games: GameOutcome[]): NeutralityGame[] => games.filter((g) => !failedIds.has(idOf(g))).map(neutralityGameOf);
   const r = checkNeutrality(played(pair.cand), played(pair.def));
   const out = { id: 'W5' as const, games: pair.cand.length, differences: r.differences };
@@ -451,7 +454,7 @@ export function verdictW5(pair: ArmPair): W5Result {
     const more = r.differences.length > shown.length ? ` and ${r.differences.length - shown.length} more` : '';
     return { ...out, verdict: 'fail', reason: `${r.differences.length} game(s) differ from the base: ${shown.join('; ')}${more}` };
   }
-  if (failedIds.size > 0) return { ...out, verdict: 'insufficient data', reason: `${failedIds.size} game(s) without a record in one of the arms` };
+  if (failedIds.size > 0) return { ...out, verdict: 'insufficient data', reason: `${failedIds.size} game(s) without a record in one of the arms or capped in the base` };
   if (pair.cand.length < t.minGames) return { ...out, verdict: 'insufficient data', reason: tooFew(pair.cand.length, t.minGames) };
   return { ...out, verdict: 'pass', reason: `${r.games} attacker-seat games with the winner and action count of the base` };
 }

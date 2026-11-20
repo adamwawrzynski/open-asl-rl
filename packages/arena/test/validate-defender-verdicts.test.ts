@@ -110,6 +110,16 @@ describe('W5: attacker-seat neutrality', () => {
     expect(verdictW5(failedGame).verdict).toBe('fail');
   });
 
+  it('DEF-005: a game the base left capped cannot be compared: insufficient data, while a capped candidate game against a finished base game is a difference', () => {
+    const p = neutralPair();
+    p.def[4] = { ...p.def[4]!, capped: true, winner: null, steps: 3000, win: false };
+    p.cand[4] = { ...p.cand[4]!, winner: 'am', steps: 150 };
+    expect(verdictW5(p).verdict).toBe('insufficient data');
+    const q = neutralPair();
+    q.cand[4] = { ...q.cand[4]!, capped: true, winner: null, steps: 3000, win: false };
+    expect(verdictW5(q).verdict).toBe('fail');
+  });
+
   it('DEF-005: a game listed twice in an arm is refused', () => {
     const p = neutralPair();
     p.cand.push(p.cand[0]!);
