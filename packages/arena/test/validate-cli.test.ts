@@ -6,6 +6,7 @@ import { main, USAGE, type CliIo } from '../src/cli';
 import { RotatingWriter } from '../src/pool';
 import { vectorHash } from '../src/tune/space';
 import { RATED_SCENARIOS } from '../src/validate/scenarios';
+import { DEFAULT_VALIDATE_RESAMPLES } from '../src/validate/run';
 import { fakeRecord } from './fixtures';
 import { entry } from './fixtures/validation-history';
 import { fileOf, report } from './fixtures/validation-file';
@@ -68,7 +69,14 @@ describe('arena validate --plan', () => {
     expect(c.err).toContain(vectorHash(HISTORY[2]!.params).slice(0, 12)); // objective 0.6 is rank 1
   });
 
-  it('[TUN-007] derives the canaries from the records of an arena run: the default winning 10 of 10 plain games against pass', async () => {
+  it('[TUN-007] without --canaries the pre-registered 16 survey canaries are used: V3 is 16 x 20 games', async () => {
+    const c = io();
+    expect(await main(base(['--plan']), c)).toBe(0);
+    expect(c.out).toMatch(/V3\s+320\s/);
+    expect(c.out).not.toMatch(/canary list was not given/);
+  });
+
+  it('[TUN-007] --canary-from is advisory: its list is printed and compared, the pre-registered list still decides', async () => {
     const runs = join(dir, 'vspass');
     mkdirSync(runs, { recursive: true });
     const w = new RotatingWriter(runs, 100);
@@ -77,17 +85,16 @@ describe('arena validate --plan', () => {
     for (let i = 0; i < 10; i++) w.append(fakeRecord({ scenarioId: 'sk-s8', bots: { am: 'heuristic2', ge: 'pass' }, winner: i < 9 ? 'am' : 'ge', specs, seed: `arena-${i}` }));
     w.close();
     const c = io();
-    const code = await main(base(['--plan', '--canary-from', runs]), c);
-    expect(code).toBe(0);
-    expect(c.err).toContain('sk-s7');
-    expect(c.err).not.toMatch(/canary scenarios derived.*sk-s8/);
-    expect(c.out).toMatch(/V3\s+20\s/); // one canary x 20 games
+    expect(await main(base(['--plan', '--canary-from', runs]), c)).toBe(0);
+    expect(c.err).toMatch(/advisory/);
+    expect(c.err).toContain('sk-s7'); // only in the derived list
+    expect(c.out).toMatch(/V3\s+320\s/); // still the 16 survey canaries
   });
 
-  it('[TUN-007] a --plan without a canary list says so', async () => {
+  it('[TUN-007] --canaries overrides the pre-registered list', async () => {
     const c = io();
-    expect(await main(base(['--plan']), c)).toBe(0);
-    expect(c.out).toMatch(/canary list was not given/);
+    expect(await main(base(['--plan', '--canaries', 'sk-s8,lma-2']), c)).toBe(0);
+    expect(c.out).toMatch(/V3\s+40\s/);
   });
 });
 
@@ -115,20 +122,14 @@ describe('arena validate: bad invocations (exit 2)', () => {
     expect(r.err).toMatch(/lma-5/);
   });
 
-  it('[TUN-007] a run needs the canaries (--canaries or --canary-from), not both', async () => {
-    expect((await run([])).code).toBe(2);
-    expect((await run(['--canaries', SIXTEEN, '--canary-from', dir])).code).toBe(2);
-  });
-
-  it('[TUN-007] a canary directory without a canary is refused, naming --canary-mirrored', async () => {
+  it('[TUN-007] a --canary-from directory without game files is a usage error, one without a canary only an advisory', async () => {
+    expect((await run(['--plan', '--canary-from', join(dir, 'nothing')])).code).toBe(2);
     const runs = join(dir, 'vspass');
     mkdirSync(runs, { recursive: true });
     const w = new RotatingWriter(runs, 100);
     for (let i = 0; i < 5; i++) w.append(fakeRecord({ scenarioId: 'sk-s7', bots: { am: 'heuristic2', ge: 'pass' }, winner: 'am', specs: { am: { paramsHash: vectorHash({}) } }, seed: `arena-${i}` }));
     w.close();
-    const r = await run(['--canary-from', runs]);
-    expect(r.code).toBe(2);
-    expect(r.err).toMatch(/canary-mirrored/);
+    expect((await run(['--plan', '--canary-from', runs])).code).toBe(0);
   });
 
   it('[TUN-007] a candidate the search space cannot produce is refused', async () => {
@@ -181,6 +182,11 @@ describe('arena validate --report-only', () => {
 });
 
 describe('usage', () => {
+  it('[TUN-007] the help text states the default of 10000 resamples', () => {
+    expect(DEFAULT_VALIDATE_RESAMPLES).toBe(10000);
+    expect(USAGE).toMatch(/--resamples 10000/);
+  });
+
   it('[TUN-007] the help text describes arena validate and its --plan', () => {
     expect(USAGE).toContain('arena validate');
     expect(USAGE).toContain('--plan');

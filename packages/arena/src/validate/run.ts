@@ -11,6 +11,7 @@ import { DIAGNOSTICS_FILE, readStoredDiagnostics, type Diag } from '../tune/eval
 import { writeAtomic } from '../tune/run';
 import { vectorHash, type SearchSpace } from '../tune/space';
 import type { Candidate } from './candidates';
+import type { CanaryAdvisory } from './canary';
 import { measureRecord, type GameMeasures } from './measure';
 import { buildPlan, type ArmId, type Plan } from './plan';
 import { renderValidationReport } from './report';
@@ -33,10 +34,12 @@ export interface ValidateOptions {
   /** Seed prefix of the games (`val`). */
   prefix: string;
   candidates: readonly Candidate[];
-  /** The V3 canary scenarios. */
+  /** The V3 canary scenarios in use (the pre-registered survey list, or the list given). */
   canaries: readonly string[];
   /** Where the canaries came from (for the record). */
   canarySource: string;
+  /** A list derived from data, compared with the one in use. Recorded only: it never gates acceptance. */
+  canaryAdvisory?: CanaryAdvisory & { source: string };
   /** What the campaign recorded: the engine pin the validation must match. */
   campaign: { file: string; runJson: string; engineCommit: string | null; top: number };
   space?: SearchSpace;
@@ -44,13 +47,16 @@ export interface ValidateOptions {
   maxSteps: number;
   taskTimeoutMs: number;
   record: RecordMode;
-  /** Bootstrap resamples (TUN-007: 2000 by default). */
+  /** Bootstrap resamples (`DEFAULT_VALIDATE_RESAMPLES` in the CLI). */
   resamples: number;
   /** Where to write the markdown report; none when absent. */
   reportPath?: string;
   /** Test hook: seeds per scenario of each arm. */
   seeds?: Readonly<Record<ArmId, number>>;
 }
+
+/** Resamples of the validation bootstrap; 2000 left about 0.002 of Monte Carlo error on the interval ends, enough to flip a borderline V1. */
+export const DEFAULT_VALIDATE_RESAMPLES = 10000;
 
 export interface ValidateDeps {
   /** The pool entry; tests inject a stub that returns scripted records through `onRecord`. Default: the real `runTasks`. */
@@ -121,6 +127,8 @@ export interface ValidationFile {
   };
   canaries: string[];
   canarySource: string;
+  /** The derived list compared with the one in use; absent when none was given. Advisory only. */
+  canaryAdvisory?: CanaryAdvisory & { source: string };
   plan: { perArm: Plan['perArm']; uniquePerBot: Plan['uniquePerBot']; totalGames: number; estCoreSeconds: number };
   default: { hash: string; spec: string; games: GamesCount };
   candidates: CandidateReport[];
@@ -188,13 +196,22 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     throw new Error(`${opts.outDir} holds games played with another engine commit (${earlierEngine}, now ${String(deps.engine.commit)}): use a new --out`);
   }
 
+  // Games of an earlier invocation were played with these settings; the cap and the record mode are not part of a task key.
+  const earlier = (previous?.params ?? {}) as { maxSteps?: unknown; record?: unknown };
+  if (earlier.maxSteps !== undefined && earlier.maxSteps !== opts.maxSteps) {
+    throw new Error(`${opts.outDir} was played with --max-steps ${String(earlier.maxSteps)}, not ${opts.maxSteps}: games with another cap are not comparable; use the same value or a new --out`);
+  }
+  if (earlier.record !== undefined && earlier.record !== opts.record) {
+    throw new Error(`${opts.outDir} was recorded with --record ${String(earlier.record)}, not ${opts.record}: use the same value or a new --out`);
+  }
+
   const plan = buildPlan({ prefix: opts.prefix, candidates: opts.candidates, canaries: opts.canaries, ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}) });
   const candidates = plan.bots.slice(1).map((b) => opts.candidates.find((c) => c.hash === b.label)!);
 
   // ---- provenance (the earlier invocations of this directory are kept)
   mkdirSync(opts.outDir, { recursive: true });
   const previousRuns = [...(previous?.previousRuns ?? []), ...(previous?.id !== undefined ? [{ id: previous.id, command: previous.command, startedAt: previous.startedAt, endedAt: previous.endedAt, git: previous.git, engineGit: previous.engineGit }] : [])];
-  const manifest: RunManifest & { previousRuns?: unknown[] } = { ...deps.manifest, ...(previousRuns.length > 0 ? { previousRuns } : {}) };
+  const manifest: RunManifest & { previousRuns?: unknown[] } = { ...deps.manifest, params: { ...deps.manifest.params, maxSteps: opts.maxSteps, record: opts.record }, ...(previousRuns.length > 0 ? { previousRuns } : {}) };
   writeManifest(opts.outDir, manifest, deps.diff ?? null);
 
   // ---- fingerprints and keys
@@ -302,6 +319,7 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
   };
 
   const defaults = DEFAULT_PARAMS2 as unknown as Record<string, number>;
+  const defaultGames = gamesOf('default');
   const reports: CandidateReport[] = candidates.map((c) => {
     const games = gamesOf(c.hash);
     const evidence: CandidateEvidence = {
@@ -314,6 +332,9 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
       canaries: [...opts.canaries],
       swallowedErrors: games.swallowedErrors,
       cappedGames: games.capped,
+      defaultFailed: defaultGames.failed,
+      defaultCapped: defaultGames.capped,
+      candidateFailed: games.failed,
     };
     const verdicts = evaluateCandidate(evidence, { seed: `${opts.prefix}|${c.hash}`, resamples: opts.resamples });
     const genes: GeneDelta[] = (opts.space?.genes ?? []).flatMap((g) => {
@@ -363,8 +384,9 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     },
     canaries: [...opts.canaries],
     canarySource: opts.canarySource,
+    ...(opts.canaryAdvisory !== undefined ? { canaryAdvisory: opts.canaryAdvisory } : {}),
     plan: { perArm: plan.perArm, uniquePerBot: plan.uniquePerBot, totalGames: plan.totalGames, estCoreSeconds: plan.estCoreSeconds },
-    default: { hash: vectorHash({}), spec: 'heuristic2', games: gamesOf('default') },
+    default: { hash: vectorHash({}), spec: 'heuristic2', games: defaultGames },
     candidates: reports,
     accepted,
     summary,

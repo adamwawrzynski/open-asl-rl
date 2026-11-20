@@ -61,4 +61,35 @@ describe('the validation report', () => {
     const f = fileOf([report(1, 'aaaa1111bbbb2222', passing)]);
     expect(renderValidationReport(f)).toBe(renderValidationReport(f));
   });
+
+  it('[TUN-007] states the noise of V4 (no tolerance, 200 games)', () => {
+    const md = renderValidationReport(fileOf([report(1, 'aaaa1111bbbb2222', passing)]));
+    expect(md).toMatch(/V4[^\n]*standard error|standard error[^\n]*V4/i);
+    expect(md).toMatch(/about half/i);
+  });
+
+  it('[TUN-007] shows the failed, capped and error counts of the default in the result section', () => {
+    const f = fileOf([report(1, 'aaaa1111bbbb2222', passing)]);
+    f.default.games = { planned: 2040, failed: 2, capped: 1, swallowedErrors: 0 };
+    const md = renderValidationReport(f);
+    const result = md.slice(md.indexOf('## Result'), md.indexOf('## Protocol'));
+    expect(result).toMatch(/default[^\n]*2 failed[^\n]*1 capped/i);
+  });
+
+  it('[TUN-007] an incomplete candidate says "insufficient data (rerun the same --out)"', () => {
+    const v = evaluateCandidate(evidence({ defaultFailed: 1 }), { seed: 'd', resamples: 300 });
+    const md = renderValidationReport(fileOf([report(1, 'aaaa1111bbbb2222', v)]));
+    expect(md).toMatch(/rerun the same --out/);
+    expect(md).toMatch(/no accepted improvement/);
+  });
+
+  it('[TUN-007] prints the advisory canary comparison and says it does not gate acceptance', () => {
+    const f = fileOf([report(1, 'aaaa1111bbbb2222', passing)]);
+    f.canaryAdvisory = { source: '/runs/vspass', derived: ['sk-s7', 'lma-2'], onlyDerived: ['sk-s7'], onlyUsed: ['demo-armor'] };
+    const md = renderValidationReport(f);
+    expect(md).toMatch(/advisory/i);
+    expect(md).toContain('/runs/vspass');
+    expect(md).toContain('sk-s7');
+    expect(md).toContain('demo-armor');
+  });
 });

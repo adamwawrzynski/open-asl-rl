@@ -54,6 +54,9 @@ export function evidence(over: Partial<CandidateEvidence> = {}): CandidateEviden
     v6: arm({ scenarios: RATED_SCENARIOS, seeds: 10, up: 10, down: 10 }),
     canaries: CANARIES,
     swallowedErrors: 0,
+    defaultFailed: 0,
+    defaultCapped: 0,
+    candidateFailed: 0,
     cappedGames: 0,
     ...over,
   };

@@ -78,3 +78,17 @@ export function readCanaryGames(dir: string, defaultHash: string): CanaryGame[] 
   }
   return out;
 }
+
+/** The advisory comparison of the canaries in use with a list derived from data. */
+export interface CanaryAdvisory {
+  derived: string[];
+  /** In the derived list but not in the list in use. */
+  onlyDerived: string[];
+  /** In the list in use but not in the derived list. */
+  onlyUsed: string[];
+}
+
+/** Compares the list in use (pre-registered or given) with the derived one. Informative only: it never changes the list in use. */
+export function compareCanaries(used: readonly string[], derived: readonly string[]): CanaryAdvisory {
+  return { derived: [...derived], onlyDerived: derived.filter((d) => !used.includes(d)), onlyUsed: used.filter((u) => !derived.includes(u)) };
+}

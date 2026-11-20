@@ -64,6 +64,19 @@ export function estimateCoreSeconds(games: number): number {
   return (games * CALIBRATION_CORE_SECONDS) / CALIBRATION_GAMES;
 }
 
+/**
+ * The survey's timings (25 scenarios: 2.5 s per game against pass, 2.9 s against random, 3.6 s against a live H2 defender,
+ * the three long scenarios included) applied to this validation give about 31 000 core-seconds for the default and 3
+ * candidates (9660 games). It is scaled by the number of games of a plan.
+ */
+export const SURVEY_CORE_SECONDS = 31000;
+export const SURVEY_GAMES = 9660;
+
+/** Core-seconds of `games` games at the survey-based 31 000 core-seconds per 9660 games (about 3.2 per game). */
+export function estimateSurveyCoreSeconds(games: number): number {
+  return (games * SURVEY_CORE_SECONDS) / SURVEY_GAMES;
+}
+
 export interface PlanBot {
   /** `default`, or the parameter hash of the candidate. */
   label: string;
@@ -85,7 +98,10 @@ export interface Plan {
   uniquePerBot: Record<string, number>;
   /** Games of one bot in each arm (before sharing). */
   perArm: Record<ArmId, number>;
+  /** Core-seconds at the calibration's rate: a floor (its game mix has none of the long scenarios). */
   estCoreSeconds: number;
+  /** Core-seconds scaled from the survey's timings, which include the long scenarios. */
+  surveyCoreSeconds: number;
   /** The tasks of one bot in one arm, in expansion order. */
   armTasks(bot: string, arm: ArmId): GauntletTask[];
 }
@@ -157,6 +173,7 @@ export function buildPlan(o: PlanOptions): Plan {
     uniquePerBot,
     perArm,
     estCoreSeconds: estimateCoreSeconds(games.length),
+    surveyCoreSeconds: estimateSurveyCoreSeconds(games.length),
     armTasks: (bot, arm) => {
       const got = tasks.get(`${bot}|${arm}`);
       if (got === undefined) throw new Error(`no games planned for ${bot} in ${arm}`);
@@ -182,10 +199,8 @@ export function formatPlan(plan: Plan, workers: number): string {
   for (const bot of plan.bots) lines.push(`  ${bot.label === 'default' ? 'default (heuristic2)' : bot.label.slice(0, 12)}  ${plan.uniquePerBot[bot.label]} unique games`);
   lines.push('');
   lines.push(`total: ${plan.totalGames} games`);
-  lines.push(
-    `estimated core-seconds: ${Math.round(plan.estCoreSeconds)} (${CALIBRATION_CORE_SECONDS} core-seconds per ${CALIBRATION_GAMES} games from the calibration); ` +
-      `at ${workers} workers and perfect parallelism at least ${hours(plan.estCoreSeconds, workers)}`,
-  );
-  lines.push('the estimate is a lower bound: the calibration mix has none of the long scenarios (sk-s34, sk-s36, sk-s28), which V1 and V4 include, and games against pass or random and as defender cost differently');
+  lines.push(`estimated core-seconds, survey timings (long scenarios included, scaled from ${SURVEY_CORE_SECONDS} core-seconds for ${SURVEY_GAMES} games): ${Math.round(plan.surveyCoreSeconds)}; at ${workers} workers and perfect parallelism ${hours(plan.surveyCoreSeconds, workers)}, expect more with overhead`);
+  lines.push(`estimated core-seconds, calibration rate (${CALIBRATION_CORE_SECONDS} core-seconds per ${CALIBRATION_GAMES} games): ${Math.round(plan.estCoreSeconds)}; at ${workers} workers ${hours(plan.estCoreSeconds, workers)}. This one is only a floor: the calibration game mix has none of the long scenarios (sk-s34, sk-s36, sk-s28), which V1 and V4 include, and games against pass or random and as defender cost differently`);
+  lines.push('both are estimates: time a 20-game probe (for example "arena run" of 20 games with the same --record) before committing the full run');
   return `${lines.join('\n')}\n`;
 }

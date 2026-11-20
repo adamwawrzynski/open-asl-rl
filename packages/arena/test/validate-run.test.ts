@@ -319,6 +319,55 @@ describe('orchestration', () => {
     expect(v.candidates[0]!.verdicts.v5.verdict).toBe('fail');
   }, TIMEOUT);
 
+  it('[TUN-007] a failed game of the default withholds acceptance and is visible in the result', async () => {
+    let failOnce = true;
+    const base = world({ good: cand(1, GOOD).spec, loser: '' });
+    const flaky: Script = (g) => (failOnce && g.attacker === 'heuristic2' && g.defender === 'pass' && g.scenario === 'sk-s7' && g.seed === 'val-0' && !g.mirror ? { fail: true } : base(g));
+    const v1 = await runValidation(optionsOf({ candidates: [cand(1, GOOD)] }), depsOf(stubPool(flaky)));
+    expect(v1.default.games.failed).toBe(1);
+    expect(v1.candidates[0]!.verdicts.completeness).toMatchObject({ complete: false, defaultFailed: 1 });
+    expect(v1.candidates[0]!.verdict).toBe('insufficient data');
+    expect(v1.candidates[0]!.accepted).toBe(false);
+    expect(v1.accepted).toEqual([]);
+
+    // the same --out again plays the missing game and the candidate is accepted
+    failOnce = false;
+    const pool2 = stubPool(flaky);
+    const v2 = await runValidation(optionsOf({ candidates: [cand(1, GOOD)] }), depsOf(pool2));
+    expect(pool2.log.played).toHaveLength(1);
+    expect(v2.default.games.failed).toBe(0);
+    expect(v2.candidates[0]!.accepted).toBe(true);
+  }, TIMEOUT);
+
+  it('[TUN-007] V5 win-rate arm: a candidate that loses about 0.08 as defender fails V5, one equal to the default passes it', async () => {
+    const base = world({ good: '', loser: '' });
+    // a variant defender lets the default attacker win more often (0.38 against the default 0.30)
+    const weakDefender: Script = (g) => (isVariant(g.defender) && g.attacker === 'heuristic2' ? { winner: g.u < 0.38 ? 'attacker' : 'defender' } : base(g));
+    const v = await runValidation(optionsOf({ candidates: [cand(1, GOOD)], seeds: { v1: 1, v2: 1, v3: 1, v4: 1, v5: 10, v6: 1 } }), depsOf(stubPool(weakDefender)));
+    const r5 = v.candidates[0]!.verdicts.v5;
+    expect(r5.games).toBe(500);
+    expect(r5.diff).toBeLessThan(-0.05);
+    expect(r5.verdict).toBe('fail');
+    expect(r5.reason).toMatch(/win rate/);
+  }, TIMEOUT);
+
+  it('[TUN-007] a rerun of the same --out with another --max-steps or --record is refused before any game', async () => {
+    await runValidation(optionsOf({ seeds: SMALL_SEEDS }), depsOf(stubPool(world({ good: '', loser: '' }))));
+    const pool = stubPool(world({ good: '', loser: '' }));
+    await expect(runValidation(optionsOf({ seeds: SMALL_SEEDS, maxSteps: 2000 }), depsOf(pool))).rejects.toThrow(/max-steps/);
+    await expect(runValidation(optionsOf({ seeds: SMALL_SEEDS, record: 'trajectory' }), depsOf(pool))).rejects.toThrow(/record/);
+    expect(pool.log.calls).toHaveLength(0);
+    // the same settings resume fine
+    await expect(runValidation(optionsOf({ seeds: SMALL_SEEDS }), depsOf(pool))).resolves.toBeDefined();
+  });
+
+  it('[TUN-007] the advisory canary comparison is recorded in validation.json and never changes the canaries used', async () => {
+    const advisory = { source: '/runs/vspass', derived: ['sk-s7', 'lma-2'], onlyDerived: ['sk-s7'], onlyUsed: ['demo-armor', 'sk-s8'] };
+    const v = await runValidation(optionsOf({ seeds: SMALL_SEEDS, canaryAdvisory: advisory }), depsOf(stubPool(world({ good: '', loser: '' }))));
+    expect(v.canaryAdvisory).toEqual(advisory);
+    expect(v.canaries).toEqual(CANARIES);
+  });
+
   it('[TUN-007] equal candidates are validated once; the default vector is the registry bot', async () => {
     const pool = stubPool(world({ good: '', loser: '' }));
     const v = await runValidation(optionsOf({ seeds: SMALL_SEEDS, candidates: [cand(1, GOOD), cand(2, GOOD)] }), depsOf(pool));

@@ -255,6 +255,21 @@ export interface CandidateEvidence {
   swallowedErrors: number;
   /** Candidate games that hit the step cap (all arms): V6 requires none. */
   cappedGames: number;
+  /** Games of the DEFAULT without a record (failed, crashed, watchdog-killed). They are non-wins on the baseline side of every pair. */
+  defaultFailed: number;
+  /** Games of the default that hit the step cap. */
+  defaultCapped: number;
+  /** Games of the candidate without a record. */
+  candidateFailed: number;
+}
+
+/** Whether every game of the default and of the candidate ended with a record and no cap; acceptance needs it. */
+export interface Completeness {
+  complete: boolean;
+  defaultFailed: number;
+  defaultCapped: number;
+  candidateFailed: number;
+  reason: string;
 }
 
 export interface EvaluateOptions {
@@ -270,6 +285,7 @@ export interface CandidateVerdict {
   v4: V4Result;
   v5: V5Result;
   v6: V6Result;
+  completeness: Completeness;
   verdict: Overall;
   accepted: boolean;
 }
@@ -334,6 +350,19 @@ export function evaluateCandidate(e: CandidateEvidence, opts: EvaluateOptions): 
   const v4 = verdictV4(a4.stats, a4.rows);
   const v5 = verdictV5(a5.stats, metric(a5.matched, (m) => m.ownCvpLost), metric(a5.matched, (m) => m.enemyBrokenEnd));
   const v6 = verdictV6(a6.stats, { swallowedErrors: e.swallowedErrors, capped: e.cappedGames });
-  const verdict = overallVerdict([v1, v2, v3, v4, v5, v6].map((v) => v.verdict));
-  return { v1, v2, v3, v4, v5, v6, verdict, accepted: verdict === 'accepted' };
+  const incomplete = e.defaultFailed + e.defaultCapped + e.candidateFailed;
+  const completeness: Completeness = {
+    complete: incomplete === 0,
+    defaultFailed: e.defaultFailed,
+    defaultCapped: e.defaultCapped,
+    candidateFailed: e.candidateFailed,
+    reason:
+      incomplete === 0
+        ? 'every game of the default and of the candidate ended with a record and no cap'
+        : `insufficient data (rerun the same --out): ${e.defaultFailed} failed and ${e.defaultCapped} capped game(s) of the default, ${e.candidateFailed} failed game(s) of the candidate; a failed or capped game of the default is a non-win on the baseline side and would favour acceptance`,
+  };
+  const checked = overallVerdict([v1, v2, v3, v4, v5, v6].map((v) => v.verdict));
+  // A reject stays a reject (a missing baseline game only favours acceptance); acceptance needs complete games.
+  const verdict: Overall = checked === 'accepted' && !completeness.complete ? 'insufficient data' : checked;
+  return { v1, v2, v3, v4, v5, v6, completeness, verdict, accepted: verdict === 'accepted' };
 }

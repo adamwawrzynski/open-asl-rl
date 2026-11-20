@@ -20,7 +20,29 @@ describe('V5 measures from a replayed record', () => {
   });
 });
 
+describe('the replay must reproduce the record', () => {
+  it('[TUN-007] a record whose winner the replay does not reproduce is refused', () => {
+    const rec = fakeRecord({ scenarioId: 'sk-s7', bots: { am: 'a', ge: 'b' }, winner: 'am' }); // result says am won, the replay of no action has no result
+    expect(() => measureRecord(rec)).toThrow(/winner|result/);
+  });
+
+  it('[TUN-007] a record whose step count is not its number of actions is refused', () => {
+    const rec = { ...fakeRecord({ scenarioId: 'sk-s7', bots: { am: 'a', ge: 'b' }, capped: true }), steps: 3 };
+    expect(() => measureRecord(rec)).toThrow(/steps/);
+  });
+});
+
 describe('measures of a final state', () => {
+  it('[TUN-007] casualty VP is the sum of the side\'s own ledger, not the other side\'s', () => {
+    const game = newGame(scenarioById('sk-s7')!, 'val-0', { los: 'grid' });
+    const line = (side: string, vp: number) => ({ unit: 'x', side, kind: 'eliminated', defId: 'd', vp, turn: 1, phase: 'p', reason: 'r' });
+    const final = produce(game.state, (draft) => {
+      draft.ext['sk1.casualties'] = [line('ge', 3), line('ge', 2), line('am', 1)];
+    });
+    const m = measureFinalState(final, game.engine.env(final), startingUnits(game.state, game.engine.env(game.state)));
+    expect(m.cvpLost).toEqual({ am: 1, ge: 5 });
+  });
+
   const game = newGame(scenarioById('sk-s7')!, 'val-0', { los: 'grid' });
   const env0 = game.engine.env(game.state);
   const units0 = startingUnits(game.state, env0);

@@ -47,7 +47,7 @@ export function measureFinalState(final: GameState, env: QueryEnv, units0: Recor
   return { cvpLost, brokenEnd };
 }
 
-/** Replays a record's actions on the current rules and measures the final state (also of a capped game). Throws when the record cannot be replayed. */
+/** Replays a record's actions on the current rules and measures the final state (also of a capped game). Throws when the record cannot be replayed or the replay does not reproduce its winner and step count. */
 export function measureRecord(rec: GameRecord): GameMeasures {
   const base = scenarioById(rec.scenarioId);
   if (!base) throw new Error(`unknown scenario ${rec.scenarioId}`);
@@ -61,6 +61,14 @@ export function measureRecord(rec: GameRecord): GameMeasures {
     } catch (e) {
       throw new Error(`record ${rec.key}: action ${i} rejected at seq ${state.seq}: ${(e as Error).message}`);
     }
+  }
+  // The replay must be the game that was played: same number of actions, same outcome. Anything else means the record
+  // and the current rules disagree, and the measures would describe another game.
+  if (rec.steps !== rec.actions.length) throw new Error(`record ${rec.key}: steps is ${rec.steps} but it holds ${rec.actions.length} actions`);
+  const recorded = rec.result?.winner ?? null;
+  const replayed = state.result?.winner ?? null;
+  if ((rec.result === null) !== (state.result === null) || recorded !== replayed) {
+    throw new Error(`record ${rec.key}: the replay ends with result ${JSON.stringify(state.result)} (winner ${String(replayed)}), the record says ${JSON.stringify(rec.result)} (winner ${String(recorded)}): the rules changed or the record is damaged`);
   }
   return measureFinalState(state, game.engine.env(state), units0);
 }

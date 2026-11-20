@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RotatingWriter } from '../src/pool';
-import { canaryGamesFromRecords, deriveCanaries, readCanaryGames, type CanaryGame } from '../src/validate/canary';
+import { canaryGamesFromRecords, compareCanaries, deriveCanaries, readCanaryGames, type CanaryGame } from '../src/validate/canary';
 import { fakeRecord } from './fixtures';
 
 const games = (scenario: string, wins: number, total: number, mirror = false, firstSeed = 0): CanaryGame[] =>
@@ -84,5 +84,12 @@ describe('canary games from a records directory', () => {
 
   it('[TUN-007] a directory without game files is an error, not an empty canary list', () => {
     expect(() => readCanaryGames(dir, DEFAULT_HASH)).toThrow(/no game records/);
+  });
+});
+
+describe('canary advisory comparison', () => {
+  it('[TUN-007] lists what only the derived list has and what only the pre-registered list has', () => {
+    expect(compareCanaries(['a', 'b', 'c'], ['b', 'c', 'd'])).toEqual({ derived: ['b', 'c', 'd'], onlyDerived: ['d'], onlyUsed: ['a'] });
+    expect(compareCanaries(['a'], ['a'])).toEqual({ derived: ['a'], onlyDerived: [], onlyUsed: [] });
   });
 });

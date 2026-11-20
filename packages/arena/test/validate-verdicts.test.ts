@@ -219,6 +219,29 @@ describe('evaluateCandidate on synthetic results', () => {
     expect(evaluateCandidate(evidence({ cappedGames: 1 }), { seed: 's' }).accepted).toBe(false);
   });
 
+  it('[TUN-007] a failed game of the DEFAULT withholds acceptance: "insufficient data (rerun the same --out)"', () => {
+    const r = evaluateCandidate(evidence({ defaultFailed: 1 }), { seed: 'x' });
+    expect(r.v1.verdict).toBe('pass');
+    expect(r.verdict).toBe('insufficient data');
+    expect(r.accepted).toBe(false);
+    expect(r.completeness).toMatchObject({ complete: false, defaultFailed: 1, defaultCapped: 0, candidateFailed: 0 });
+    expect(r.completeness.reason).toMatch(/rerun the same --out/);
+  });
+
+  it('[TUN-007] a capped game of the default, or a failed game of the candidate, also withholds acceptance', () => {
+    expect(evaluateCandidate(evidence({ defaultCapped: 1 }), { seed: 'x' }).verdict).toBe('insufficient data');
+    const r = evaluateCandidate(evidence({ candidateFailed: 2 }), { seed: 'x' });
+    expect(r.verdict).toBe('insufficient data');
+    expect(r.accepted).toBe(false);
+    expect(r.completeness.candidateFailed).toBe(2);
+  });
+
+  it('[TUN-007] complete games leave the verdict alone, and a reject stays a reject', () => {
+    expect(evaluateCandidate(evidence(), { seed: 'x' }).completeness).toMatchObject({ complete: true });
+    const bad = evaluateCandidate(evidence({ defaultFailed: 3, v3: arm({ scenarios: CANARIES, seeds: 10, lose: { 'lma-2': 4 } }) }), { seed: 'x' });
+    expect(bad.verdict).toBe('rejected');
+  });
+
   it('[TUN-007] the bootstrap is seeded: the same seed gives the same intervals', () => {
     const a = evaluateCandidate(evidence(), { seed: 'x' });
     const b = evaluateCandidate(evidence(), { seed: 'x' });

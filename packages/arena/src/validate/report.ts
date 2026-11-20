@@ -55,6 +55,7 @@ function candidateSection(c: CandidateReport, thresholds: ValidationFile['config
       `casualty VP lost ${f(v.v5.ownCvp.cand, 3)} against ${f(v.v5.ownCvp.def, 3)}; enemy units broken at the end ${f(v.v5.enemyBroken.cand, 3)} against ${f(v.v5.enemyBroken.def, 3)}; defender win-rate difference ${sign(v.v5.diff)}, interval [${f(v.v5.ciLo)}, ${f(v.v5.ciHi)}].`,
   );
   out.push('');
+  if (!v.completeness.complete) out.push(`Completeness: ${v.completeness.reason}.`, '');
   out.push(`Games of this vector: ${c.games.planned} unique, ${c.games.failed} failed (counted as non-wins), ${c.games.capped} capped (non-wins), ${c.games.swallowedErrors} swallowed errors.`);
   out.push('');
   if (c.genes.length > 0) {
@@ -89,6 +90,9 @@ export function renderValidationReport(v: ValidationFile): string {
     out.push('**no accepted improvement.** The numbers of every candidate are below.');
   }
   out.push('');
+  const dg = v.default.games;
+  out.push(`Default vector: ${dg.planned} unique games, ${dg.failed} failed, ${dg.capped} capped, ${dg.swallowedErrors} swallowed errors. A candidate is accepted only when the games of the default and of the candidate all ended with a record and no cap; otherwise it is "insufficient data (rerun the same --out)".`);
+  out.push('');
   out.push(...table(['Candidate', 'Hash', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'Overall'], v.candidates.map((c) => [c.rank, `\`${short(c.hash)}\``, mark(c.verdicts.v1.verdict), mark(c.verdicts.v2.verdict), mark(c.verdicts.v3.verdict), mark(c.verdicts.v4.verdict), mark(c.verdicts.v5.verdict), mark(c.verdicts.v6.verdict), c.verdict])));
   out.push('');
   out.push('## Protocol');
@@ -114,6 +118,11 @@ export function renderValidationReport(v: ValidationFile): string {
   );
   out.push('');
   out.push(`Canary scenarios (${v.canaries.length}; source: ${v.canarySource}): ${v.canaries.map((c) => `\`${c}\``).join(', ')}.`);
+  if (v.canaryAdvisory !== undefined) {
+    const a = v.canaryAdvisory;
+    out.push('');
+    out.push(`Advisory only (never gates acceptance): a list derived from the default's games in \`${a.source}\` has ${a.derived.length} scenarios (${a.derived.join(', ') || 'none'}); only in the derived list: ${a.onlyDerived.join(', ') || 'none'}; only in the list in use: ${a.onlyUsed.join(', ') || 'none'}.`);
+  }
   out.push('');
   out.push('## Candidates');
   out.push('');
@@ -122,7 +131,8 @@ export function renderValidationReport(v: ValidationFile): string {
   out.push('');
   out.push('The points where TUN-007 leaves a choice, and how this validation decided them:');
   out.push('');
-  out.push('- V1 and V4 face the frozen default H2 defender; V2 and V3 face `pass`; V6 faces `random`. V4 uses the win rate of the attacker against the default H2 defender with no tolerance (not worse than the default).');
+  out.push('- V1 and V4 face the frozen default H2 defender; V2 and V3 face `pass`; V6 faces `random`. V4 uses the win rate of the attacker against the default H2 defender with no tolerance (not worse than the default). Noise of V4: at 200 games the standard error of a paired win-rate difference is about 0.03 to 0.05, so a candidate whose true V4 effect is zero fails V4 about half the time; the rule was pre-registered and is not relaxed after seeing data.');
+  out.push('- The canary scenarios are the 16 of the survey, fixed before any candidate result; a list derived from 10 games is not stable and only for comparison.');
   out.push(`- V3: the canaries are played against \`pass\` with the same seeds as V2 (10 seeds, plain and mirrored: 20 games each).`);
   out.push(`- V5: the tuned bot is the defender against the default H2 attacker; "casualty VP" is the VP the defender lost per game (lower is better), "enemy broken-unit count" the attacker units broken at the end of the game (higher is better for the defender); both are read from the replayed final state.`);
   out.push(`- V6: the requirement names no game count: ${t.v6.minGames} games. "Zero swallowed errors" and "no capped game" are judged over all games of the candidate, not only the V6 games; swallowed errors are counted per game, so an error of the opponent in the same game is counted too.`);

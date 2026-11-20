@@ -12,9 +12,12 @@ import {
   assertSeedPrefix,
   buildPlan,
   estimateCoreSeconds,
+  estimateSurveyCoreSeconds,
+  SURVEY_CORE_SECONDS,
+  SURVEY_GAMES,
   formatPlan,
 } from '../src/validate/plan';
-import { RATED_SCENARIOS } from '../src/validate/scenarios';
+import { RATED_SCENARIOS, SURVEY_CANARIES } from '../src/validate/scenarios';
 
 const CANARIES = ['demo-armor', 'lma-2', 'sk-s34', 'sk-s36']; // two of them held-out, as in the survey's list of 16
 const A = { wKill: 2 };
@@ -29,6 +32,13 @@ describe('rated scenarios', () => {
     expect(RATED_SCENARIOS).not.toContain('lma-5');
     expect(RATED_SCENARIOS).not.toContain('sk-s32');
     for (const id of HELD_OUT_SCENARIOS) expect(RATED_SCENARIOS).toContain(id);
+  });
+});
+
+describe('the pre-registered canaries', () => {
+  it('[TUN-007] are the 16 scenarios of the survey (default 10/10 vs pass), all rated', () => {
+    expect([...SURVEY_CANARIES]).toEqual(['demo-armor', 'demo-gun-line', 'demo-jungle', 'demo-pacific', 'lma-2', 'lma-6', 'lma-7', 'lma-8', 'lma-9', 'sk-s8', 'sk-s17', 'sk-s18', 'sk-s19', 'sk-s29', 'sk-s34', 'sk-s36']);
+    for (const id of SURVEY_CANARIES) expect(RATED_SCENARIOS).toContain(id);
   });
 });
 
@@ -138,7 +148,20 @@ describe('estimate', () => {
     expect(text).toMatch(/core-seconds/);
     expect(text).toMatch(/default/);
     expect(text).toContain(cand(A).hash.slice(0, 12));
-    expect(text).toMatch(/lower bound|at least/i); // the estimate does not cover the long scenarios
+    expect(text).toMatch(/floor/i); // the calibration estimate does not cover the long scenarios
+    expect(text).toMatch(/survey/i);
+    expect(text).toContain(String(Math.round((plan.totalGames * SURVEY_CORE_SECONDS) / SURVEY_GAMES)));
+    expect(text).toMatch(/20-game probe/);
+  });
+
+  it('[TUN-007] the survey estimate scales 31k core-seconds for 3 candidates (9660 games) by the games of the plan', () => {
+    expect(SURVEY_CORE_SECONDS).toBe(31000);
+    expect(SURVEY_GAMES).toBe(9660);
+    expect(estimateSurveyCoreSeconds(9660)).toBeCloseTo(31000, 9);
+    expect(estimateSurveyCoreSeconds(4830)).toBeCloseTo(15500, 9);
+    const plan = buildPlan({ prefix: 'val', candidates: [cand(A)], canaries: CANARIES });
+    expect(plan.surveyCoreSeconds).toBeCloseTo(estimateSurveyCoreSeconds(plan.totalGames), 9);
+    expect(plan.surveyCoreSeconds).toBeGreaterThan(plan.estCoreSeconds);
   });
 
   it('[TUN-007] with 3 candidates and 16 canaries the default plays 2040 unique games and each candidate 2540', () => {
