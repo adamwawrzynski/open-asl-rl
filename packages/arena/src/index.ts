@@ -13,3 +13,4 @@ export * from './variant';
 export * from './attacker';
 export * from './gauntlet';
 export * from './diagnostics';
+export * from './tune/cmaes';
