@@ -16,15 +16,15 @@
 
 ## 3b. Second gate (user consented on 2026-11-20 to one repetition with the richer evaluation)
 
-- [ ] 3b.1 Write failing tests for the evaluation of EVL-001 (terms P, M, A, weights, antisymmetry, retained `evaluateProgress`, no target hexes) [EVL-001, EVL-002]
-- [ ] 3b.2 Implement `evaluate` (v2) and keep the first version as `evaluateProgress` in `search/eval.ts`; commit BEFORE any new gate record is generated
-- [ ] 3b.3 Write failing tests: cluster bootstrap over (scenario, seed) in the gate statistics, `seed` in the row schema [EVL-003]; extend the replay extractor to emit `seed`
+- [x] 3b.1 Write failing tests for the evaluation of EVL-001 (terms P, M, A, weights, antisymmetry, retained `evaluateProgress`, no target hexes) [EVL-001, EVL-002]
+- [x] 3b.2 Implement `evaluate` (v2) and keep the first version as `evaluateProgress` in `search/eval.ts`; commit BEFORE any new gate record is generated
+- [x] 3b.3 Write failing tests: cluster bootstrap over (scenario, seed) in the gate statistics, `seed` in the row schema [EVL-003]; extend the replay extractor to emit `seed`
 - [ ] 3b.4 After the R2b campaign and the matrix run have finished: play fresh records of decided bots (`heuristic`, `heuristic2` pairs, 14 scenarios, seed prefix `gate`, at least 12 seeds per scenario, `--record actions`, grid), replay them, run the gate; write the result into `experiments/M1-r3-eval-gate.md`; if it fails, stop for good
 
 ## 4. Simulator and search core
 
-- [ ] 4.1 Write failing tests `search-sim.test.ts`: rollout from a view with its own dice, truncation at the end of own and opponent Player Turns, fresh H2 policy per rollout, common random numbers across presets, reproducibility [SRC-002, SRC-003]
-- [ ] 4.2 Implement `search/sim.ts` and the seed derivation; microbenchmark `redactState` and H2 plan cost per decision in sk-s7 and sk-s35 (results to the calibration notes)
+- [ ] 4.1 Write failing tests `search-sim.test.ts`: rollout from a view with its own dice, truncation at the end of own and opponent Player Turns, fresh H2 policy per rollout, common random numbers across presets, reproducibility, cooperative time-slicing (async yield between actions, same decisions for slice lengths 30 ms and none, abort at a yield) [SRC-002, SRC-003, SRC-009]
+- [ ] 4.2 Implement `search/sim.ts` and the seed derivation, with the cooperative time-slicing of SRC-009; microbenchmark `redactState` and H2 plan cost per decision in sk-s7 and sk-s35 (results to the calibration notes)
 - [ ] 4.3 Write failing tests for UCB1 over presets with a scripted evaluator (picks the best, each tried once first, exact `sims` rollouts, `sims` 0 degenerates, `sims` below the preset count rejected) [SRC-002, SRC-005]
 - [ ] 4.4 Implement `search/ucb.ts` (pure, seeded) and the depth-2 extension
 
@@ -32,8 +32,8 @@
 
 - [ ] 5.1 Write failing tests `greedy2.test.ts`: K = 1 equals H2 on a recorded game, tie order, candidate value spread counter [SRC-004]
 - [ ] 5.2 Implement `greedy2` (`search/greedy.ts`)
-- [ ] 5.3 Write failing tests `mcts2.test.ts`: degenerate cases equal H2, one search per own Player Turn, exact budget, defender seat completes a game [SRC-005, SRC-006]
-- [ ] 5.4 Implement `mcts2` (`search/mcts.ts`), hidden-information/excluded fallback (SRC-001 fallback test on lma-2), `describe()` with all configuration and the statistics counters and hook; the constant default configurations (SRC-008) with a defaults test, tests for hash coverage and statistics not changing play [SRC-001, SRC-007, SRC-008]
+- [ ] 5.3 Write failing tests `mcts2.test.ts` (including SRC-009: factory, `searchesIn`, same action with any slice length, abort at a yield): degenerate cases equal H2, one search per own Player Turn, exact budget, defender seat completes a game [SRC-005, SRC-006]
+- [ ] 5.4 Implement `mcts2` (`search/mcts.ts`), hidden-information/excluded fallback (SRC-001 fallback test on lma-2), exports `makeMcts2Bot` and `searchesIn` (SRC-009), `describe()` with all configuration and the statistics counters and hook; the constant default configurations (SRC-008) with a defaults test, tests for hash coverage and statistics not changing play [SRC-001, SRC-007, SRC-008]
 
 ## 6. Arena support (SEA-001, SEA-002)
 
@@ -56,10 +56,10 @@
 
 - [ ] 9.1 In the fork register only `mcts2` (default `sims` = the validated primary budget), listed after `heuristic2-t0` (and `heuristic2-t1` if it exists) and before `heuristic2-v20`, with failing identity tests first, including that `greedy2` is not registered (id, name, version, parameters, hash differs from `heuristic2`); no logic edits [SEA-006]
 - [ ] 9.2a Write a failing test that the report generator lists `mcts2` at each budget as its own row with core-seconds per game and the rating-versus-compute table [SEA-005]
-- [ ] 9.2 Leaderboard run (also when nothing was accepted) with `random, pass, heuristic, heuristic2, heuristic2-t1 (when it exists), greedy2, mcts2 at the calibrated grid (8, 32, 128 unless SEA-003 reduced it)` at the validation pin (search bots through arena specs, no pin bump); report in `reports/` with the rating-versus-core-seconds table [SEA-005]
+- [ ] 9.2 Leaderboard run (also when nothing was accepted) with `random, pass, heuristic, heuristic2, heuristic2-t1 (when it exists), greedy2, mcts2 at the calibrated grid (8, 32, 128 unless SEA-003 reduced it; a reduced grid always contains the primary budget)` at the validation pin (search bots through arena specs, no pin bump); report in `reports/` with the rating-versus-core-seconds table [SEA-005]
 
 ## 10. Verify
 
 - [ ] 10.1 `pnpm test` and `pnpm typecheck` in the RL repo; `pnpm --filter @asl/bots test` plus bots and web typecheck in the fork, all green
-- [ ] 10.2 Requirement coverage: every ID of this change (EVL-001..003, SRC-001..008, SEA-001..006) appears in at least one test title; reuse `scripts/check-requirement-coverage.mjs` from the R2b change (extended to the new ID prefixes); run it
+- [ ] 10.2 Requirement coverage: every ID of this change (EVL-001..003, SRC-001..009, SEA-001..006) appears in at least one test title; reuse `scripts/check-requirement-coverage.mjs` from the R2b change (extended to the new ID prefixes); run it
 - [ ] 10.3 Commit locally on the two branches with explicit staging; the user pushes (no push or PR step)

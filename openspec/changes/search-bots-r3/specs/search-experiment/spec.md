@@ -82,7 +82,7 @@ win rate. Other budgets are exploratory and never grant acceptance. If the prima
 
 ### Requirement: SEA-005 — Leaderboard rows and strength-versus-compute
 A leaderboard run, played at the engine pin of SEA-006 (search bots are reached through arena specs, so no registry change and no pin bump is needed for it), SHALL rate, with the arena's Bradley-Terry rating, the bots `random, pass, heuristic, heuristic2`, `heuristic2-t1` when it exists, `greedy2` and
-`mcts2` at 8, 32 and 128 simulations (or the calibrated grid of SEA-003), per scenario and side and overall, and the report SHALL contain a
+`mcts2` at 8, 32 and 128 simulations (or the calibrated grid of SEA-003, which SHALL always include the primary budget chosen by SEA-003, so that the default application level has a rated row), per scenario and side and overall, and the report SHALL contain a
 table of rating and win rate against the default Heuristic 2 versus core-seconds per game. The ratings of the search budgets SHALL be
 labelled as candidate difficulty levels; fixing the levels themselves is not part of this change.
 
@@ -99,7 +99,7 @@ registry as an entry whose default `sims` equals that primary budget, covered by
 parameters, hash differing from `heuristic2`), listed after `heuristic2-t0` and, when it exists, after `heuristic2-t1` (R2b delivery),
 and before `heuristic2-v20`. `greedy2` is an exploratory arm reachable through arena specs and SHALL NOT be registered by this change.
 Heuristic 2 code, game rules and the application's default opponent SHALL NOT be changed. If validation fails, nothing SHALL be
-registered.
+registered. Application difficulty levels (change `app-search-bots`) are app-side configurations of the delivered bot, each rated by a measured leaderboard row of SEA-005; they are not registrations, grant no acceptance, and the validated primary budget SHALL be among them as the default level.
 
 #### Scenario: Registry after acceptance
 - **WHEN** the registry is read after delivery
