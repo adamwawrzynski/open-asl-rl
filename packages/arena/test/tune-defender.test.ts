@@ -9,7 +9,7 @@ import type { GauntletTask } from '../src/gauntlet';
 import { taskKey, type GameTask } from '../src/play';
 import { RotatingWriter, type PoolOptions, type PoolResult } from '../src/pool';
 import { summarize } from '../src/record';
-import { defaultEvalConfig, type EvalConfig } from '../src/tune/config';
+import { defaultEvalConfig, loadConfig, TRAIN_SCENARIOS, type EvalConfig } from '../src/tune/config';
 import { evaluateGeneration } from '../src/tune/evaluate';
 import { decode, encode, loadSpace, vectorHash, type SearchSpace } from '../src/tune/space';
 import { encodeVariant } from '../src/variant';
@@ -217,5 +217,33 @@ describe('defender search space', () => {
     expect(vectorHash(decoded)).toBe(vectorHash({}));
     expect(vectorHash(decoded)).toBe(note.hash); // the space file's sibling records the base vector hash
     expect(decode(space, encode(space, {}))).toEqual(DEFAULTS); // encode of an empty vector is the base too
+  });
+});
+
+const CONFIG_B_FILE = new URL('../../../experiments/tune/stageB.config.json', import.meta.url);
+const CONFIG_A_FILE = new URL('../../../experiments/tune/stageA.config.json', import.meta.url);
+
+describe('defender config', () => {
+  it('DEF-002: the committed Stage B config loads: the 20 Stage A scenarios, two attacker opponents of weight 0.5 with 10 games, seeds tune-d<generation>', () => {
+    const raw = readFileSync(CONFIG_B_FILE, 'utf8');
+    const cfg = loadConfig(raw);
+    expect(cfg.train).toEqual([...TRAIN_SCENARIOS]);
+    expect(cfg.train).toEqual(JSON.parse(readFileSync(CONFIG_A_FILE, 'utf8')).train);
+    expect(cfg.opponents).toEqual([
+      { spec: 'heuristic2', role: 'attacker', weight: 0.5, gamesPerScenario: 10 },
+      { spec: 'heuristic2-t0', role: 'attacker', weight: 0.5, gamesPerScenario: 10 },
+    ]);
+    expect(cfg.opponents.reduce((sum, o) => sum + o.weight, 0)).toBe(1);
+    expect(cfg.seedBase).toBe('tune-d');
+    expect(cfg.seedPrefix(0)).toBe('tune-d0');
+    expect(cfg.seedPrefix(11)).toBe('tune-d11');
+  });
+
+  it('DEF-002: the Stage B limits equal Stage A (max steps, task timeout) and use 5 workers', () => {
+    const a = loadConfig(readFileSync(CONFIG_A_FILE, 'utf8'));
+    const b = loadConfig(readFileSync(CONFIG_B_FILE, 'utf8'));
+    expect(b.maxSteps).toBe(a.maxSteps);
+    expect(b.taskTimeoutMs).toBe(a.taskTimeoutMs);
+    expect(b.workers).toBe(5);
   });
 });
