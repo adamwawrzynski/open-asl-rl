@@ -11,11 +11,11 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-/** 60 games over two scenarios; winners carry the higher value, so the pooled AUC is 1. */
+/** 60 games over ten scenarios; winners carry the higher value, so the pooled AUC is 1. */
 function rows(): GateRow[] {
   const out: GateRow[] = [];
   for (let i = 0; i < 30; i++) {
-    const scenario = i % 2 === 0 ? 'a' : 'b';
+    const scenario = `s${i % 10}`;
     for (const turn of [2, 4] as const) {
       out.push({ scenario, game: `w${i}`, attackerWon: true, turn, value: 0.5 });
       out.push({ scenario, game: `l${i}`, attackerWon: false, turn, value: -0.5 });
@@ -56,6 +56,14 @@ describe('[EVL-003] arena search-gate', () => {
     expect(out).toContain('FAIL');
     expect(out).toContain('evaluation not predictive');
     expect(existsSync(join(dir, 'gate.json'))).toBe(false);
+  });
+
+  it('lists search-gate after the whole tune-calibrate entry in the usage text', async () => {
+    let out = '';
+    expect(await main(['--help'], { stdout: { write: (s: string) => ((out += s), true) }, stderr: { write: () => true } })).toBe(0);
+    const gateAt = out.indexOf('arena search-gate');
+    expect(gateAt).toBeGreaterThan(out.indexOf('--reaggregate recomputes'));
+    expect(gateAt).toBeGreaterThan(out.indexOf('current code, rewrites it and prints the table.'));
   });
 
   it('refuses a missing --rows, a missing file and malformed rows with exit code 2', async () => {

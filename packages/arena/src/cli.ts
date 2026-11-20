@@ -139,16 +139,17 @@ Commands:
       fails: read gate.pass (the gate also fails with a reason when a default repeat is flagged or there are fewer than 5
       repeats). --out must not already hold calibration games. The campaign wall times are ESTIMATES from a
       single-candidate queue (pessimistic: a campaign queues a whole population).
+      --reaggregate recomputes the aggregate of a finished <dir>/calibration.json from its raw repeats with the
+      current code, rewrites it and prints the table.
 
   arena search-gate --rows <rows.json> [--out <dir>]
       The predictive validity gate of the state evaluation (EVL-003): <rows.json> is an array of
       { scenario, game, attackerWon, turn: 2 | 4, value } (the evaluation of the attacker at the end of Player Turn
       turn of a finished game). Prints a markdown report (pooled AUC over both turns with a seeded 95% bootstrap
-      interval over games, per-turn and per-scenario AUC, verdict) and, with --out, writes gate.json and gate.md
-      there. The gate passes iff the pooled AUC >= 0.65 (and there are at least 50 rows over 2 scenarios).
+      interval over games and the number of resamples used, per-turn and per-scenario AUC, verdict) and, with
+      --out, writes gate.json and gate.md there. The gate passes iff the pooled AUC >= 0.65; with fewer than 50 rows
+      or fewer than 10 scenarios it fails as "too little data (evaluation not predictive)".
       Exit code 0 even when the gate fails: read the verdict ("pass") in the output.
-      --reaggregate recomputes the aggregate of a finished <dir>/calibration.json from its raw repeats with the
-      current code, rewrites it and prints the table.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;

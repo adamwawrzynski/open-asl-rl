@@ -27,11 +27,17 @@ export interface GateOptions {
 
 export interface GateResult {
   pooledAuc: number;
-  /** 95% percentile bootstrap interval of the pooled AUC over games; [NaN, NaN] when it cannot be formed. */
+  /**
+   * 95% percentile bootstrap interval of the pooled AUC over games; [NaN, NaN] when it cannot be formed or when more
+   * than 5% of the resamples were dropped as single-class (the interval would be conditioned on both classes).
+   */
   pooledAucCi: [number, number];
+  /** Bootstrap resamples drawn, and the ones that held both classes (the others have no AUC and are dropped). */
+  bootstrapResamples: number;
+  bootstrapUsed: number;
   perTurn: { turn: number; auc: number; n: number }[];
-  /** `n` counts rows (observations), `wins` and `losses` the rows with the attacker winning or losing. */
-  perScenario: { scenario: string; auc: number; n: number; wins: number; losses: number }[];
+  /** `games` counts distinct games; `n` counts rows (observations), `wins` and `losses` the rows with the attacker winning or losing. */
+  perScenario: { scenario: string; auc: number; games: number; n: number; wins: number; losses: number }[];
   threshold: number;
   pass: boolean;
   reason: string;
@@ -39,7 +45,10 @@ export interface GateResult {
 
 export const DEFAULT_THRESHOLD = 0.65;
 export const MIN_ROWS = 50;
-export const MIN_SCENARIOS = 2;
+/** The search set has 14 scenarios; fewer than 10 covered is too little to call the evaluation valid. */
+export const MIN_SCENARIOS = 10;
+/** Largest share of bootstrap resamples that may be dropped as single-class before the interval is withheld. */
+const MAX_DROPPED = 0.05;
 const DEFAULT_RESAMPLES = 1000;
 const DEFAULT_SEED = 1;
 
@@ -98,7 +107,7 @@ function percentile(sorted: number[], q: number): number {
 }
 
 /** Percentile bootstrap (2.5 / 97.5) of the pooled AUC; whole games (all their turns) are resampled. */
-function bootstrapCi(rows: readonly GateRow[], resamples: number, seed: number): [number, number] {
+function bootstrapCi(rows: readonly GateRow[], resamples: number, seed: number): { ci: [number, number]; used: number } {
   const byGame = new Map<string, GateRow[]>();
   for (const r of rows) {
     const key = `${r.scenario}\u0000${r.game}`;
@@ -107,7 +116,7 @@ function bootstrapCi(rows: readonly GateRow[], resamples: number, seed: number):
     else byGame.set(key, [r]);
   }
   const games = [...byGame.values()];
-  if (games.length === 0) return [Number.NaN, Number.NaN];
+  if (games.length === 0) return { ci: [Number.NaN, Number.NaN], used: 0 };
   const rand = mulberry32(seed);
   const stats: number[] = [];
   for (let b = 0; b < resamples; b++) {
@@ -116,9 +125,9 @@ function bootstrapCi(rows: readonly GateRow[], resamples: number, seed: number):
     const a = aucOfRows(picked);
     if (!Number.isNaN(a)) stats.push(a);
   }
-  if (stats.length === 0) return [Number.NaN, Number.NaN];
+  if (stats.length === 0 || stats.length < (1 - MAX_DROPPED) * resamples) return { ci: [Number.NaN, Number.NaN], used: stats.length };
   stats.sort((x, y) => x - y);
-  return [percentile(stats, 0.025), percentile(stats, 0.975)];
+  return { ci: [percentile(stats, 0.025), percentile(stats, 0.975)], used: stats.length };
 }
 
 function fmt(x: number): string {
@@ -138,14 +147,16 @@ export function gate(rows: readonly GateRow[], opts: GateOptions = {}): GateResu
   const perScenario = scenarios.map((scenario) => {
     const own = rows.filter((r) => r.scenario === scenario);
     const wins = own.filter((r) => r.attackerWon).length;
-    return { scenario, auc: aucOfRows(own), n: own.length, wins, losses: own.length - wins };
+    return { scenario, auc: aucOfRows(own), games: new Set(own.map((r) => r.game)).size, n: own.length, wins, losses: own.length - wins };
   });
-  const pooledAucCi = bootstrapCi(rows, opts.resamples ?? DEFAULT_RESAMPLES, opts.seed ?? DEFAULT_SEED);
+  const bootstrapResamples = opts.resamples ?? DEFAULT_RESAMPLES;
+  const { ci: pooledAucCi, used: bootstrapUsed } = bootstrapCi(rows, bootstrapResamples, opts.seed ?? DEFAULT_SEED);
   let pass: boolean;
   let reason: string;
   if (rows.length < MIN_ROWS || scenarios.length < MIN_SCENARIOS) {
     pass = false;
-    reason = 'too little data';
+    // keeps the stop string of the spec, so a consumer keyed on it still sees the stop signal
+    reason = 'too little data (evaluation not predictive)';
   } else if (pooledAuc >= threshold) {
     pass = true;
     reason = `evaluation predictive: pooled AUC ${fmt(pooledAuc)} >= ${threshold}`;
@@ -154,17 +165,19 @@ export function gate(rows: readonly GateRow[], opts: GateOptions = {}): GateResu
     pass = false;
     reason = 'evaluation not predictive';
   }
-  return { pooledAuc, pooledAucCi, perTurn, perScenario, threshold, pass, reason };
+  return { pooledAuc, pooledAucCi, bootstrapResamples, bootstrapUsed, perTurn, perScenario, threshold, pass, reason };
 }
 
 /** The report section: verdict, pooled AUC with its interval, per-turn and per-scenario tables. */
 export function renderGateMarkdown(result: GateResult): string {
+  const [lo, hi] = result.pooledAucCi;
+  const interval = Number.isNaN(lo) || Number.isNaN(hi) ? 'n/a' : `${fmt(lo)} to ${fmt(hi)}`;
   const lines = [
     '## Evaluation validity gate (EVL-003)',
     '',
     `**${result.pass ? 'PASS' : 'FAIL'}**: ${result.reason}`,
     '',
-    `Pooled AUC: ${fmt(result.pooledAuc)} (95% bootstrap interval over games: ${fmt(result.pooledAucCi[0])} to ${fmt(result.pooledAucCi[1])}); threshold ${result.threshold}.`,
+    `Pooled AUC: ${fmt(result.pooledAuc)} (95% bootstrap interval: ${interval}, over games; ${result.bootstrapUsed} of ${result.bootstrapResamples} resamples used, the rest held one class only); threshold ${result.threshold}.`,
     '',
     '### Per turn',
     '',
@@ -174,9 +187,9 @@ export function renderGateMarkdown(result: GateResult): string {
     '',
     '### Per scenario',
     '',
-    '| Scenario | AUC | n | wins | losses |',
-    '| --- | --- | --- | --- | --- |',
-    ...result.perScenario.map((s) => `| ${s.scenario} | ${fmt(s.auc)} | ${s.n} | ${s.wins} | ${s.losses} |`),
+    '| Scenario | AUC | games | n (rows) | wins | losses |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...result.perScenario.map((s) => `| ${s.scenario} | ${fmt(s.auc)} | ${s.games} | ${s.n} | ${s.wins} | ${s.losses} |`),
     '',
   ];
   return lines.join('\n');
