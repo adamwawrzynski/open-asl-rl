@@ -245,6 +245,15 @@ describe('defender config', () => {
     expect(cfg.seedPrefix(11)).toBe('tune-d11');
   });
 
+  it('DEF-002: the opponent specs of the Stage B config are in canonical encoding (the evaluator groups games by the canonical spec)', () => {
+    const cfg = loadConfig(readFileSync(CONFIG_B_FILE, 'utf8'));
+    for (const o of cfg.opponents) {
+      const decoded = decodeVariant(o.spec);
+      const canonical = decoded === null ? o.spec : encodeVariant('heuristic2', decoded.overrides);
+      expect(o.spec).toBe(canonical);
+    }
+  });
+
   it('DEF-002: the Stage B limits equal Stage A (max steps, task timeout) and use 5 workers', () => {
     const a = loadConfig(readFileSync(CONFIG_A_FILE, 'utf8'));
     const b = loadConfig(readFileSync(CONFIG_B_FILE, 'utf8'));
