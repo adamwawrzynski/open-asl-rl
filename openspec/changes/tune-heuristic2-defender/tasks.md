@@ -23,7 +23,7 @@
 
 ## 5. Calibration and campaign
 
-- [ ] 5.1 After the Stage A validation has finished and the base vector is fixed: write the base into the space file (own commit), run the calibration (5 repeats of the base), report noise and cost; stop if SD > 0.03 [DEF-003]
+- [x] 5.1 After the Stage A validation has finished and the base vector is fixed: write the base into the space file (own commit), run the calibration (5 repeats of the base), report noise and cost; stop if SD > 0.03 [DEF-003]
 - [ ] 5.2 Launch the campaign in the background (population 8, 12 generations, local MLflow), watch for completion, write `experiments/M1-r2b-stageB-report.md` (untracked) [DEF-003]
 
 ## 6. Validation and delivery
