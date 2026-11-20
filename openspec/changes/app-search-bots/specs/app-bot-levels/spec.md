@@ -42,7 +42,7 @@ the table SHALL fall back to the default level.
 - **THEN** nothing is written to `asl.computerBotLevel` and a later change of the default reaches this browser
 
 ### Requirement: APP-003 — Bot identity with level
-Wherever the app names the bot that played a game (the version string kept with the game, the arena report, the match caption) a bot
+In the version string the app keeps with a game (the arena report and the match caption name bots by registry name only and stay unchanged) a bot
 built for a level whose `sims` differs from the registered default SHALL be identified by its id, version and simulation count
 (`mcts2@<version>+sims=<n>`), so that games at different levels are distinguishable; the default level SHALL keep the registry identity
 (`mcts2@<version>`); in a scenario where the bot does not search (APP-004) the identity is the registry identity whatever level is stored, because no search happens. This identity is the app's own and is separate from the arena spec and the parameter hash of `search-bots-r3`.
