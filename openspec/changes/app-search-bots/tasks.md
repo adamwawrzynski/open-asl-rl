@@ -12,8 +12,8 @@
 
 ## 3. Picker and note (APP-001, APP-004, APP-006)
 
-- [ ] 3.1 Write failing component tests for `ModelPicker`: selector shown for a tabled registered bot, hidden otherwise, note and hidden selector in a fallback scenario (stub `searchesIn`), note absent in a search scenario (selector visible) and for an unsupported scenario (greyed out), picker unchanged without a tabled bot, a withheld bot is not listed [APP-001, APP-004, APP-006]
-- [ ] 3.2 Implement the selector and note in `ModelPicker`; pass the level through `DeployPanel` and `MatchRoute` to `useComputerOpponent`
+- [x] 3.1 Write failing component tests for `ModelPicker`: selector shown for a tabled registered bot, hidden otherwise, note and hidden selector in a fallback scenario (stub `searchesIn`), note absent in a search scenario (selector visible) and for an unsupported scenario (greyed out), picker unchanged without a tabled bot, a withheld bot is not listed [APP-001, APP-004, APP-006]
+- [x] 3.2 Implement the selector and note in `ModelPicker`; pass the level through `DeployPanel` and `MatchRoute` to `useComputerOpponent`
 
 ## 4. Identity with level (APP-003)
 
@@ -22,8 +22,8 @@
 
 ## 5. Responsive search (APP-005)
 
-- [ ] 5.1 Write failing tests with the stub (including a preliminary measurement of the slice bound): no slice over the bound inside one rollout, abort stops within one slice, same action with `sliceMs` 30 and infinity, `thinking` stays on [APP-005]
-- [ ] 5.2 Implement the app side: abort on leaving, undo and pause, `thinking` state, using the cooperative search of SRC-009 (the yielding itself lives in `search-bots-r3` group 4, one implementation); if the bound cannot be met on the stub measurement (5.1), stop and amend design decision 4 (Worker) before continuing; on the real bot the check of 6.2 decides
+- [x] 5.1 Write failing tests with the stub (including a preliminary measurement of the slice bound): no slice over the bound inside one rollout, abort stops within one slice, same action with `sliceMs` 30 and infinity, `thinking` stays on [APP-005]
+- [x] 5.2 Implement the app side: abort on leaving, undo and pause, `thinking` state, using the cooperative search of SRC-009 (the yielding itself lives in `search-bots-r3` group 4, one implementation); if the bound cannot be met on the stub measurement (5.1), stop and amend design decision 4 (Worker) before continuing; on the real bot the check of 6.2 decides
 
 ## 6. Enable the real bot (gated: only after `search-bots-r3` 9.1 and 9.2)
 
