@@ -1,0 +1,119 @@
+{
+  "canaries": [
+    "demo-gun-line",
+    "lma-10",
+    "lma-7",
+    "sk-s28",
+    "sk-s31",
+    "sk-s35"
+  ],
+  "source": {
+    "records": "runs/vspass-h2-21 (the 6x6 matrix of 2026-11-20: arena run, --scenarios all --games 10 --los grid; 10 games per bot pair and scenario, 5 seeds plain and mirrored)",
+    "pair": "heuristic2 (paramsHash f11ce67db8df444cffff8ab01caaad18aeff8e06b15b31e3b2cd08dcf271b5c1) as defender against heuristic2 (the same hash) as attacker; the defender is the side of the scenario that is not its attacker",
+    "rule": "a rated scenario in which the default H2 defender won EVERY one of its games (at least 10: plain and mirrored; a draw or a capped game is not a win); the unrated lma-5 and sk-s32 of the matrix are left out",
+    "derivedBy": "experiments/tune/derive-stageB-canaries.ts",
+    "preRegistered": "committed before any Stage B validation game was played"
+  },
+  "perScenario": {
+    "demo-armor": {
+      "games": 10,
+      "defenderWins": 9
+    },
+    "demo-crossroads": {
+      "games": 10,
+      "defenderWins": 4
+    },
+    "demo-gun-line": {
+      "games": 10,
+      "defenderWins": 10
+    },
+    "demo-jungle": {
+      "games": 10,
+      "defenderWins": 3
+    },
+    "demo-pacific": {
+      "games": 10,
+      "defenderWins": 8
+    },
+    "lma-10": {
+      "games": 10,
+      "defenderWins": 10
+    },
+    "lma-2": {
+      "games": 10,
+      "defenderWins": 9
+    },
+    "lma-4": {
+      "games": 10,
+      "defenderWins": 3
+    },
+    "lma-6": {
+      "games": 10,
+      "defenderWins": 5
+    },
+    "lma-7": {
+      "games": 10,
+      "defenderWins": 10
+    },
+    "lma-8": {
+      "games": 10,
+      "defenderWins": 9
+    },
+    "lma-9": {
+      "games": 10,
+      "defenderWins": 5
+    },
+    "sk-s17": {
+      "games": 10,
+      "defenderWins": 3
+    },
+    "sk-s18": {
+      "games": 10,
+      "defenderWins": 7
+    },
+    "sk-s19": {
+      "games": 10,
+      "defenderWins": 5
+    },
+    "sk-s28": {
+      "games": 10,
+      "defenderWins": 10
+    },
+    "sk-s29": {
+      "games": 10,
+      "defenderWins": 3
+    },
+    "sk-s30": {
+      "games": 10,
+      "defenderWins": 6
+    },
+    "sk-s31": {
+      "games": 10,
+      "defenderWins": 10
+    },
+    "sk-s33": {
+      "games": 10,
+      "defenderWins": 7
+    },
+    "sk-s34": {
+      "games": 10,
+      "defenderWins": 5
+    },
+    "sk-s35": {
+      "games": 10,
+      "defenderWins": 10
+    },
+    "sk-s36": {
+      "games": 10,
+      "defenderWins": 5
+    },
+    "sk-s7": {
+      "games": 10,
+      "defenderWins": 7
+    },
+    "sk-s8": {
+      "games": 10,
+      "defenderWins": 7
+    }
+  }
+}

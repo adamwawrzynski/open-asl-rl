@@ -66,6 +66,24 @@ export function* canaryGamesFromRecords(records: Iterable<GameRecord>, defaultHa
   }
 }
 
+/**
+ * The defender canary games among records (DEF-005 W3): the default vector (`defaultHash`) on both seats, as in the 6x6
+ * matrix (`heuristic2` against `heuristic2`); a win is the scenario's defender side winning (a draw or a capped game is not
+ * one). Games of any other pair of bots or vectors are skipped.
+ */
+export function* defenderCanaryGamesFromRecords(records: Iterable<GameRecord>, defaultHash: string): Generator<CanaryGame> {
+  for (const rec of records) {
+    const scenario = scenarioById(rec.scenarioId);
+    if (!scenario) continue;
+    const attacker = attackerOfScenario(scenario);
+    const defender = Object.keys(rec.bots).find((s) => s !== attacker);
+    const a = rec.bots[attacker];
+    const d = defender === undefined ? undefined : rec.bots[defender];
+    if (!a || !d || a.id !== 'heuristic2' || a.paramsHash !== defaultHash || d.id !== 'heuristic2' || d.paramsHash !== defaultHash) continue;
+    yield { scenario: rec.scenarioId, seed: rec.seed, mirror: rec.mirror, win: rec.result?.winner === defender };
+  }
+}
+
 /** The canary games of a records directory (an `arena run` output). Refuses a directory without game files. */
 export function readCanaryGames(dir: string, defaultHash: string): CanaryGame[] {
   const files = gameFiles(dir);
