@@ -74,12 +74,12 @@ difference SHALL fail the check and be reported with the scenario and seed.
 A defender vector SHALL be accepted only if all of the following hold on fresh seeds with the prefix `valb` (`valb-<k>`), disjoint from the training seeds and from Stage A's `val-*` seeds, paired
 against the base vector on the same seeds: W1 defender vs the default H2 attacker over the 25 rated scenarios with at least 1000 games
 improves the defender win rate by at least 0.03 with a paired 95% confidence interval above 0; W2 defender vs the frozen stronger attacker
-(at least 500 games) is not lower than the base by more than 0.02; W3 on each defender canary scenario (those the base wins 10 of 10
-plain-seed games against the default attacker), with 10 plain and 10 mirrored fresh seeds, the vector wins at most 2 fewer games than the
+(at least 500 games) is not lower than the base by more than 0.02; W3 on each defender canary scenario (those rated scenarios in which the default H2 defender won every game, plain and mirrored, against the default H2
+attacker in the 6x6 matrix records `runs/vspass-h2-21`, listed in `experiments/tune/stageB.canaries.json`), with 10 plain and 10 mirrored fresh seeds, the vector wins at most 2 fewer games than the
 base on the same seeds; W4 the held-out scenarios (`sk-s34`, `sk-s36`, `lma-10`, `sk-s35`, at least 200 games) are not worse than the base;
 W5 the attacker-seat neutrality check of DEF-004 passes; W6 defender vs `random` (at least 500 games) is not lower than the base by more than
 0.03 with zero swallowed errors and no capped game. The defender's own casualty VP SHALL NOT worsen by more than 10% in W1. A vector with
-any failed or capped game of the base or of itself SHALL NOT be accepted: the result is "insufficient data (rerun the same --out)".
+any failed or capped game of the base or of itself SHALL NOT be accepted: the result is "insufficient data (rerun the same --out)" for failed games and for capped base games; a capped game of the vector itself fails W6 ("rejected").
 If no vector passes, the result SHALL be reported as "no accepted improvement" with the numbers.
 
 #### Scenario: Reject on a canary
