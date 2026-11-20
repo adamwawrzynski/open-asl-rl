@@ -14,6 +14,7 @@ import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verif
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
+import { isVariantSpec, resolveVariant } from './variant';
 
 /** Where the CLI writes; `env` stands in for `process.env` (tests pass their own). */
 export interface CliIo {
@@ -164,6 +165,14 @@ function resolveScenarios(spec: string): string[] {
 function resolveBots(spec: string): string[] {
   const ids = list(spec, 'bots');
   for (const id of ids) {
+    if (isVariantSpec(id)) {
+      try {
+        resolveVariant(id);
+      } catch (e) {
+        throw new UsageError(`bad variant bot "${id}": ${e instanceof Error ? e.message : String(e)}`);
+      }
+      continue;
+    }
     if (!id.startsWith(REMOTE_PREFIX)) continue;
     const refused = checkEndpointUrl(id.slice(REMOTE_PREFIX.length));
     if (refused) throw new UsageError(`bad remote bot "${id}": ${refused}`);

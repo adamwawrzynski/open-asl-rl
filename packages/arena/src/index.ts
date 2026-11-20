@@ -9,3 +9,4 @@ export * from './mlflow';
 export { main as arenaMain, type CliIo } from './cli';
 export * from './manifest';
 export * from './serve';
+export * from './variant';

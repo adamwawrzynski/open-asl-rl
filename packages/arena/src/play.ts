@@ -12,6 +12,7 @@ import {
   type ProgressItem,
   type RecordMode,
 } from './record';
+import { isVariantSpec, resolveVariant } from './variant';
 
 /** One game to play: a scenario, the bot on each side, and the seed (the mirrored game plays the seed's antithesis). */
 export interface GameTask {
@@ -58,20 +59,22 @@ export function botFingerprint(bot: BotRuntime): string {
 }
 
 /**
- * The bot a spec names: `remote:<URL>` connects to the bot served there (one `/describe` request), anything else is
- * a registered bot id (`resolveBot`). Specs are plain strings, so they travel to worker threads, which resolve them
+ * The bot a spec names: `remote:<URL>` connects to the bot served there (one `/describe` request),
+ * `heuristic2+<overrides>` is a self-describing Heuristic 2 variant (`resolveVariant`, which throws on a malformed
+ * one), anything else is a registered bot id (`resolveBot`). Specs are plain strings, so they travel to worker threads, which resolve them
  * again for themselves.
  */
 export async function resolveSpec(spec: string): Promise<BotRuntime> {
-  return spec.startsWith(REMOTE_PREFIX) ? remoteBot(spec.slice(REMOTE_PREFIX.length)) : resolveBot(spec);
+  if (spec.startsWith(REMOTE_PREFIX)) return remoteBot(spec.slice(REMOTE_PREFIX.length));
+  return isVariantSpec(spec) ? resolveVariant(spec) : resolveBot(spec);
 }
 
 /** The fingerprint a task key uses for `spec`: the supplied one, else a local bot's own. A remote bot needs one. */
-function fingerprintOf(spec: string, fingerprints: Record<string, string> | undefined): string {
+export function fingerprintOf(spec: string, fingerprints: Record<string, string> | undefined): string {
   const given = fingerprints !== undefined && Object.hasOwn(fingerprints, spec) ? fingerprints[spec] : undefined;
   if (given !== undefined) return given;
   if (spec.startsWith(REMOTE_PREFIX)) throw new Error(`fingerprint for remote bot ${spec} required`);
-  return botFingerprint(resolveBot(spec));
+  return botFingerprint(isVariantSpec(spec) ? resolveVariant(spec) : resolveBot(spec));
 }
 
 /**

@@ -4,6 +4,7 @@ import { scenarioRuleset } from '@asl/rules';
 import type { SideId } from '@asl/engine';
 import { taskKey, type GameTask } from './play';
 import type { LosMode } from './record';
+import { isVariantSpec, resolveVariant } from './variant';
 
 /** A matchup request: every pair of the bots plays every scenario, `games` times per pair and side assignment. */
 export interface MatchupSpec {
@@ -30,6 +31,10 @@ export const R1_SCENARIOS: string[] = ['sk-s7', 'sk-s8', 'sk-s18', 'sk-s19', 'sk
 /** `resolveBot` falls back to the random bot for unknown ids, which would silently mislabel a result: refuse them here. */
 function assertKnownBot(id: string): void {
   if (id.startsWith(REMOTE_PREFIX)) return;
+  if (isVariantSpec(id)) {
+    resolveVariant(id); // throws on a malformed variant or invalid overrides
+    return;
+  }
   if (!Object.hasOwn(BOTS, id)) throw new Error(`unknown bot "${id}"`);
 }
 
@@ -54,6 +59,7 @@ export function expandTasks(spec: MatchupSpec): GameTask[] {
     const sides: [SideId, SideId] = [first.side, second.side];
 
     const supported = (botId: string, side: SideId): boolean => {
+      if (isVariantSpec(botId)) return resolveVariant(botId).supports(scenario, side);
       if (!botId.startsWith(REMOTE_PREFIX)) return resolveBot(botId).supports(scenario, side);
       const runtime = spec.runtimes?.[botId];
       return runtime === undefined || runtime.supports(scenario, side);

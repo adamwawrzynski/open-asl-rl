@@ -321,6 +321,8 @@ describe('arena CLI usage errors', () => {
   it('rejects an unknown option', () => usage(['run', '--bogus', '--out', '<out>'], /bogus/));
   it('rejects an unknown scenario', () => usage(['run', '--bots', 'random', '--scenarios', 'sk-s7,nope', '--out', '<out>'], /unknown scenario "nope"/));
   it('rejects duplicate bots', () => usage(['run', '--bots', 'random,pass,random', '--scenarios', 'sk-s7', '--out', '<out>'], /duplicate bot "random"/));
+  it('[ARN-001] rejects a malformed Heuristic 2 variant instead of playing a random bot', () =>
+    usage(['run', '--bots', 'random,heuristic2+garbage', '--scenarios', 'sk-s7', '--out', '<out>'], /bad variant bot "heuristic2\+garbage"/));
   it('rejects an unknown bot', () => usage(['run', '--bots', 'random,nobody', '--scenarios', 'sk-s7', '--out', '<out>'], /unknown bot "nobody"/));
   it('rejects a remote bot at a plain-http address that is not local', () =>
     usage(['run', '--bots', 'random,remote:http://example.com/x', '--scenarios', 'sk-s7', '--out', '<out>'], /bad remote bot "remote:http:\/\/example.com\/x".*plain http/));
