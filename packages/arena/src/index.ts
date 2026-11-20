@@ -17,3 +17,5 @@ export * from './tune/cmaes';
 export * from './tune/space';
 export * from './tune/config';
 export * from './tune/evaluate';
+export * from './tune/run';
+export * from './tune/log';

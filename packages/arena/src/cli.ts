@@ -14,6 +14,11 @@ import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verif
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
+import { loadConfig } from './tune/config';
+import { evaluateGeneration } from './tune/evaluate';
+import { assertLocalMlflowUri, tuneTags } from './tune/log';
+import { runTune } from './tune/run';
+import { loadSpace } from './tune/space';
 import { isVariantSpec, resolveVariant } from './variant';
 
 /** Where the CLI writes; `env` stands in for `process.env` (tests pass their own). */
@@ -101,6 +106,21 @@ Commands:
       Writes the bot list of a run's leaderboard (ratings, levels, endpoints under --base-url) as the
       manifest JSON that the Open ASL bot picker loads. Levels come from --levels, else from the terciles
       of the rating when at least 3 bots are rated.
+
+  arena tune --space <json> --config <json> --out <dir> [--generations 30] [--pop 16] [--sigma0 0.25] [--seed 1]
+             [--workers <n>] [--mlflow] [--resume]
+      Tunes the Heuristic 2 parameters with CMA-ES: every generation plays the population against the opponents
+      of the evaluation config, in gen-NNN/ (records with --record actions), and checkpoints into <dir>: state.json
+      (written atomically), history.jsonl (every candidate), best.json (merged 41-field vector, hash, generation,
+      objective) and run.json (command, git and dirty-diff hashes of both repositories, pinned engine commit, space,
+      config, host). The first population holds the default vector and the ALL_IN probe.
+      --resume continues an interrupted run at the next generation with the populations of an uninterrupted run;
+      it is refused when the space, the config, --seed, --pop, --sigma0 or the pinned engine commit differ from the
+      stored ones, and does nothing when the run has finished. The run stops at --generations, when the best
+      objective did not improve by 0.01 over 8 generations, or when more than 5% of the games failed.
+      --workers overrides the worker count of the config. --mlflow logs to the experiment open-asl/tune of the
+      LOCAL server at $MLFLOW_TRACKING_URI (default ${DEFAULT_MLFLOW_URI}); another host is refused. An MLflow failure
+      never fails the run: the data is kept in mlflow-pending.json.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -528,6 +548,108 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   return code;
 }
 
+function positiveNumber(v: Values, name: string, fallback: number): number {
+  const s = optional(v, name);
+  if (s === undefined) return fallback;
+  const n = Number(s);
+  if (s.trim() === '' || !Number.isFinite(n) || n <= 0) throw new UsageError(`--${name} must be a positive number, got "${s}"`);
+  return n;
+}
+
+function loadJsonFile(path: string, what: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(resolve(path), 'utf8');
+  } catch (e) {
+    throw new UsageError(`cannot read the ${what} file ${path}: ${(e as Error).message}`);
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (e) {
+    throw new UsageError(`the ${what} file ${path} is not JSON: ${(e as Error).message}`);
+  }
+}
+
+async function cmdTune(argv: string[], io: CliIo): Promise<number> {
+  const env = io.env ?? process.env;
+  const v = parse(argv.slice(1), {
+    space: { type: 'string' },
+    config: { type: 'string' },
+    out: { type: 'string' },
+    generations: { type: 'string' },
+    pop: { type: 'string' },
+    sigma0: { type: 'string' },
+    seed: { type: 'string' },
+    workers: { type: 'string' },
+    mlflow: { type: 'boolean' },
+    resume: { type: 'boolean' },
+  });
+  const spacePath = required(v, 'space');
+  const configPath = required(v, 'config');
+  const outDir = resolve(required(v, 'out'));
+  const generations = positiveInt(v, 'generations', 30);
+  const popSize = positiveInt(v, 'pop', 16);
+  if (popSize < 2) throw new UsageError('--pop must be at least 2 (the first population holds the default and the ALL_IN probe)');
+  const sigma0 = positiveNumber(v, 'sigma0', 0.25);
+  const seed = positiveInt(v, 'seed', 1);
+  const workers = optional(v, 'workers') === undefined ? undefined : positiveInt(v, 'workers', 1);
+  const resume = v['resume'] === true;
+  let mlflowUri: string | null = null;
+  if (v['mlflow'] === true) {
+    const envUri = env['MLFLOW_TRACKING_URI'];
+    mlflowUri = envUri !== undefined && envUri !== '' ? envUri : DEFAULT_MLFLOW_URI;
+    try {
+      assertLocalMlflowUri(mlflowUri);
+    } catch (e) {
+      throw new UsageError((e as Error).message);
+    }
+  }
+  let space: ReturnType<typeof loadSpace>;
+  let config: ReturnType<typeof loadConfig>;
+  try {
+    space = loadSpace(loadJsonFile(spacePath, 'search space'));
+  } catch (e) {
+    throw new UsageError(e instanceof UsageError ? e.message : `invalid search space ${spacePath}: ${(e as Error).message}`);
+  }
+  try {
+    config = loadConfig(loadJsonFile(configPath, 'evaluation config'));
+  } catch (e) {
+    throw new UsageError(e instanceof UsageError ? e.message : `invalid evaluation config ${configPath}: ${(e as Error).message}`);
+  }
+  if (workers !== undefined) config.workers = workers;
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = collectGit(ENGINE_DIR);
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { spaceFile: spacePath, configFile: configPath, mlflow: mlflowUri !== null, mlflowTrackingUri: mlflowUri === null ? null : safeUri(mlflowUri) },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+  const result = await runTune(
+    { space, config, generations, popSize, sigma0, seed, outDir, resume },
+    {
+      evaluate: (candidates, generation, ctx) => evaluateGeneration(candidates, generation, config, ctx.outDir, { run: ctx.run, record: 'actions', log: note }),
+      manifest,
+      diff: git.diff,
+      mlflow: mlflowUri === null ? null : { client: new MlflowClient(mlflowUri), tags: tuneTags(redactHome(manifest, env['HOME'])) },
+      log: note,
+    },
+  );
+  if (result.alreadyFinished) io.stdout.write(`already finished: ${result.stopReason}\n`);
+  const best = result.best;
+  io.stdout.write(`${result.generationsDone} generations, stopped: ${result.stopReason}\n`);
+  if (best !== null) io.stdout.write(`best objective ${best.objective.toFixed(4)} (generation ${best.generation}, ${best.paramsHash}): ${join(outDir, 'best.json')}\n`);
+  return 0;
+}
+
 async function cmdReport(argv: string[], io: CliIo): Promise<number> {
   const v = parse(argv.slice(1), {
     in: { type: 'string' },
@@ -838,6 +960,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   export: cmdExport,
   serve: cmdServe,
   manifest: cmdManifest,
+  tune: cmdTune,
 };
 
 /** Runs the arena CLI and returns its exit code: 0 success, 1 runtime failure, 2 bad invocation. */
