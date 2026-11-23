@@ -2,7 +2,7 @@
 
 - [ ] 1.1 Create the fork worktree and branch off `feat/rl-training` (`feat/rl-r3-search`), install offline; record the pinned engine commit
 - [ ] 1.2 Write failing test: the redacted view equals the true state except `rng` for the first 40 decision points of each of the initially listed 19 scenarios [SRC-001]; a scenario that fails moves to the fallback set and the delta spec is amended (done: 5 moved, the search set is 14)
-- [ ] 1.3 Write failing test: two rollouts from one redacted view with different indices diverge, equal seeds repeat, and the constant view generator is never used for dice [SRC-003]
+- [x] 1.3 Write failing test: two rollouts from one redacted view with different indices diverge, equal seeds repeat, and the constant view generator is never used for dice [SRC-003]
 
 ## 2. State evaluation (EVL-001, EVL-002)
 
@@ -23,17 +23,17 @@
 
 ## 4. Simulator and search core
 
-- [ ] 4.1 Write failing tests `search-sim.test.ts`: rollout from a view with its own dice, truncation at the end of own and opponent Player Turns, fresh H2 policy per rollout, common random numbers across presets, reproducibility, cooperative time-slicing (async yield between actions, same decisions for slice lengths 30 ms and none, abort at a yield) [SRC-002, SRC-003, SRC-009]
-- [ ] 4.2 Implement `search/sim.ts` and the seed derivation, with the cooperative time-slicing of SRC-009; microbenchmark `redactState` and H2 plan cost per decision in sk-s7 and sk-s35 (results to the calibration notes)
-- [ ] 4.3 Write failing tests for UCB1 over presets with a scripted evaluator (picks the best, each tried once first, exact `sims` rollouts, `sims` 0 degenerates, `sims` below the preset count rejected) [SRC-002, SRC-005]
-- [ ] 4.4 Implement `search/ucb.ts` (pure, seeded) and the depth-2 extension
+- [x] 4.1 Write failing tests `search-sim.test.ts`: rollout from a view with its own dice, truncation at the end of own and opponent Player Turns, fresh H2 policy per rollout, common random numbers across presets, reproducibility, cooperative time-slicing (async yield between actions, same decisions for slice lengths 30 ms and none, abort at a yield) [SRC-002, SRC-003, SRC-009]
+- [x] 4.2 Implement `search/sim.ts` and the seed derivation, with the cooperative time-slicing of SRC-009; microbenchmark `redactState` and H2 plan cost per decision in sk-s7 and sk-s35 (results to the calibration notes)
+- [x] 4.3 Write failing tests for UCB1 over presets with a scripted evaluator (picks the best, each tried once first, exact `sims` rollouts, `sims` 0 degenerates, `sims` below the preset count rejected) [SRC-002, SRC-005]
+- [x] 4.4 Implement `search/ucb.ts` (pure, seeded) and the depth-2 extension
 
 ## 5. Bots
 
-- [ ] 5.1 Write failing tests `greedy2.test.ts`: K = 1 equals H2 on a recorded game, tie order, candidate value spread counter [SRC-004]
-- [ ] 5.2 Implement `greedy2` (`search/greedy.ts`)
-- [ ] 5.3 Write failing tests `mcts2.test.ts` (including SRC-009: factory, `searchesIn`, same action with any slice length, abort at a yield): degenerate cases equal H2, one search per own Player Turn, exact budget, defender seat completes a game [SRC-005, SRC-006]
-- [ ] 5.4 Implement `mcts2` (`search/mcts.ts`), hidden-information/excluded fallback (SRC-001 fallback test on lma-2), exports `makeMcts2Bot` and `searchesIn` (SRC-009), `describe()` with all configuration and the statistics counters and hook; the constant default configurations (SRC-008) with a defaults test, tests for hash coverage and statistics not changing play [SRC-001, SRC-007, SRC-008]
+- [x] 5.1 Write failing tests `greedy2.test.ts`: K = 1 equals H2 on a recorded game, tie order, candidate value spread counter [SRC-004]
+- [x] 5.2 Implement `greedy2` (`search/greedy.ts`)
+- [x] 5.3 Write failing tests `mcts2.test.ts` (including SRC-009: factory, `searchesIn`, same action with any slice length, abort at a yield): degenerate cases equal H2, one search per own Player Turn, exact budget, defender seat completes a game [SRC-005, SRC-006]
+- [x] 5.4 Implement `mcts2` (`search/mcts.ts`), hidden-information/excluded fallback (SRC-001 fallback test on lma-2), exports `makeMcts2Bot` and `searchesIn` (SRC-009), `describe()` with all configuration and the statistics counters and hook; the constant default configurations (SRC-008) with a defaults test, tests for hash coverage and statistics not changing play [SRC-001, SRC-007, SRC-008]
 
 ## 6. Arena support (SEA-001, SEA-002)
 
