@@ -19,7 +19,7 @@
 
 - [x] 3.1 Write failing tests for the validation arithmetic (paired bootstrap, canary rule F5, pooled sk-s31/lma-4/sk-s33 check, insufficient-data rule) with a stub; reuse the paired bootstrap of `arena validate` [FIX-008]
 - [x] 3.2 Implement the plan/run/report (seed prefix `fixv`, F1-F5, flag-by-flag fallback); refuse prefixes of other phases; print the plan and a 20-game timing probe first
-- [ ] 3.3 After the Stage B validation has finished: run F1-F5 for the full candidate; if it fails, run each flag alone; write `experiments/M1-h2-fixes-validation.md` (untracked in the fork)
+- [x] 3.3 After the Stage B validation has finished: run F1-F5 for the full candidate; if it fails, run each flag alone; write `experiments/M1-h2-fixes-validation.md` (untracked in the fork)
 
 ## 4. Delivery (FIX-009)
 
@@ -29,10 +29,10 @@
 ## 5. Matrix re-run (FIX-010)
 
 - [x] 5.1 Write a failing test that the matrix report generator lists every bot as row and column with game counts, intervals and old-vs-new cells [FIX-010]
-- [ ] 5.2 Play the matrix (25 rated scenarios, 10 games per pair and scenario, seeds disjoint from `fixv`) for the bots of FIX-010 on the validation pin; write the report in `reports/` of the RL repo (English) and show the matrix to the user
+- [x] 5.2 Play the matrix (25 rated scenarios, 10 games per pair and scenario, seeds disjoint from `fixv`) for the bots of FIX-010 on the validation pin; write the report in `reports/` of the RL repo (English) and show the matrix to the user
 
 ## 6. Verify
 
 - [x] 6.1 `pnpm test` and `pnpm typecheck` in the RL repo; `pnpm --filter @asl/bots test` plus bots and web typecheck in the fork, all green
 - [x] 6.2 Requirement coverage: every FIX ID appears in at least one test title (`scripts/check-requirement-coverage.mjs`, extended to the FIX prefix); run it
-- [ ] 6.3 Commit locally on the two branches with explicit staging; the user pushes
+- [x] 6.3 Commit locally on the two branches with explicit staging; the user pushes
