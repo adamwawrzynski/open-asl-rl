@@ -123,16 +123,16 @@ export interface SearchPlanOptions {
   curveSeeds?: number;
 }
 
-const taskId = (t: GauntletTask): string => `${JSON.stringify(Object.entries(t.bots).sort())}|${t.scenarioId}|${t.seed}|${t.mirror}`;
+export const searchTaskId = (t: GauntletTask): string => `${JSON.stringify(Object.entries(t.bots).sort())}|${t.scenarioId}|${t.seed}|${t.mirror}`;
 const rank = (t: GauntletTask): number => {
   const i = LONG_SCENARIOS.indexOf(t.scenarioId);
   return i === -1 ? LONG_SCENARIOS.length : i;
 };
 
 /** The unique tasks of the lists, long scenarios first, the order otherwise kept. */
-function uniqueSorted(lists: readonly (readonly GauntletTask[])[]): GauntletTask[] {
+export function uniqueSorted(lists: readonly (readonly GauntletTask[])[]): GauntletTask[] {
   const unique = new Map<string, GauntletTask>();
-  for (const list of lists) for (const t of list) if (!unique.has(taskId(t))) unique.set(taskId(t), t);
+  for (const list of lists) for (const t of list) if (!unique.has(searchTaskId(t))) unique.set(searchTaskId(t), t);
   return [...unique.values()].map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map((x) => x.t);
 }
 
