@@ -127,6 +127,17 @@ describe('default Stage A space', () => {
     for (const key of ['pCounterattackRatio', 'wPreserve', 'pDefFireEndBelow', 'pDefKeepAchieved']) expect(Object.keys(space.fixed)).toContain(key);
   });
 
+  it('[TUN-001] under the engine of FIX-007 the merged vector of a Stage A point has 47 fields: the file\'s 41 plus the six play-fix flags at 0 (the 41-field count and hashes of the Stage A/B runs refer to pin 53dda1f)', () => {
+    const space = stageA();
+    const merged = mergeParams2(decode(space, encode(space, {})) as never) as unknown as Record<string, unknown>;
+    expect(Object.keys(merged)).toHaveLength(47);
+    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(47);
+    expect(Object.keys(space.fixed).length + space.genes.length).toBe(41);
+    for (const flag of FIX_FLAGS) expect(merged[flag], flag).toBe(0);
+    // flags at 0 are the bot of the base vector: the default point hashes as the plain heuristic2 of the live engine
+    expect(vectorHash(decode(space, encode(space, {})))).toBe(resolveBot('heuristic2').describe().paramsHash);
+  });
+
   it('[TUN-001] decoding the encoded default vector reproduces the default values (integers exactly) and the plain heuristic2 hash', () => {
     const space = stageA();
     const x = encode(space, {});
