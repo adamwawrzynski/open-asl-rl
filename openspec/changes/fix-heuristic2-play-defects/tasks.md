@@ -3,7 +3,7 @@
 - [ ] 1.1 Create the fork worktree and branch off `feat/rl-training` (`feat/h2-fixes`), install offline; record the pinned engine commit
 - [ ] 1.2 Write failing tests: the six parameters exist in `DEFAULT_PARAMS2` at 0, `mergeParams2` accepts 0/1 numbers, `describe()` lists them, `heuristic2-v20/-t0/-d1/-d2` have them at 0 [FIX-007]
 - [ ] 1.3 Add the six parameters (documented like `pDefKeepAchieved`), `heuristic2` unchanged otherwise
-- [ ] 1.5 Amend SEA-006 in `search-bots-r3` (pin-window sentence and the closing sentence) as described in design Decision 5 (Ruling in the R3 ledger) and re-run the conflict check for `search-experiment`
+- [x] 1.5 Amend SEA-006 in `search-bots-r3` (pin-window sentence and the closing sentence) as described in design Decision 5 (Ruling in the R3 ledger) and re-run the conflict check for `search-experiment`
 - [ ] 1.4 Write the identity test: replay recorded games of `heuristic2`, `heuristic2-t0`, `heuristic2-v20` (at least 8 scenarios, both seats) with the flags off and compare every action [FIX-007]; keep it green after every later task
 
 ## 2. Fixes, each test first (FIX-001 ... FIX-006)
