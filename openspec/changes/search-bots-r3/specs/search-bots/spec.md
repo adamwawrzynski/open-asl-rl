@@ -73,7 +73,7 @@ exploration constant configurable, default sqrt(2)); a rollout plays the rest of
 `opponentTurns` (default 1) Player Turns of the opponent with default Heuristic 2, with Heuristic 2 on both seats and the evaluation
 `evaluate` of EVL-001 at the end as the rollout value. With `depthTurns` 2 the tree SHALL contain a second level of own presets, chosen
 by the same rule, before the evaluation. The preset with the highest mean value SHALL then be used by Heuristic 2 for the rest of the
-Player Turn. With `sims` 0, or with the single preset `default`, its decisions SHALL equal those of plain Heuristic 2.
+Player Turn and for the bot's decisions in the following opponent Player Turn, until its next search (this is the policy the rollouts valued). With `sims` 0, or with the single preset `default`, its decisions SHALL equal those of plain Heuristic 2; with a single preset other than `default`, that preset SHALL be used for the whole game without a search.
 
 #### Scenario: Degenerates to H2
 - **WHEN** `mcts2` has `sims` 0, or `presets` is only `default`
@@ -82,6 +82,10 @@ Player Turn. With `sims` 0, or with the single preset `default`, its decisions S
 #### Scenario: One search per own Player Turn
 - **WHEN** a game of 8 own Player Turns is played in a `SEARCH_SCENARIO`
 - **THEN** the search counter is at most 8 and every search ran exactly `sims` rollouts
+
+#### Scenario: Single non-default preset
+- **WHEN** `presets` is only `allin` and `sims` is at least 1
+- **THEN** its decisions equal those of Heuristic 2 played with the `allin` overrides on the same game and seed
 
 #### Scenario: Picks the winning preset
 - **WHEN** a scripted evaluator makes one preset strictly better than the others in every rollout
