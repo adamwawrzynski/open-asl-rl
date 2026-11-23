@@ -17,6 +17,9 @@ import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, typ
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
 import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
+import { BUDGETS, CALIBRATION_SCENARIOS, RULE_BUDGETS } from './search/calibration';
+import { runSearchCalibration } from './search/calibrateRun';
+import { encodeVariant } from './variant';
 import { formatCalibration } from './tune/calibrate';
 import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
 import { loadConfig } from './tune/config';
@@ -196,6 +199,28 @@ Commands:
       passed nor failed) when a search scenario (the 14 of SRC-001, a missing one counts 0) has fewer than 12 distinct
       seeds.
       Exit code 0 even when the gate fails or is invalid: read the verdict ("pass", "valid") in the output.
+  arena search-calibrate --out <dir> [--workers 5] [--budgets 4,8,16,32,128] [--scenarios sk-s7,sk-s28,lma-6,lma-8,demo-crossroads]
+             [--seeds 5] [--max-steps 3000] [--timeout-ms 600000] [--measure-sims 32] [--report <file>] [--config-out <file>]
+      The cost calibration of the search bot (SEA-003): plays mcts2 (the default configuration with "sims" = each budget) as
+      the ATTACKER against the default heuristic2 defender, LOS grid, seeds scal-0 .. scal-(seeds-1), plain and mirrored (10
+      games per scenario and budget at the defaults, 250 in all), through the worker pool, in <dir> (the records, run.json,
+      diffs/); running again with the same --out plays only the games without a record. The core-seconds of a game are the
+      record's wall ms in its worker / 1000. The budget rule uses the p90 (nearest-rank) over ALL games of a budget pooled
+      over the scenarios: 32 simulations if it is at most 300 core-seconds, else the largest of 16, 8 and 4 that fits,
+      else "search not affordable" (printed; exit code 1; the report is written, the config is not). A game that fails or
+      crashes has no cost: it is listed and counted, and the run is INCOMPLETE (exit code 1, no budget, no config) until
+      the same --out is run again; a game that hits the watchdog counts at --timeout-ms (default 600000, above the 300
+      core-seconds of the rule, so a timed-out game can never make a budget look cheaper).
+      After the games, one game per scenario at --measure-sims simulations is played in this process alone (a single
+      worker, nothing in parallel) with the timed rollout hook: median and p90 milliseconds per rollout and per evaluate
+      call, and the SD of the rollout value of the default preset. The report (--report, default <dir>/M1-r3-calibration.md)
+      has the cost tables, the pooled p90 per budget, the primary budget, the grid, the SD, the machine load average
+      before and after, the engine pin and the command. --config-out (default experiments/r3-search.json in this
+      repository: the COMMITTED experiment config) holds { primaryBudget, grid, p90CoreSecondsPerGame, enginePin,
+      seedPrefix, gamesPerCell, scenarios }; a reduced run (fewer budgets than 4, 8, 16 and 32, other scenarios or
+      --seeds) must name --config-out so it can never overwrite it, and writes a config marked "partial" with no
+      primary budget when 4, 8, 16 and 32 were not all measured. The seed prefix scal is disjoint from tune-g, cal, val,
+      valb, fixv, arena-, d<digits>, gate and sval.
 
   arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
              [--canary-from <dir> [--canary-mirrored]] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
@@ -1482,6 +1507,85 @@ async function cmdSearchGate(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+/** The budgets of `--budgets`: whole numbers of at least 2 simulations (`mcts2` has two presets), distinct. */
+function parseBudgets(s: string): number[] {
+  return list(s, 'budgets').map((item) => {
+    if (!/^\d+$/.test(item)) throw new UsageError(`--budgets entries must be whole numbers of simulations, got "${item}"`);
+    const budget = Number(item);
+    try {
+      encodeVariant('mcts2', { sims: budget });
+    } catch (e) {
+      throw new UsageError(`--budgets: ${(e as Error).message}`);
+    }
+    return budget;
+  });
+}
+
+async function cmdSearchCalibrate(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    out: { type: 'string' },
+    workers: { type: 'string' },
+    budgets: { type: 'string' },
+    scenarios: { type: 'string' },
+    seeds: { type: 'string' },
+    'max-steps': { type: 'string' },
+    'timeout-ms': { type: 'string' },
+    'measure-sims': { type: 'string' },
+    report: { type: 'string' },
+    'config-out': { type: 'string' },
+  });
+  const outDir = resolve(required(v, 'out'));
+  const workers = positiveInt(v, 'workers', 5);
+  const budgetsArg = optional(v, 'budgets');
+  const budgets = budgetsArg === undefined ? [...BUDGETS] : parseBudgets(budgetsArg);
+  const scenariosArg = optional(v, 'scenarios');
+  const scenarios = scenariosArg === undefined ? [...CALIBRATION_SCENARIOS] : list(scenariosArg, 'scenarios');
+  for (const id of scenarios) if (!scenarioById(id)) throw new UsageError(`--scenarios: unknown scenario "${id}"`);
+  const seeds = positiveInt(v, 'seeds', 5);
+  const maxSteps = positiveInt(v, 'max-steps', 3000);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 600_000);
+  const measureSims = positiveInt(v, 'measure-sims', 32);
+  try {
+    encodeVariant('mcts2', { sims: measureSims });
+  } catch (e) {
+    throw new UsageError(`--measure-sims: ${(e as Error).message}`);
+  }
+  const reportPath = resolve(optional(v, 'report') ?? join(outDir, 'M1-r3-calibration.md'));
+  const configArg = optional(v, 'config-out');
+  // the default config is the COMMITTED experiment config: only the full calibration may write it
+  const full = RULE_BUDGETS.every((b) => budgets.includes(b)) && seeds === 5 && scenarios.length === CALIBRATION_SCENARIOS.length && CALIBRATION_SCENARIOS.every((id) => scenarios.includes(id));
+  if (configArg === undefined && !full) {
+    throw new UsageError('a reduced run (fewer budgets than 4, 8, 16 and 32, other --scenarios or --seeds) must name --config-out, so that it cannot overwrite the committed experiments/r3-search.json');
+  }
+  const configPath = resolve(configArg ?? join(REPO_ROOT, 'experiments', 'r3-search.json'));
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = collectGit(ENGINE_DIR);
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: {},
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+  const outcome = await runSearchCalibration(
+    { outDir, workers, budgets, scenarios, seeds, maxSteps, taskTimeoutMs, measureSims, reportPath, configPath },
+    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
+  );
+  for (const p of outcome.summary.pooled) {
+    io.stdout.write(`budget ${p.budget}: ${p.games} games, ${p.failed} failed, core-seconds median ${p.median.toFixed(1)}, p90 ${p.p90.toFixed(1)}\n`);
+  }
+  io.stdout.write(`${outcome.message}\n`);
+  io.stdout.write(`wrote ${reportPath}${outcome.config !== null ? ` and ${configPath}` : ''}\n`);
+  return outcome.exitCode;
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -1493,6 +1597,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   tune: cmdTune,
   'tune-calibrate': cmdTuneCalibrate,
   'search-gate': cmdSearchGate,
+  'search-calibrate': cmdSearchCalibrate,
   validate: cmdValidate,
 };
 

@@ -14,6 +14,8 @@ export const BUDGETS = [4, 8, 16, 32, 128] as const;
 export type Budget = (typeof BUDGETS)[number];
 /** The budgets a primary budget can be (SEA-003): 32, else the largest of 16, 8 and 4 that fits. */
 export type PrimaryBudget = 4 | 8 | 16 | 32;
+/** The budgets the rule needs measured. */
+export const RULE_BUDGETS: readonly PrimaryBudget[] = [4, 8, 16, 32];
 
 /** The five scenarios of the calibration (SEA-003). */
 export const CALIBRATION_SCENARIOS: readonly string[] = ['sk-s7', 'sk-s28', 'lma-6', 'lma-8', 'demo-crossroads'];

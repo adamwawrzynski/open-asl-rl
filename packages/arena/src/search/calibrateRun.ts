@@ -18,12 +18,10 @@ import { toRunRef, writeManifest, type RunManifest } from '../provenance';
 import { forEachRecord, gameFiles } from '../record';
 import { writeAtomic } from '../tune/run';
 import { encodeVariant } from '../variant';
-import { NOT_AFFORDABLE, gridFor, selectBudget, summarizeCosts, type BudgetVerdict, type CostSummary, type GameCost, type PrimaryBudget } from './calibration';
+import { NOT_AFFORDABLE, RULE_BUDGETS, gridFor, selectBudget, summarizeCosts, type BudgetVerdict, type CostSummary, type GameCost } from './calibration';
 import { CALIBRATION_SEED_PREFIX, buildConfig, renderCalibrationReport, type CalibrationConfigFile, type FailedGame, type SearchStatsRow } from './calibrationReport';
 import { measureScenario, summarizeMeasurements, type Measured, type MeasureOptions, type RolloutSample } from './measure';
 
-/** The budgets the rule needs measured. */
-const RULE_BUDGETS: readonly PrimaryBudget[] = [4, 8, 16, 32];
 /** Seed of the games of the measurement pass (`scal-m0`; the plan's seeds are `scal-<k>`). */
 const MEASURE_SEED = `${CALIBRATION_SEED_PREFIX}-m0`;
 
