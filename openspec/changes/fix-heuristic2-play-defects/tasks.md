@@ -23,7 +23,7 @@
 
 ## 4. Delivery (FIX-009)
 
-- [ ] 4.1 If accepted: a failing identity test for `heuristic2-f1` (id, name, version, parameters, hash, order after `heuristic2-d2`, `heuristic2` unchanged), then register it, no logic edits [FIX-009]
+- [x] 4.1 If accepted: a failing identity test for `heuristic2-f1` (id, name, version, parameters, hash, order after `heuristic2-d2`, `heuristic2` unchanged), then register it, no logic edits [FIX-009]
 - [x] 4.2 Bump the RL submodule pin to the fork tip in its own commit, after updating the 41-field assumptions of the RL repo in a commit of their own (done as commits 74c7a87, b8deec7, ef2c8ff; the RL code needed no change because a key a space does not list comes from the base vector, so `experiments/tune/*.space.json` are NOT edited, per FIX-007: only space tests and comments changed). The pin is bumped before the validation because the engine must know the six flags; if nothing is accepted, state "no accepted improvement" and skip 4.1
 
 ## 5. Matrix re-run (FIX-010)
