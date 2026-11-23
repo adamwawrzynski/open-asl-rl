@@ -13,6 +13,7 @@ export * from './variant';
 export * from './attacker';
 export * from './gauntlet';
 export * from './diagnostics';
+export * from './matrixReport';
 export * from './tune/cmaes';
 export * from './tune/space';
 export * from './tune/config';

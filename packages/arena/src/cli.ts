@@ -11,6 +11,8 @@ import { runTasks } from './pool';
 import { serveBots } from './serve';
 import { collectEnv, collectGit, newRunId, toRunRef, type RunManifest } from './provenance';
 import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verifyRecord, type GameRecord, type LosMode, type RecordMode, type RecordSummary } from './record';
+import { attackerOfScenario } from './attacker';
+import { buildMatrix, parseLabels, renderMatrixMarkdown, type LabelSpec } from './matrixReport';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
@@ -91,6 +93,25 @@ Commands:
   arena report --in <dir> [--out <dir>] [--allow-mixed] [--anchor <bot>] [--r1-bot <key>]
       Reads every games-*.jsonl.gz of <dir> and writes leaderboard.md and leaderboard.html
       (into --out, default <dir>). --allow-mixed merges records of different LOS modes or rules.
+
+  arena matrix-report --in <dir,dir,...> --out <file> [--carried <dir,...>] [--baseline <dir,...>] [--label <ref=name,...>]
+             [--scenarios <id,id,...>] [--games-per-scenario 10] [--attackers <name,name,...>] [--pass-bot pass] [--title <text>]
+      The attacker-versus-defender matrix report (FIX-010) as one markdown file: the attacker win rate of every bot (row) against
+      every bot (column) with Wilson 95% intervals and the games per cell; the cells against the previous matrix (old and new
+      rate side by side, the change in percentage points); the per-scenario attacker-versus-pass table with the earlier
+      numbers beside it; the failed and capped games per cell and in total. Plays nothing: it reads the records of the run
+      directories. --in holds the games played for this matrix, --carried the games of unchanged pairs taken over from the
+      previous matrix (their cells are marked carried over; a game in both is counted once, as played), --baseline the
+      records of the previous matrix, for the comparison (the same directory may be given as --carried and --baseline).
+      A bot is its id plus its paramsHash, so two parameter sets of one bot id are two rows. --label names the bots and
+      orders the rows and columns (a bot id, a paramsHash prefix or id:prefix; the most specific wins; a name has no
+      comma); a labelled bot without games still gets its row and column. --scenarios (default the 25 rated scenarios of
+      the validation) restricts the matrix, other records are ignored and counted. The attacker side of a scenario is
+      the side of its first victory condition. --games-per-scenario (default 10) sets the games expected per cell
+      (scenarios x this): fewer records mean failed games, which stay in the denominators with the capped games, the
+      games without a result and the draws. --attackers picks the bots (by name) of the per-scenario table (default all but
+      the pass bot). Refused with exit code 1, nothing written: records of different LOS modes, or of one scenario under
+      two rules versions, anywhere in the inputs.
 
   arena verify --in <dir> [--sample <n>]
       Replays the records (all, or <n> spread evenly over them) on the current rules and checks
@@ -1054,6 +1075,85 @@ async function cmdReport(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+/** The records of the run directories, each directory read once however often it is named. */
+function readDirs(dirs: string[], io: CliIo, cache: Map<string, RecordSummary[]>): RecordSummary[] {
+  const out: RecordSummary[] = [];
+  for (const d of dirs) {
+    const path = resolve(d);
+    let records = cache.get(path);
+    if (!records) {
+      const read = readDir(path);
+      warnDamaged(io, read.damaged);
+      cache.set(path, (records = read.records));
+    }
+    out.push(...records);
+  }
+  return out;
+}
+
+async function cmdMatrixReport(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    in: { type: 'string' },
+    out: { type: 'string' },
+    carried: { type: 'string' },
+    baseline: { type: 'string' },
+    label: { type: 'string' },
+    scenarios: { type: 'string' },
+    'games-per-scenario': { type: 'string' },
+    attackers: { type: 'string' },
+    'pass-bot': { type: 'string' },
+    title: { type: 'string' },
+  });
+  const dirsOf = (name: string): string[] | undefined => {
+    const s = optional(v, name);
+    if (s === undefined) return undefined;
+    const dirs = s.split(',').map((d) => d.trim());
+    if (dirs.some((d) => d === '')) throw new UsageError(`--${name} has an empty entry: "${s}"`);
+    return dirs;
+  };
+  const inDirs = dirsOf('in');
+  if (inDirs === undefined) throw new UsageError('--in is required');
+  const outFile = resolve(required(v, 'out'));
+  const carriedDirs = dirsOf('carried');
+  const baselineDirs = dirsOf('baseline');
+  let labels: LabelSpec[] = [];
+  try {
+    const spec = optional(v, 'label');
+    if (spec !== undefined) labels = parseLabels(spec);
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const scenarios = optional(v, 'scenarios') === undefined ? [...RATED_SCENARIOS] : list(optional(v, 'scenarios') as string, 'scenarios');
+  for (const id of scenarios) if (!scenarioById(id)) throw new UsageError(`unknown scenario "${id}"`);
+  const perScenario = positiveInt(v, 'games-per-scenario', 10);
+  const attackers = optional(v, 'attackers');
+
+  const cache = new Map<string, RecordSummary[]>();
+  const fresh = readDirs(inDirs, io, cache);
+  const carried = carriedDirs ? readDirs(carriedDirs, io, cache) : [];
+  const baseline = baselineDirs ? readDirs(baselineDirs, io, cache) : [];
+  const data = buildMatrix(
+    { fresh, carried, baseline },
+    {
+      scenarios,
+      attackerOf: (id) => {
+        const sc = scenarioById(id);
+        return sc ? attackerOfScenario(sc) : undefined;
+      },
+      labels,
+      gamesPerCell: scenarios.length * perScenario,
+      passBotId: optional(v, 'pass-bot') ?? 'pass',
+      ...(attackers === undefined ? {} : { perScenarioAttackers: list(attackers, 'scenarios') }),
+      ...(optional(v, 'title') === undefined ? {} : { title: optional(v, 'title') as string }),
+      inputs: { fresh: inDirs, ...(carriedDirs ? { carried: carriedDirs } : {}), ...(baselineDirs ? { baseline: baselineDirs } : {}) },
+    },
+  );
+  mkdirSync(dirname(outFile), { recursive: true });
+  writeAtomic(outFile, renderMatrixMarkdown(data));
+  io.stdout.write(`${data.counts.fresh + data.counts.carried} games (${data.counts.carried} carried over), ${data.bots.length} bots; wrote ${outFile}\n`);
+  return 0;
+}
+
 async function cmdVerify(argv: string[], io: CliIo): Promise<number> {
   const v = parse(argv.slice(1), { in: { type: 'string' }, sample: { type: 'string' } });
   const inDir = resolve(required(v, 'in'));
@@ -1329,6 +1429,7 @@ async function cmdManifest(argv: string[], io: CliIo): Promise<number> {
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
+  'matrix-report': cmdMatrixReport,
   verify: cmdVerify,
   export: cmdExport,
   serve: cmdServe,
