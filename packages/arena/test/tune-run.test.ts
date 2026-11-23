@@ -729,7 +729,7 @@ describe('stopping rules', () => {
     expect(stopReason(gens([0.1, 0.2]), { generations: 3 })).toBeNull();
   });
 
-  it('[TUN-006] plateau: the best did not improve by 0.01 over the last 8 generations', () => {
+  it('[TUN-006] [DEF-003] plateau: the best did not improve by 0.01 over the last 8 generations', () => {
     // best after generation 0 is 0.5; the next 8 generations add 0.005 at most -> 9 generations seen, gain 0.005 < 0.01
     const flat = [0.5, 0.4, 0.45, 0.5, 0.503, 0.4, 0.5, 0.505, 0.5];
     expect(stopReason(gens(flat), STOP)).toMatch(/plateau/);

@@ -50,7 +50,7 @@ describe('[TUN-005] aggregateCalibration', () => {
   /** Five clean repeats whose SD is exactly `d`: [m-d, m-d, m, m+d, m+d] has sum of squares 4 d^2, / 4 = d^2. */
   const fiveWithSd = (d: number): CalibrationEval[] => [0.5 - d, 0.5 - d, 0.5, 0.5 + d, 0.5 + d].map((o) => evalOf(o));
 
-  it('fails the gate at SD 0.04 and passes it at SD 0.02 with five clean repeats (the threshold is 0.03, SD > 0.03 fails)', () => {
+  it('[TUN-005] [DEF-003] fails the gate at SD 0.04 and passes it at SD 0.02 with five clean repeats (the threshold is 0.03, SD > 0.03 fails)', () => {
     const at = (d: number) => aggregateCalibration({ repeats: fiveWithSd(d), probe: null, workers: 6, opponents: OPPONENTS }).gate;
     const bad = at(0.04);
     expect(bad.sd).toBeCloseTo(0.04, 12);

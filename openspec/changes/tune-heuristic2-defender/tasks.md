@@ -34,6 +34,6 @@
 
 ## 7. Verify
 
-- [ ] 7.1 `pnpm test` and `pnpm typecheck` in the RL repo; fork bots tests if the registry changed, all green
+- [x] 7.1 `pnpm test` and `pnpm typecheck` in the RL repo; fork bots tests if the registry changed, all green
 - [ ] 7.2 Requirement coverage: every DEF-001..007 appears in at least one test title; run `scripts/check-requirement-coverage.mjs` (extended to the DEF prefix)
 - [ ] 7.3 Commit locally with explicit staging; the user pushes (no push or PR step)
