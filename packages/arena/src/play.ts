@@ -43,6 +43,11 @@ export interface PlayOptions {
    * threw. The game is still a good record; without a handler the message is emitted as a process warning.
    */
   onWarning?(message: string): void;
+  /**
+   * Resolves a bot spec to its runtime; default `resolveSpec`. A hook for a caller that plays a bot it built itself (the
+   * timed `mcts2` of the cost calibration); the pool never sets it, so recorded runs always resolve specs by the rules above.
+   */
+  resolveBot?(spec: string): Promise<BotRuntime>;
 }
 
 const DEFAULT_MAX_STEPS = 6000;
@@ -131,7 +136,7 @@ export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameR
   for (const side of sides) {
     const spec = task.bots[side];
     if (spec === undefined) throw new Error(`no bot given for side ${side}`);
-    const bot = await resolveSpec(spec);
+    const bot = await (opts.resolveBot ?? resolveSpec)(spec);
     const print = botFingerprint(bot);
     const expected = opts.fingerprints?.[spec];
     if (expected !== undefined && expected !== print) throw new Error(`bot ${spec} is now ${print}, but the run was keyed with ${expected}`);
