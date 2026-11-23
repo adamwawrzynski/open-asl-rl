@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PARAMS2 } from '@asl/bots';
 import type { GauntletTask } from '../src/gauntlet';
 import type { RunManifest } from '../src/provenance';
@@ -15,7 +15,9 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(outDir, { recursive: true, force: true }));
 
+// thousands of stub games per test: a loaded machine needs more than the default 5 s
 const TIMEOUT = 300_000;
+vi.setConfig({ testTimeout: TIMEOUT });
 const ENGINE = '0123456789abcdef0123456789abcdef01234567';
 
 const manifest: RunManifest = {
