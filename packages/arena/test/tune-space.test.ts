@@ -1,10 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PARAMS2, resolveBot } from '@asl/bots';
+import { DEFAULT_PARAMS2, mergeParams2, resolveBot } from '@asl/bots';
 import { decode, encode, loadSpace, vectorHash, type SearchSpace } from '../src/tune/space';
 
 const SPACE_FILE = new URL('../../../experiments/tune/stageA.space.json', import.meta.url);
 const stageA = (): SearchSpace => loadSpace(JSON.parse(readFileSync(SPACE_FILE, 'utf8')));
+
+/**
+ * The six play-fix flags of fix-heuristic2-play-defects (FIX-007), absent from the 41-field vector. They are never genes
+ * and the Stage A/B space files (data of finished runs, never edited) do not list them: a key a space does not list comes
+ * from the base vector, so the merged vector of every decoded point carries them at 0.
+ */
+const FIX_FLAGS = ['fixVehicleInTarget', 'fixLosFp', 'fixOwnMeleeFire', 'fixSmallArmsVsVehicles', 'fixCcAttack', 'fixClearPosture'];
 
 const STAGE_A_GENES = [
   'wPathExposure', 'wPathCover', 'pStopThreat', 'wUrgency', 'pAllInTurns', 'pManeuverSurplus', 'pMinSupportShare',
@@ -67,16 +74,20 @@ describe('search space decoding', () => {
     expect(vectorHash(decode(space, [0.3, 0.41, 0.34]))).not.toBe(vectorHash(a));
   });
 
-  it('[TUN-001] fixed fields are never searched: pDefKeepAchieved, maxActionsPerPhase and every other fixed field equal the defaults', () => {
+  it('[TUN-001] fixed fields are never searched: pDefKeepAchieved, maxActionsPerPhase and every other non-gene field of the merged vector equal the defaults (the play-fix flags at 0)', () => {
     const space = stageA();
     const searched = new Set(space.genes.map((g) => g.name));
     for (const x of [0, 1, 0.5, 0.123]) {
       const decoded = decode(space, space.genes.map(() => x));
       expect(decoded.pDefKeepAchieved).toBe(1);
       expect(decoded.maxActionsPerPhase).toBe(150);
+      // The merged vector (what the bot runs with), not the override vector: the Stage A file lists the 41 fields of its
+      // time, so a key added to the engine since (FIX-007's six flags) is not in `decoded` and comes from the defaults.
+      const merged = mergeParams2(decoded as never) as unknown as Record<string, unknown>;
       for (const [key, value] of Object.entries(DEFAULT_PARAMS2)) {
-        if (!searched.has(key)) expect(decoded[key], key).toBe(value);
+        if (!searched.has(key)) expect(merged[key], key).toBe(value);
       }
+      for (const flag of FIX_FLAGS) if (Object.hasOwn(DEFAULT_PARAMS2, flag)) expect(merged[flag], flag).toBe(0);
     }
   });
 
@@ -102,14 +113,29 @@ describe('default Stage A space', () => {
     });
   });
 
-  it('[TUN-001] genes and fixed fields together cover each of the 41 parameters exactly once, the fixed ones at their defaults', () => {
+  it('[TUN-001] genes and fixed fields together cover each of the 41 parameters of the file exactly once (the six play-fix flags of FIX-007 are not listed: the file is data of the finished Stage A run), the fixed ones at their defaults', () => {
     const space = stageA();
     const names = [...space.genes.map((g) => g.name), ...Object.keys(space.fixed)];
     expect(new Set(names).size).toBe(names.length);
-    expect(names.sort()).toEqual(Object.keys(DEFAULT_PARAMS2).sort());
+    expect(names).toHaveLength(41);
+    for (const flag of FIX_FLAGS) expect(names).not.toContain(flag);
+    // every field of the engine's default vector is covered once, except the flags a newer engine added to it
+    const engineKeys = Object.keys(DEFAULT_PARAMS2).filter((k) => !FIX_FLAGS.includes(k));
+    expect(names.sort()).toEqual(engineKeys.sort());
     for (const [key, value] of Object.entries(space.fixed)) expect(value, key).toBe((DEFAULT_PARAMS2 as unknown as Record<string, unknown>)[key]);
     // the defender-only genes stay fixed in Stage A
     for (const key of ['pCounterattackRatio', 'wPreserve', 'pDefFireEndBelow', 'pDefKeepAchieved']) expect(Object.keys(space.fixed)).toContain(key);
+  });
+
+  it('[TUN-001] under the engine of FIX-007 the merged vector of a Stage A point has 47 fields: the file\'s 41 plus the six play-fix flags at 0 (the 41-field count and hashes of the Stage A/B runs refer to pin 53dda1f)', () => {
+    const space = stageA();
+    const merged = mergeParams2(decode(space, encode(space, {})) as never) as unknown as Record<string, unknown>;
+    expect(Object.keys(merged)).toHaveLength(47);
+    expect(Object.keys(DEFAULT_PARAMS2)).toHaveLength(47);
+    expect(Object.keys(space.fixed).length + space.genes.length).toBe(41);
+    for (const flag of FIX_FLAGS) expect(merged[flag], flag).toBe(0);
+    // flags at 0 are the bot of the base vector: the default point hashes as the plain heuristic2 of the live engine
+    expect(vectorHash(decode(space, encode(space, {})))).toBe(resolveBot('heuristic2').describe().paramsHash);
   });
 
   it('[TUN-001] decoding the encoded default vector reproduces the default values (integers exactly) and the plain heuristic2 hash', () => {
@@ -159,7 +185,7 @@ describe('vector hash', () => {
 });
 
 describe('loadSpace', () => {
-  it('[TUN-001] rejects a gene whose name is not in the default 41-field vector', () => {
+  it('[TUN-001] rejects a gene whose name is not in the default vector', () => {
     expect(() => loadSpace({ genes: [{ name: 'wKil', lo: 0, hi: 4, scale: 'linear' }], fixed: {} })).toThrow(/wKil/);
   });
 

@@ -45,12 +45,12 @@ export interface EvaluateDeps {
 }
 
 /** Swallowed errors per game are not part of a record, so they are kept next to the records, one JSON line per game that had any. */
-const DIAGNOSTICS_FILE = 'diagnostics.jsonl';
+export const DIAGNOSTICS_FILE = 'diagnostics.jsonl';
 
-type Diag = { dispatchErrors: number; outcomeThrows: number };
+export type Diag = { dispatchErrors: number; outcomeThrows: number };
 
 /** The non-default part of a vector: the spec of equal vectors is one string, and a short one. */
-function specOf(overrides: VariantOverrides): string {
+export function specOf(overrides: VariantOverrides): string {
   const defaults = DEFAULT_PARAMS2 as unknown as Record<string, unknown>;
   const diff: VariantOverrides = {};
   for (const [key, value] of Object.entries(overrides)) if (value !== defaults[key]) diff[key] = value;
@@ -58,7 +58,7 @@ function specOf(overrides: VariantOverrides): string {
 }
 
 /** The diagnostics a previous (interrupted) run of this directory stored, by task key. A torn last line is ignored. */
-function readStoredDiagnostics(path: string): Map<string, Diag> {
+export function readStoredDiagnostics(path: string): Map<string, Diag> {
   const out = new Map<string, Diag>();
   if (!existsSync(path)) return out;
   for (const line of readFileSync(path, 'utf8').split('\n')) {

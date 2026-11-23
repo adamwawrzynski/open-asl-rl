@@ -395,7 +395,7 @@ describe('atomic state', () => {
 });
 
 describe('best.json', () => {
-  it('[TUN-004] holds the merged 41-field vector, its hash, generation and objective of the best history entry', async () => {
+  it('[TUN-004] holds the merged vector (every field of the default vector: 41 before FIX-007, 47 since), its hash, generation and objective of the best history entry', async () => {
     await runTune(optsOf(), depsOf(toyEvaluator().evaluate));
     const hist = lines('history.jsonl').map((l) => JSON.parse(l) as HistoryEntry);
     const top = Math.max(...hist.map((h) => h.objective));
