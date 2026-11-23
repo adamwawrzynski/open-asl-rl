@@ -24,13 +24,13 @@
 ## 5. Calibration and campaign
 
 - [x] 5.1 After the Stage A validation has finished and the base vector is fixed: write the base into the space file (own commit), run the calibration (5 repeats of the base), report noise and cost; stop if SD > 0.03 [DEF-003]
-- [ ] 5.2 Launch the campaign in the background (population 8, 12 generations, local MLflow), watch for completion, write `experiments/M1-r2b-stageB-report.md` (untracked) [DEF-003]
+- [x] 5.2 Launch the campaign in the background (done at population 6, 5 generations by the 5 h cost rule; local MLflow), watch for completion, write `experiments/M1-r2b-stageB-report.md` (untracked) [DEF-003]
 
 ## 6. Validation and delivery
 
-- [ ] 6.1 Run `arena validate --mode defender` on the top 3 vectors; check the base's failed/capped counts first; write `experiments/M1-r2b-stageB-validation.md` [DEF-005]
-- [ ] 6.2 If accepted: failing identity test in the fork, then register `heuristic2-t2` (id, name, version, order, hash, no logic edits) [DEF-007]
-- [ ] 6.3 Leaderboard/matrix re-run including `heuristic2-t2` (also report "no accepted improvement" when nothing passed) [DEF-007]
+- [x] 6.1 Run `arena validate --mode defender` on the top 3 vectors; check the base's failed/capped counts first; write `experiments/M1-r2b-stageB-validation.md` [DEF-005]
+- [x] 6.2 (not applicable: no accepted improvement, nothing registered) If accepted: failing identity test in the fork, then register `heuristic2-t2` (id, name, version, order, hash, no logic edits) [DEF-007]
+- [x] 6.3 (reported "no accepted improvement" in M1-r2b-stageB-validation.md and M1-r2b-stageB-report.md; no t2 to add) Leaderboard/matrix re-run including `heuristic2-t2` (also report "no accepted improvement" when nothing passed) [DEF-007]
 
 ## 7. Verify
 
