@@ -17,8 +17,8 @@
 
 ## 3. Validation (FIX-008)
 
-- [ ] 3.1 Write failing tests for the validation arithmetic (paired bootstrap, canary rule F5, pooled sk-s31/lma-4/sk-s33 check, insufficient-data rule) with a stub; reuse the paired bootstrap of `arena validate` [FIX-008]
-- [ ] 3.2 Implement the plan/run/report (seed prefix `fixv`, F1-F5, flag-by-flag fallback); refuse prefixes of other phases; print the plan and a 20-game timing probe first
+- [x] 3.1 Write failing tests for the validation arithmetic (paired bootstrap, canary rule F5, pooled sk-s31/lma-4/sk-s33 check, insufficient-data rule) with a stub; reuse the paired bootstrap of `arena validate` [FIX-008]
+- [x] 3.2 Implement the plan/run/report (seed prefix `fixv`, F1-F5, flag-by-flag fallback); refuse prefixes of other phases; print the plan and a 20-game timing probe first
 - [ ] 3.3 After the Stage B validation has finished: run F1-F5 for the full candidate; if it fails, run each flag alone; write `experiments/M1-h2-fixes-validation.md` (untracked in the fork)
 
 ## 4. Delivery (FIX-009)
