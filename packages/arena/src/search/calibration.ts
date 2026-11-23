@@ -120,7 +120,7 @@ export interface CostSummary {
   pooled: PooledCostCell[];
   /** The pooled p90 core-seconds of each budget: the number of the budget rule. */
   p90ByBudget: Record<number, number>;
-  /** Budgets with games that have no cost (`error`, `crash`): the p90 of such a budget is over fewer games than planned, so no budget may be chosen from it. */
+  /** Budgets with games that have no usable cost (`timeout`: censored at the limit; `error`, `crash`: none): the p90 of such a budget is not the budget's, so no budget may be chosen from it. */
   incomplete: { budget: number; games: number; reason: string }[];
 }
 
@@ -155,9 +155,10 @@ export function summarizeCosts(games: readonly GameCost[]): CostSummary {
   for (const p of pooled) p90ByBudget[p.budget] = p.p90;
   const incomplete: CostSummary['incomplete'] = [];
   for (const budget of budgets) {
-    const lost = games.filter((g) => g.budget === budget && g.coreSeconds === null);
+    // a timed-out game is censored (only its limit is known) and an error or crash has no cost: none can decide the budget
+    const lost = games.filter((g) => g.budget === budget && (g.coreSeconds === null || g.status === 'timeout'));
     if (lost.length === 0) continue;
-    const reasons = (['error', 'crash'] as const).flatMap((s) => {
+    const reasons = (['timeout', 'error', 'crash'] as const).flatMap((s) => {
       const n = lost.filter((g) => g.status === s).length;
       return n > 0 ? [`${s} ${n}`] : [];
     });

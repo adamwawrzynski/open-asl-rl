@@ -86,7 +86,7 @@ function input(over: Partial<ReportInput> = {}): ReportInput {
     note: null,
     grid: [8, 32, 128],
     measurement: { summary: summarizeMeasurements({ 'sk-s7': [sample({ value: 0 }), sample({ value: 0.2 })] }), sims: 32, seed: 'scal-m0' },
-    searchStats: [{ budget: 32, games: 50, searches: 400, rollouts: 12800, searchMs: 64000, meanMsPerRollout: 5 }],
+    searchStats: [{ budget: 32, games: 50, searches: 400, rollouts: 12800, searchMs: 64000, meanMsPerRollout: 5, fallbacks: 0, swallowedErrors: 0, truncatedRollouts: 0 }],
     failures: [],
     meta: {
       command: 'pnpm arena search-calibrate --out runs/scal',
@@ -218,7 +218,11 @@ const MANIFEST: RunManifest = {
 };
 
 /** A pool stub: writes one fake record per task, costing `ms(budget)`, except the tasks `fail` names (reported as failed). */
-function stubPool(ms: (budget: number, task: GameTask) => number, fail: (budget: number, task: GameTask) => 'error' | 'crash' | 'timeout' | null = () => null) {
+function stubPool(
+  ms: (budget: number, task: GameTask) => number,
+  fail: (budget: number, task: GameTask) => 'error' | 'crash' | 'timeout' | null = () => null,
+  stats: (budget: number, task: GameTask) => Partial<Record<'fallbacks' | 'swallowedErrors' | 'truncatedRollouts', number>> = () => ({}),
+) {
   const calls: { tasks: GameTask[]; opts: PoolOptions }[] = [];
   const runTasks = async (tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> => {
     calls.push({ tasks, opts });
@@ -245,7 +249,7 @@ function stubPool(ms: (budget: number, task: GameTask) => number, fail: (budget:
         mirror: task.mirror,
         ms: ms(sims, task),
         capped: false,
-        searchStats: { [side]: { decisions: 10, searches: 4, rollouts: 4 * sims, truncatedRollouts: 0, wallMs: 4 * sims * 5, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null } },
+        searchStats: { [side]: { decisions: 10, searches: 4, rollouts: 4 * sims, truncatedRollouts: 0, wallMs: 4 * sims * 5, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null, ...stats(sims, task) } },
       } as unknown as GameRecord;
       writer.append(rec);
       result.written++;
@@ -322,13 +326,52 @@ describe('[SEA-003] arena search-calibrate, the run', () => {
     expect(out.summary.p90ByBudget).toEqual({ 4: 20, 8: 40, 16: 80, 32: 160 });
   });
 
-  it('counts a timed-out game at the watchdog limit and reports it', async () => {
+  it('treats a timed-out game as censored: it counts at the watchdog limit (a lower bound), is reported, and the budget is not decidable (exit 1, no config)', async () => {
     const out = await runSearchCalibration(options({ budgets: [4, 8, 16, 32], taskTimeoutMs: 900_000 }), deps({ runTasks: stubPool(() => 1000, (budget, task) => (budget === 32 && task.scenarioId === 'lma-6' && task.seed === 'scal-1' && task.mirror ? 'timeout' : null)).runTasks }));
     const cell = out.summary.cells.find((c) => c.budget === 32 && c.scenario === 'lma-6')!;
     expect(cell).toMatchObject({ games: 4, failed: 1, timedOut: 1, withCost: 4, max: 900 });
-    expect(out.summary.p90ByBudget[32]).toBe(900);
-    expect(out.verdict).toEqual({ primary: 16 });
+    expect(out.summary.incomplete).toEqual([{ budget: 32, games: 1, reason: 'timeout 1' }]);
+    expect(out.verdict).toBeNull();
+    expect(out.exitCode).toBe(1);
+    expect(out.message).toMatch(/incomplete[\s\S]*timeout/);
+    expect(existsSync(join(dir, 'r3-search.json'))).toBe(false);
     expect(readFileSync(join(dir, 'report.md'), 'utf8')).toMatch(/lma-6[^\n]*scal-1[^\n]*timeout/);
+    expect(readFileSync(join(dir, 'report.md'), 'utf8')).toMatch(/censored/i);
+  });
+
+  it('refuses a watchdog of 300 seconds or less (it would censor a slow game and could make a budget look affordable), before anything is played', async () => {
+    const pool = stubPool(() => 1000);
+    for (const taskTimeoutMs of [120_000, 300_000]) {
+      await expect(runSearchCalibration(options({ taskTimeoutMs }), deps({ runTasks: pool.runTasks }))).rejects.toThrow(/300/);
+    }
+    expect(pool.calls).toHaveLength(0);
+    expect(existsSync(join(dir, 'out'))).toBe(false);
+  });
+
+  it('is incomplete when a search of a budget swallowed an error: a degraded game looks cheap, so no budget is chosen and no config is written', async () => {
+    const out = await runSearchCalibration(options({ budgets: [4, 8, 16, 32] }), deps({ runTasks: stubPool(() => 1000, () => null, (budget, task) => (budget === 16 && task.scenarioId === 'sk-s7' && task.seed === 'scal-0' && !task.mirror ? { swallowedErrors: 2 } : {})).runTasks }));
+    expect(out.exitCode).toBe(1);
+    expect(out.verdict).toBeNull();
+    expect(out.message).toMatch(/budget 16[^;]*2 swallowed errors/);
+    expect(existsSync(join(dir, 'r3-search.json'))).toBe(false);
+    expect(readFileSync(join(dir, 'report.md'), 'utf8')).toMatch(/\| 16 \|[^\n]*\| 2 \|/);
+  });
+
+  it('is incomplete when mcts2 played a decision as plain Heuristic 2 (a fallback) in a calibration scenario: they are all search scenarios, so none is expected', async () => {
+    const out = await runSearchCalibration(options({ budgets: [4, 8, 16, 32] }), deps({ runTasks: stubPool(() => 1000, () => null, (budget) => (budget === 4 ? { fallbacks: 3 } : {})).runTasks }));
+    expect(out.exitCode).toBe(1);
+    expect(out.verdict).toBeNull();
+    expect(out.message).toMatch(/budget 4[^;]*fallback/);
+    expect(existsSync(join(dir, 'r3-search.json'))).toBe(false);
+  });
+
+  it('reports truncated rollouts loudly (count and share) but does not block the verdict', async () => {
+    const out = await runSearchCalibration(options({ budgets: [4, 8, 16, 32] }), deps({ runTasks: stubPool(() => 1000, () => null, (budget) => (budget === 8 ? { truncatedRollouts: 8 } : {})).runTasks }));
+    expect(out.exitCode).toBe(0);
+    expect(out.verdict).toEqual({ primary: 32 });
+    const report = readFileSync(join(dir, 'report.md'), 'utf8');
+    expect(report).toMatch(/TRUNCATED ROLLOUTS/);
+    expect(report).toMatch(/budget 8[^\n]*\b64\b[^\n]*rollouts/i);
   });
 
   it('is incomplete after a crashed or failed game: no budget is chosen, no config is written, exit 1, the game is listed', async () => {

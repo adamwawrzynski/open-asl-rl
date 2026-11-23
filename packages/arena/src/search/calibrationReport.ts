@@ -70,6 +70,12 @@ export interface SearchStatsRow {
   searches: number;
   rollouts: number;
   searchMs: number;
+  /** Decisions played as plain Heuristic 2 (expected only in non-search scenarios; none of the calibration scenarios is one). */
+  fallbacks: number;
+  /** Errors thrown inside a search and swallowed: the decision fell back to Heuristic 2's own choice. */
+  swallowedErrors: number;
+  /** Rollouts that stopped before their Player Turn boundary without the game being over (their value is degraded). */
+  truncatedRollouts: number;
   /** `searchMs / rollouts`, the MEAN milliseconds per rollout (yields are off, so search time is rollout time plus the UCB bookkeeping). */
   meanMsPerRollout: number;
 }
@@ -186,6 +192,10 @@ export function renderCalibrationReport(r: ReportInput): string {
     if (r.grid !== null) lines.push('', `Exploratory grid: ${r.grid.join(', ')}.`);
     lines.push('', `Rule: 32 simulations if the pooled p90 at 32 is at most ${MAX_P90_CORE_SECONDS}; otherwise the largest of 16, 8 and 4 that fits; if even 4 does not fit, "${NOT_AFFORDABLE}". A reduced grid always contains the primary budget.`);
   }
+  const truncated = r.searchStats.filter((x) => x.truncatedRollouts > 0);
+  if (truncated.length > 0) {
+    lines.push('', `**TRUNCATED ROLLOUTS** (their value is degraded; not blocking): ${truncated.map((x) => `budget ${x.budget} ${x.truncatedRollouts} of ${x.rollouts} rollouts (${(100 * x.truncatedRollouts / x.rollouts).toFixed(1)}%)`).join('; ')}.`);
+  }
   if (r.failures.length > 0 || r.summary.incomplete.length > 0) {
     lines.push('', `**Failed games: ${r.failures.length}** (listed below). They are counted, never dropped.`);
   }
@@ -199,9 +209,11 @@ export function renderCalibrationReport(r: ReportInput): string {
       '',
       'Summed over the games that carry `searchStats` (the `mcts2` seat). The mean milliseconds per rollout is search wall time / rollouts; for the median and p90 see the measurement pass.',
       '',
-      '| Budget | Games | Searches | Rollouts | Search ms | Mean ms per rollout |',
-      '| --- | --- | --- | --- | --- | --- |',
-      ...r.searchStats.map((s) => `| ${s.budget} | ${s.games} | ${s.searches} | ${s.rollouts} | ${f1(s.searchMs)} | ${f2(s.meanMsPerRollout)} |`),
+      '| Budget | Games | Searches | Rollouts | Search ms | Mean ms per rollout | Fallback decisions | Swallowed errors | Truncated rollouts | Truncated share |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      ...r.searchStats.map((s) => `| ${s.budget} | ${s.games} | ${s.searches} | ${s.rollouts} | ${f1(s.searchMs)} | ${f2(s.meanMsPerRollout)} | ${s.fallbacks} | ${s.swallowedErrors} | ${s.truncatedRollouts} | ${s.rollouts === 0 ? 'n/a' : `${(100 * s.truncatedRollouts / s.rollouts).toFixed(1)}%`} |`),
+      '',
+      'Fallback decisions and swallowed errors make a game cheap-looking (the bot played plain Heuristic 2): a budget with any makes the run incomplete. None of the five calibration scenarios is a fallback scenario, so no fallback is expected.',
     );
   }
 
@@ -209,7 +221,7 @@ export function renderCalibrationReport(r: ReportInput): string {
   else if (r.measurementError) lines.push('', '## Measurement pass', '', `Not available: ${r.measurementError}.`);
 
   if (r.failures.length > 0) {
-    lines.push('', '## Failed games', '', '| Budget | Scenario | Seed | Mirrored | Reason | Error |', '| --- | --- | --- | --- | --- | --- |');
+    lines.push('', '## Failed games', '', 'A timed-out game is CENSORED: it ran at least the watchdog limit (counted at the limit, which is above the 300 core-second line), its true cost is unknown, and its budget is not decidable until it is replayed with a longer limit.', '', '| Budget | Scenario | Seed | Mirrored | Reason | Error |', '| --- | --- | --- | --- | --- | --- |');
     for (const f of r.failures) lines.push(`| ${f.budget} | ${f.scenario} | ${f.seed} | ${f.mirror ? 'yes' : 'no'} | ${f.reason} | ${f.error} |`);
   }
 

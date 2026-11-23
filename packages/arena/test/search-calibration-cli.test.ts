@@ -34,12 +34,36 @@ describe('[SEA-003] arena search-calibrate, the command line', () => {
     expect(err).toContain('--out');
   });
 
-  it('refuses a reduced run (not all of the budgets 4, 8, 16, 32, or other scenarios or seeds) that does not name --config-out, so it can never overwrite the committed experiments/r3-search.json', async () => {
+  it('writes the committed config only for the full spec run: any other budgets (also 4,8,16,32 without 128), scenarios, seeds, --max-steps or --measure-sims needs --config-out, and the message names the option', async () => {
     const out = join(dir, 'out');
-    for (const extra of [['--budgets', '4,8'], ['--scenarios', 'sk-s7'], ['--seeds', '2']]) {
+    const cases: [string[], string][] = [
+      [['--budgets', '4,8'], '--budgets'],
+      [['--budgets', '4,8,16,32'], '--budgets'],
+      [['--budgets', '4,8,16,32,128,256'], '--budgets'],
+      [['--scenarios', 'sk-s7'], '--scenarios'],
+      [['--seeds', '2'], '--seeds'],
+      [['--seeds', '6'], '--seeds'],
+      [['--max-steps', '1000'], '--max-steps'],
+      [['--measure-sims', '16'], '--measure-sims'],
+    ];
+    for (const [extra, option] of cases) {
       const { code, err } = await run(['--out', out, ...extra]);
-      expect(code).toBe(2);
+      expect(code, extra.join(' ')).toBe(2);
       expect(err).toContain('--config-out');
+      expect(err).toContain(option);
+    }
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('refuses a --timeout-ms of 300 seconds or less, with or without --config-out (a watchdog at or under the 300 s line censors slow games)', async () => {
+    const out = join(dir, 'out');
+    for (const extra of [[], ['--config-out', join(dir, 'c.json')]]) {
+      for (const ms of ['120000', '300000']) {
+        const { code, err } = await run(['--out', out, '--timeout-ms', ms, ...extra]);
+        expect(code, ms).toBe(2);
+        expect(err).toContain('--timeout-ms');
+        expect(err).toContain('300');
+      }
     }
     expect(existsSync(out)).toBe(false);
   });

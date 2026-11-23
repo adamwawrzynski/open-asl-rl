@@ -138,7 +138,7 @@ describe('[SEA-003] the cost summary', () => {
     expect(s.p90ByBudget[32]).toBe(18);
   });
 
-  it('counts failed, crashed and timed-out games and never drops them: a timeout counts at its limit, an error or crash has no cost and makes the summary incomplete', () => {
+  it('counts failed, crashed and timed-out games and never drops them: a timeout counts at its limit (a lower bound), and a timeout, an error or a crash makes the budget incomplete', () => {
     const games: GameCost[] = [
       cost('sk-s7', 32, 100),
       cost('sk-s7', 32, 200),
@@ -151,7 +151,8 @@ describe('[SEA-003] the cost summary', () => {
     expect(s.cells[0]).toMatchObject({ games: 6, failed: 3, timedOut: 1, capped: 1, withCost: 4 });
     expect(s.pooled.find((p) => p.budget === 32)).toMatchObject({ games: 6, failed: 3, timedOut: 1, capped: 1 });
     expect(s.p90ByBudget[32]).toBe(600);
-    expect(s.incomplete).toEqual([{ budget: 32, games: 2, reason: 'error 1, crash 1' }]);
+    // a timed-out game is censored (its cost is only a lower bound), so it makes the budget undecidable like an error or crash
+    expect(s.incomplete).toEqual([{ budget: 32, games: 3, reason: 'timeout 1, error 1, crash 1' }]);
   });
 
   it('is complete when every game has a cost, and keeps the budgets in ascending order', () => {

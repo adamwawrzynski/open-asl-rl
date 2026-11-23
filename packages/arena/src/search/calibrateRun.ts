@@ -18,7 +18,7 @@ import { toRunRef, writeManifest, type RunManifest } from '../provenance';
 import { forEachRecord, gameFiles } from '../record';
 import { writeAtomic } from '../tune/run';
 import { encodeVariant } from '../variant';
-import { NOT_AFFORDABLE, RULE_BUDGETS, gridFor, selectBudget, summarizeCosts, type BudgetVerdict, type CostSummary, type GameCost } from './calibration';
+import { BUDGETS, CALIBRATION_SCENARIOS, MAX_P90_CORE_SECONDS, NOT_AFFORDABLE, RULE_BUDGETS, gridFor, selectBudget, summarizeCosts, type BudgetVerdict, type CostSummary, type GameCost } from './calibration';
 import { CALIBRATION_SEED_PREFIX, buildConfig, renderCalibrationReport, type CalibrationConfigFile, type FailedGame, type SearchStatsRow } from './calibrationReport';
 import { measureScenario, summarizeMeasurements, type Measured, type MeasureOptions, type RolloutSample } from './measure';
 
@@ -64,6 +64,26 @@ export function planCalibrationGames(o: PlanOptions): PlannedGame[] {
   return plan;
 }
 
+/** The watchdog must exceed the 300 core-second line of the rule, else a censored slow game could make a budget look affordable. */
+export const MIN_TIMEOUT_MS = MAX_P90_CORE_SECONDS * 1000;
+/** The spec values of the committed experiment: `--max-steps`, `--measure-sims`, seeds per scenario. */
+const SPEC_MAX_STEPS = 3000;
+const SPEC_MEASURE_SIMS = 32;
+const SPEC_SEEDS = 5;
+
+/** The options that deviate from the full spec run (SEA-003), by name; empty: the run may write the committed config. */
+export function fullRunDeviations(o: { budgets: readonly number[]; scenarios: readonly string[]; seeds: number; maxSteps: number; taskTimeoutMs: number; measureSims: number }): string[] {
+  const sameSet = (a: readonly (string | number)[], b: readonly (string | number)[]): boolean => a.length === b.length && b.every((x) => a.includes(x));
+  const out: string[] = [];
+  if (!sameSet(o.budgets, BUDGETS)) out.push(`--budgets ${o.budgets.join(',')} (the experiment is exactly ${BUDGETS.join(',')})`);
+  if (!sameSet(o.scenarios, CALIBRATION_SCENARIOS)) out.push(`--scenarios ${o.scenarios.join(',')} (the experiment is exactly ${CALIBRATION_SCENARIOS.join(',')})`);
+  if (o.seeds !== SPEC_SEEDS) out.push(`--seeds ${o.seeds} (the experiment is ${SPEC_SEEDS}, 10 games per cell)`);
+  if (o.maxSteps !== SPEC_MAX_STEPS) out.push(`--max-steps ${o.maxSteps} (the experiment is ${SPEC_MAX_STEPS})`);
+  if (o.taskTimeoutMs <= MIN_TIMEOUT_MS) out.push(`--timeout-ms ${o.taskTimeoutMs} (must be above ${MIN_TIMEOUT_MS})`);
+  if (o.measureSims !== SPEC_MEASURE_SIMS) out.push(`--measure-sims ${o.measureSims} (the experiment is ${SPEC_MEASURE_SIMS})`);
+  return out;
+}
+
 export interface CalibrationOptions {
   outDir: string;
   workers: number;
@@ -72,7 +92,7 @@ export interface CalibrationOptions {
   /** Seeds per scenario (games per cell: 2 x this). */
   seeds: number;
   maxSteps: number;
-  /** Wall-clock limit per game; a game that hits it counts at this cost. Must exceed the 300 core-seconds of the rule to be conservative. */
+  /** Wall-clock limit per game; a game that hits it is censored and counts at this cost. Must be above `MIN_TIMEOUT_MS` (the 300 core-seconds of the rule). */
   taskTimeoutMs: number;
   /** Simulations of the measurement pass. */
   measureSims: number;
@@ -111,7 +131,7 @@ export interface CalibrationOutcome {
 interface Played {
   ms: number;
   capped: boolean;
-  stats: { searches: number; rollouts: number; wallMs: number } | null;
+  stats: { searches: number; rollouts: number; wallMs: number; fallbacks: number; swallowedErrors: number; truncatedRollouts: number } | null;
 }
 
 function readJsonIfExists(path: string): Record<string, unknown> | null {
@@ -131,7 +151,7 @@ function readPlayed(dir: string, sideOf: ReadonlyMap<string, SideId>): Map<strin
       const side = sideOf.get(rec.key);
       if (side === undefined || played.has(rec.key)) return;
       const s = rec.searchStats?.[side];
-      played.set(rec.key, { ms: rec.ms, capped: rec.capped, stats: s ? { searches: s.searches, rollouts: s.rollouts, wallMs: s.wallMs } : null });
+      played.set(rec.key, { ms: rec.ms, capped: rec.capped, stats: s ? { searches: s.searches, rollouts: s.rollouts, wallMs: s.wallMs, fallbacks: s.fallbacks, swallowedErrors: s.swallowedErrors, truncatedRollouts: s.truncatedRollouts } : null });
     });
   }
   return played;
@@ -144,6 +164,9 @@ export async function runSearchCalibration(opts: CalibrationOptions, deps: Calib
   const measure = deps.measure ?? measureScenario;
   const loadavg = deps.loadavg ?? osLoadavg;
   const started = performance.now();
+  if (opts.taskTimeoutMs <= MIN_TIMEOUT_MS) {
+    throw new Error(`--timeout-ms ${opts.taskTimeoutMs} is not above ${MIN_TIMEOUT_MS} ms (the 300 core-second line of the budget rule): a watchdog at or below it would censor a slow game and could make a budget look affordable`);
+  }
 
   // ---- a reused directory must hold comparable games
   const runPath = join(opts.outDir, 'run.json');
@@ -199,7 +222,7 @@ export async function runSearchCalibration(opts: CalibrationOptions, deps: Calib
   // ---- the cost of every planned game, and the failures (never dropped)
   const games: GameCost[] = [];
   const failures: FailedGame[] = [];
-  const statsByBudget = new Map<number, { games: number; searches: number; rollouts: number; wallMs: number }>();
+  const statsByBudget = new Map<number, { games: number; searches: number; rollouts: number; wallMs: number; fallbacks: number; swallowedErrors: number; truncatedRollouts: number }>();
   for (const g of plan) {
     const key = keyOf.get(g)!;
     const rec = played.get(key);
@@ -207,11 +230,14 @@ export async function runSearchCalibration(opts: CalibrationOptions, deps: Calib
     if (rec !== undefined) {
       games.push({ ...base, coreSeconds: rec.ms / 1000, status: rec.capped ? 'capped' : 'ok' });
       if (rec.stats !== null) {
-        const row = statsByBudget.get(g.budget) ?? { games: 0, searches: 0, rollouts: 0, wallMs: 0 };
+        const row = statsByBudget.get(g.budget) ?? { games: 0, searches: 0, rollouts: 0, wallMs: 0, fallbacks: 0, swallowedErrors: 0, truncatedRollouts: 0 };
         row.games++;
         row.searches += rec.stats.searches;
         row.rollouts += rec.stats.rollouts;
         row.wallMs += rec.stats.wallMs;
+        row.fallbacks += rec.stats.fallbacks;
+        row.swallowedErrors += rec.stats.swallowedErrors;
+        row.truncatedRollouts += rec.stats.truncatedRollouts;
         statsByBudget.set(g.budget, row);
       }
       continue;
@@ -226,7 +252,7 @@ export async function runSearchCalibration(opts: CalibrationOptions, deps: Calib
   const summary = summarizeCosts(games);
   const searchStats: SearchStatsRow[] = [...statsByBudget.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([budget, s]) => ({ budget, games: s.games, searches: s.searches, rollouts: s.rollouts, searchMs: s.wallMs, meanMsPerRollout: s.rollouts === 0 ? Number.NaN : s.wallMs / s.rollouts }));
+    .map(([budget, s]) => ({ budget, games: s.games, searches: s.searches, rollouts: s.rollouts, searchMs: s.wallMs, fallbacks: s.fallbacks, swallowedErrors: s.swallowedErrors, truncatedRollouts: s.truncatedRollouts, meanMsPerRollout: s.rollouts === 0 ? Number.NaN : s.wallMs / s.rollouts }));
 
   // ---- the rule
   const partial = !RULE_BUDGETS.every((b) => opts.budgets.includes(b));
@@ -234,7 +260,12 @@ export async function runSearchCalibration(opts: CalibrationOptions, deps: Calib
   const notes: string[] = [];
   if (partial) notes.push(`partial run: the budgets ${opts.budgets.join(', ')} do not include all of 4, 8, 16 and 32 that the budget rule needs, so no budget is chosen and this is not the calibration`);
   if (summary.incomplete.length > 0) {
-    notes.push(`incomplete: ${summary.incomplete.map((i) => `budget ${i.budget} has ${i.games} game${i.games === 1 ? '' : 's'} without a cost (${i.reason})`).join('; ')}; rerun the same --out to play them again`);
+    notes.push(`incomplete: ${summary.incomplete.map((i) => `budget ${i.budget} has ${i.games} game${i.games === 1 ? '' : 's'} without a usable cost (${i.reason}; a timeout is censored at the limit)`).join('; ')}; rerun the same --out to play them again (a timeout again needs a longer --timeout-ms)`);
+  }
+  // a game in which the search degraded to plain Heuristic 2 looks cheap: it must not enter the p90 of a budget unflagged
+  const degraded = searchStats.filter((r) => r.swallowedErrors > 0 || r.fallbacks > 0);
+  if (degraded.length > 0) {
+    notes.push(`incomplete: degraded search, ${degraded.map((r) => `budget ${r.budget} has ${r.swallowedErrors} swallowed error${r.swallowedErrors === 1 ? '' : 's'} and ${r.fallbacks} fallback decision${r.fallbacks === 1 ? '' : 's'} (the games played plain Heuristic 2 where the search failed; none of the calibration scenarios is a fallback scenario)`).join('; ')}`);
   }
   if (notes.length === 0) {
     verdict = selectBudget({ 4: summary.p90ByBudget[4]!, 8: summary.p90ByBudget[8]!, 16: summary.p90ByBudget[16]!, 32: summary.p90ByBudget[32]! });
@@ -300,7 +331,7 @@ export async function runSearchCalibration(opts: CalibrationOptions, deps: Calib
   writeManifest(opts.outDir, { ...manifest, endedAt }, null);
 
   const stopped = verdict !== null && 'stop' in verdict;
-  const incomplete = summary.incomplete.length > 0;
+  const incomplete = summary.incomplete.length > 0 || degraded.length > 0;
   const message = stopped
     ? NOT_AFFORDABLE
     : incomplete

@@ -17,8 +17,8 @@ import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, typ
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
 import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
-import { BUDGETS, CALIBRATION_SCENARIOS, RULE_BUDGETS } from './search/calibration';
-import { runSearchCalibration } from './search/calibrateRun';
+import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
+import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { encodeVariant } from './variant';
 import { formatCalibration } from './tune/calibrate';
 import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
@@ -209,17 +209,19 @@ Commands:
       over the scenarios: 32 simulations if it is at most 300 core-seconds, else the largest of 16, 8 and 4 that fits,
       else "search not affordable" (printed; exit code 1; the report is written, the config is not). A game that fails or
       crashes has no cost: it is listed and counted, and the run is INCOMPLETE (exit code 1, no budget, no config) until
-      the same --out is run again; a game that hits the watchdog counts at --timeout-ms (default 1800000 = 30 minutes, far above
-      the 300 core-seconds of the rule, so a timed-out game can never make a budget look cheaper).
+      the same --out is run again; a game that hits the watchdog counts at --timeout-ms (default 1800000 = 30 minutes; a value of
+      300000 or less is refused) and is CENSORED: the budget is then not decidable. A budget whose games swallowed a
+      search error or played fallback decisions (cheap-looking plain Heuristic 2) is likewise incomplete; truncated
+      rollouts are reported loudly but do not block.
       After the games, one game per scenario at --measure-sims simulations is played in this process alone (a single
       worker, nothing in parallel) with the timed rollout hook: median and p90 milliseconds per rollout and per evaluate
       call, and the SD of the rollout value of the default preset. The report (--report, default <dir>/M1-r3-calibration.md)
       has the cost tables, the pooled p90 per budget, the primary budget, the grid, the SD, the machine load average
       before and after, the engine pin and the command. --config-out (default experiments/r3-search.json in this
       repository: the COMMITTED experiment config) holds { primaryBudget, grid, p90CoreSecondsPerGame, enginePin,
-      seedPrefix, gamesPerCell, scenarios }; a reduced run (fewer budgets than 4, 8, 16 and 32, other scenarios or
-      --seeds) must name --config-out so it can never overwrite it, and writes a config marked "partial" with no
-      primary budget when 4, 8, 16 and 32 were not all measured. The seed prefix scal is disjoint from tune-g, cal, val,
+      seedPrefix, gamesPerCell, scenarios }; only the full run (budgets exactly 4,8,16,32,128, the five scenarios,
+      --seeds 5, --max-steps 3000, --measure-sims 32) may write it: any other value needs --config-out; a run that did not measure all of
+      4, 8, 16 and 32 writes a config marked "partial" with no primary budget. The seed prefix scal is disjoint from tune-g, cal, val,
       valb, fixv, arena-, d<digits>, gate and sval.
 
   arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
@@ -1552,10 +1554,11 @@ async function cmdSearchCalibrate(argv: string[], io: CliIo): Promise<number> {
   }
   const reportPath = resolve(optional(v, 'report') ?? join(outDir, 'M1-r3-calibration.md'));
   const configArg = optional(v, 'config-out');
-  // the default config is the COMMITTED experiment config: only the full calibration may write it
-  const full = RULE_BUDGETS.every((b) => budgets.includes(b)) && seeds === 5 && scenarios.length === CALIBRATION_SCENARIOS.length && CALIBRATION_SCENARIOS.every((id) => scenarios.includes(id));
-  if (configArg === undefined && !full) {
-    throw new UsageError('a reduced run (fewer budgets than 4, 8, 16 and 32, other --scenarios or --seeds) must name --config-out, so that it cannot overwrite the committed experiments/r3-search.json');
+  if (taskTimeoutMs <= MIN_TIMEOUT_MS) throw new UsageError(`--timeout-ms ${taskTimeoutMs} must be above ${MIN_TIMEOUT_MS}: a watchdog at or below the 300 core-second line of the budget rule would censor a slow game and could make a budget look affordable`);
+  // the default config is the COMMITTED experiment config: only the full spec run may write it
+  const deviations = fullRunDeviations({ budgets, scenarios, seeds, maxSteps, taskTimeoutMs, measureSims });
+  if (configArg === undefined && deviations.length > 0) {
+    throw new UsageError(`this is not the full calibration (${deviations.join('; ')}), so it must name --config-out and cannot overwrite the committed experiments/r3-search.json`);
   }
   const configPath = resolve(configArg ?? join(REPO_ROOT, 'experiments', 'r3-search.json'));
 
