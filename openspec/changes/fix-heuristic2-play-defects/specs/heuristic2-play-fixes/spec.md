@@ -2,8 +2,8 @@
 
 ### Requirement: FIX-001 — Vehicle in a target building
 With `fixVehicleInTarget` = 1, a vehicle (any non-personnel unit) SHALL NOT make a Control target hex "useless" to other own stacks:
-a target hex that holds own units only counts as held when it holds at least one own personnel unit able to gain Control (the rule
-that a vehicle does not gain building Control), and infantry stacks SHALL keep that hex as a goal until an own personnel unit
+a target hex that holds own units only counts as held when it holds at least one own personnel unit (a vehicle does not gain building Control;
+whether the personnel unit itself is Good Order or a leader-only stack is not tested by this fix), and infantry stacks SHALL keep that hex as a goal until an own personnel unit
 holds it. With 0 the behaviour SHALL be the current one.
 
 #### Scenario: Tank alone in the target building

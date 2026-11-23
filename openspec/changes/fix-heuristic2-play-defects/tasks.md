@@ -8,7 +8,7 @@
 
 ## 2. Fixes, each test first (FIX-001 ... FIX-006)
 
-- [ ] 2.1 `fixVehicleInTarget`: failing tests (tank alone in a one-hex target building; infantry already in) then implement in `move.ts usefulControlHexes` [FIX-001]
+- [x] 2.1 `fixVehicleInTarget`: failing tests (tank alone in a one-hex target building; infantry already in) then implement in `move.ts usefulControlHexes` [FIX-001]
 - [ ] 2.2 `fixOwnMeleeFire` and `fixSmallArmsVsVehicles`: failing tests on constructed fire positions (own units in Melee; rifle at a tank; ordnance at a tank; enemy-only hex identical) then implement in `fire.ts` [FIX-003, FIX-004]
 - [ ] 2.3 `fixCcAttack`: failing tests (HOLD unit in Close Combat; unit that may not attack) then implement in `move.ts chooseCc` [FIX-005]
 - [ ] 2.4 `fixLosFp`: failing tests (goal hexes within normal range; demand from missing firepower) on a sk-s31 position, then implement in `plan.ts`/`vc.ts` [FIX-002]
