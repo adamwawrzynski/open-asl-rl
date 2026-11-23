@@ -11,8 +11,8 @@
 
 ## 3. Validity gate (EVL-003)
 
-- [ ] 3.1 Write failing tests for the AUC computation and the gate decision (0.70 passes, 0.58 stops) in the RL repo [EVL-003]
-- [ ] 3.2 Implement the replay-based gate script (replay existing records to the end of Player Turns 2 and 4, evaluate, AUC pooled and per scenario) and run it on existing records of decided bots; write `experiments/M1-r3-eval-gate.md` (fork, untracked). If this first gate fails: report "evaluation not predictive" and go to group 3b (the one consented repetition); only a failure of the repetition stops the change and skips groups 4-9
+- [x] 3.1 Write failing tests for the AUC computation and the gate decision (0.70 passes, 0.58 stops) in the RL repo [EVL-003]
+- [x] 3.2 Implement the replay-based gate script (replay existing records to the end of Player Turns 2 and 4, evaluate, AUC pooled and per scenario) and run it on existing records of decided bots; write `experiments/M1-r3-eval-gate.md` (fork, untracked). If this first gate fails: report "evaluation not predictive" and go to group 3b (the one consented repetition); only a failure of the repetition stops the change and skips groups 4-9
 
 ## 3b. Second gate (user consented on 2026-11-20 to one repetition with the richer evaluation)
 
@@ -37,10 +37,10 @@
 
 ## 6. Arena support (SEA-001, SEA-002)
 
-- [ ] 6.1 Bump the RL submodule pin to the fork branch tip carrying groups 2-5 (own commit)
-- [ ] 6.2 Write failing tests `search-variant.test.ts`: round trip, key order, invalid keys, empty payload hash equals a bot built from the default configuration (SRC-008), `base` and `presets` validated like ARN-001, malformed spec never falls back to `random` [SEA-001]
-- [ ] 6.3 Write failing tests: statistics in the record and worker reply for search seats, failed game keeps the denominator [SEA-002]
-- [ ] 6.4 Implement spec resolution for `greedy2+…`/`mcts2+…` (reusing the `heuristic2+…` mechanism), the statistics in `play`/`worker`/`pool`
+- [x] 6.1 Bump the RL submodule pin to the fork branch tip carrying groups 2-5 (own commit)
+- [x] 6.2 Write failing tests `search-variant.test.ts`: round trip, key order, invalid keys, empty payload hash equals a bot built from the default configuration (SRC-008), `base` and `presets` validated like ARN-001, malformed spec never falls back to `random` [SEA-001]
+- [x] 6.3 Write failing tests: statistics in the record and worker reply for search seats, failed game keeps the denominator [SEA-002]
+- [x] 6.4 Implement spec resolution for `greedy2+…`/`mcts2+…` (reusing the `heuristic2+…` mechanism), the statistics in `play`/`worker`/`pool`
 
 ## 7. Calibration (SEA-003)
 
