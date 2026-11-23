@@ -45,7 +45,7 @@ units. With 0 the behaviour SHALL be the current one.
 
 ### Requirement: FIX-004 — Small arms against vehicles
 With `fixSmallArmsVsVehicles` = 1 an attack that can only affect vehicles, made with weapons that cannot harm them (infantry small
-arms and machine guns, not ordnance, not anti-tank weapons), SHALL score 0 for the vehicle targets instead of the outcome of a
+arms and machine guns fired as Infantry Fire Table attacks, including an anti-tank rifle declared in such an attack when the rules give it no effect on the target; not ordnance and not the To Hit / To Kill actions of anti-tank weapons), SHALL score 0 for the vehicle targets instead of the outcome of a
 fire at a morale-`pStandInMorale` unit. Targets that the weapon can affect (ordnance, AT weapons, flame, CE or unarmoured vehicle
 crews as the rules define) SHALL keep their score. With 0 the behaviour SHALL be the current one.
 
