@@ -35,5 +35,5 @@
 ## 7. Verify
 
 - [x] 7.1 `pnpm test` and `pnpm typecheck` in the RL repo; fork bots tests if the registry changed, all green
-- [ ] 7.2 Requirement coverage: every DEF-001..007 appears in at least one test title; run `scripts/check-requirement-coverage.mjs` (extended to the DEF prefix)
-- [ ] 7.3 Commit locally with explicit staging; the user pushes (no push or PR step)
+- [x] 7.2 Requirement coverage: DEF-001..006 appear in test titles (`scripts/check-requirement-coverage.mjs`, DEF prefix); DEF-007 (delivery of an accepted `heuristic2-t2`) is not applicable: no candidate was accepted, nothing was delivered, so there is no registry entry or delivery diff to test (Ruling: no artificial test tag; cost if wrong: none, the requirement stays in the canonical spec for a future accepted vector)
+- [x] 7.3 Commit locally with explicit staging; the user pushes (no push or PR step)
