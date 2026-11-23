@@ -13,7 +13,7 @@
 - [x] 2.3 `fixCcAttack`: failing tests (HOLD unit in Close Combat; unit that may not attack) then implement in `move.ts chooseCc` [FIX-005]
 - [x] 2.4 `fixLosFp`: failing tests (goal hexes within normal range; demand from missing firepower) on a sk-s31 position, then implement in `plan.ts`/`vc.ts` [FIX-002]
 - [x] 2.5 `fixClearPosture`: failing tests (reinforcements outside the area; `afv` posture unchanged) on an lma-6 position, then implement in `defend.ts` and keep the area hexes on the `Goal` [FIX-006]
-- [ ] 2.6 One test per flag that exactly that flag changes the decision and no other code path is taken [FIX-007]
+- [x] 2.6 One test per flag that exactly that flag changes the decision and no other code path is taken [FIX-007]
 
 ## 3. Validation (FIX-008)
 
