@@ -89,7 +89,7 @@ export interface CandidateReport {
   source: Candidate['source'];
   /** The decoded override vector. */
   overrides: Candidate['overrides'];
-  /** The merged 41-field vector. */
+  /** The merged parameter vector (41 fields before the play-fix flags of FIX-007, 47 since). */
   params: Heuristic2Params;
   /** Genes that differ from the default (needs the search space). */
   genes: GeneDelta[];

@@ -188,6 +188,29 @@ describe('the flag-by-flag fallback', () => {
     expect(v.fallback).toBe(true);
   });
 
+  it('[FIX-008] a failed game of the full candidate beats a failed check: "insufficient data (rerun the same --out)", and the flag stage is NOT started', async () => {
+    const failing: Script = (g) => (g.attacker === FULL && g.defender === 'pass' && g.scenario === 'sk-s7' ? { fail: true } : erroring(g));
+    const pool = stubPool(failing);
+    const v = await runFixesValidation(optionsOf({ seeds: SMALL }), depsOf(pool));
+    expect(v.candidates[0]!.verdicts.f4.verdict).toBe('fail');
+    expect(v.candidates[0]!.verdict).toBe('insufficient data');
+    expect(v.fallback).toBe(false);
+    expect(pool.log.calls).toHaveLength(1);
+    expect(v.summary).toBe('insufficient data (rerun the same --out)');
+  });
+
+  it('[FIX-008] in the flag stage a single flag with a failed game is insufficient data, not rejected, and the result stays open', async () => {
+    const single = singleFlagCandidates().find((c) => c.label === 'fixLosFp')!.spec;
+    const failing: Script = (g) => (g.attacker === single && g.defender === 'pass' && g.scenario === 'sk-s7' ? { fail: true } : erroring(g));
+    const v = await runFixesValidation(optionsOf({ seeds: SMALL }), depsOf(stubPool(failing)));
+    expect(v.fallback).toBe(true);
+    const by = Object.fromEntries(v.candidates.map((c) => [c.label, c]));
+    expect(by['fixLosFp']!.verdict).toBe('insufficient data');
+    expect(by['fixCcAttack']!.verdict).toBe('rejected');
+    expect(v.decision.outcome).toBe('insufficient data');
+    expect(v.summary).toMatch(/rerun the same --out.*fixLosFp/);
+  });
+
   it('[FIX-008] a rerun of the same --out after the flag stage plays nothing and gives the same result', async () => {
     const pool = stubPool(erroring);
     const first = await runFixesValidation(optionsOf({ seeds: SMALL }), depsOf(pool));

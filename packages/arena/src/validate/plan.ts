@@ -47,9 +47,9 @@ export function armDefs(canaries: readonly string[], seeds: Readonly<Record<ArmI
 }
 
 /** Seed prefixes of other phases and baselines: a validation seed must not start like any of them. */
-const RESERVED_PREFIXES = ['tune', 'cal', 'gate', 'scal', 'sval', 'arena'];
+const RESERVED_PREFIXES = ['tune', 'cal', 'gate', 'scal', 'sval', 'arena', 'fixv'];
 
-/** Refuses a seed prefix that is empty or could collide with the seeds of the campaign (`tune-g*`), calibration (`cal*`), search gate (`gate*`, `scal*`, `sval*`), baselines (`arena-*`, `d<digits>*`). */
+/** Refuses a seed prefix that is empty or could collide with the seeds of the campaign (`tune-g*`), calibration (`cal*`), search gate (`gate*`, `scal*`, `sval*`), baselines (`arena-*`, `d<digits>*`) and the play-fixes validation (`fixv*`, which only `--mode fixes` uses, through its own check). */
 export function assertSeedPrefix(prefix: string): void {
   if (prefix.length === 0) throw new Error('the seed prefix must not be empty');
   const clash = RESERVED_PREFIXES.find((r) => prefix.startsWith(r)) ?? (/^d\d/.test(prefix) ? 'd<digits>' : undefined);

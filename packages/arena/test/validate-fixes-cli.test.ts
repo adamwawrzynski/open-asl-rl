@@ -136,5 +136,6 @@ describe('usage', () => {
     expect(USAGE).toContain('--engine-pin');
     expect(USAGE).toContain('M1-h2-fixes-validation.md');
     expect(USAGE).toContain('insufficient data (rerun the same --out)');
+    expect(USAGE).toMatch(/whatever the checks say/);
   });
 });

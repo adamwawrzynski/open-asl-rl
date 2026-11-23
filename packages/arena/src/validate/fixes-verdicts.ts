@@ -417,10 +417,13 @@ export interface FixesEvaluateOptions {
 
 /**
  * All five checks of one candidate from per-game outcomes. Failed and capped games are in the arms as non-wins, so they
- * stay in the denominators. Accepted needs F1-F5 to pass and every game of the default and of the candidate to have ended
- * with a record and no cap, else "insufficient data (rerun the same --out)"; a failed check rejects, and stays a reject (a
- * missing baseline game only favours acceptance). A capped game of the candidate fails F4, so it is "rejected". With `opts.flag`
- * the two target clauses (F1 trio, F3 lma-6) follow `FIX_TARGETS`; every other check is unchanged.
+ * stay in the denominators. Precedence of the verdict (FIX-008): (1) a capped game of the candidate is "rejected" (it also
+ * fails F4); (2) otherwise any failed game of the candidate or of the default, or any capped game of the default, is
+ * "insufficient data (rerun the same --out)" whatever the checks say (such a game is a non-win that can turn a check either
+ * way: a capped default game lowers the attacker's wins against the default in F3, a failed candidate game can push F5 or
+ * F2 past their limits); (3) otherwise the checks decide: any failed check rejects, all five passing accepts, fewer games
+ * than the requirement names is insufficient data. With `opts.flag` the two target clauses (F1 trio, F3 lma-6) follow
+ * `FIX_TARGETS`; every other check is unchanged.
  */
 export function evaluateFixesCandidate(e: FixesEvidence, opts: FixesEvaluateOptions): FixesVerdict {
   const o: Options = { seed: opts.seed, resamples: opts.resamples ?? DEFAULT_RESAMPLES };
@@ -442,7 +445,7 @@ export function evaluateFixesCandidate(e: FixesEvidence, opts: FixesEvaluateOpti
   };
   const verdicts = [f1, f2, f3, f4, f5].map((c) => c.verdict);
   const checked: Overall = verdicts.includes('fail') ? 'rejected' : verdicts.every((v) => v === 'pass') ? 'accepted' : 'insufficient data';
-  const verdict: Overall = checked === 'accepted' && !completeness.complete ? 'insufficient data' : checked;
+  const verdict: Overall = e.cappedGames > 0 ? 'rejected' : !completeness.complete ? 'insufficient data' : checked;
   return { f1, f2, f3, f4, f5, completeness, verdict, accepted: verdict === 'accepted', message: verdict === 'insufficient data' ? INSUFFICIENT_MESSAGE : verdict };
 }
 

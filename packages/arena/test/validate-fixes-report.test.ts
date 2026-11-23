@@ -84,4 +84,12 @@ describe('the fixes report', () => {
     expect(md).not.toMatch(/not applicable for fix/);
     expect(md).not.toContain('target clause: not applicable');
   });
+
+  it('[FIX-008] states the verdict precedence and the pooled reading of F1 in the report', () => {
+    const md = renderFixesReport(fixesFileOf([reportOf('full')]));
+    expect(md).toMatch(/a capped game of the candidate is "rejected"; otherwise any failed game of the candidate or of the default, or a capped game of the default, is "insufficient data \(rerun the same --out\)" whatever the checks say/);
+    expect(md).toMatch(/Precedence: \(1\)/);
+    expect(md).not.toMatch(/any failed check rejects;/);
+    expect(md).toMatch(/not scenario by scenario/);
+  });
 });

@@ -90,13 +90,15 @@ export function singleFlagCandidates(): FixCandidate[] {
 }
 
 /**
- * Refuses a seed prefix that is not the fixes validation's: the reserved prefixes of the other phases (`assertSeedPrefix`),
- * Stage A's `val` and Stage B's `valb` (and anything else starting with `val`), and every prefix that does not start with `fixv`.
+ * Refuses a seed prefix that is not the fixes validation's: the reserved prefixes of the other phases (`assertSeedPrefix`
+ * refuses `fixv*` itself, for the other validate modes, so this check lets `fixv*` through on its own), Stage A's `val` and
+ * Stage B's `valb` (and anything else starting with `val`), and every prefix that does not start with `fixv`.
  */
 export function assertFixesSeedPrefix(prefix: string): void {
+  if (prefix.startsWith(FIXES_SEED_PREFIX)) return;
   assertSeedPrefix(prefix);
   if (prefix.startsWith('val')) throw new Error(`seed prefix "${prefix}" is reserved (val*): the Stage A and Stage B validations use val and valb, the fixes validation uses ${FIXES_SEED_PREFIX}`);
-  if (!prefix.startsWith(FIXES_SEED_PREFIX)) throw new Error(`seed prefix "${prefix}" is not the fixes validation's: it must start with ${FIXES_SEED_PREFIX} (FIX-008)`);
+  throw new Error(`seed prefix "${prefix}" is not the fixes validation's: it must start with ${FIXES_SEED_PREFIX} (FIX-008)`);
 }
 
 /** `full`: the default and the full candidate. `flags`: the default and the six single-flag variants (only when the full candidate failed). */

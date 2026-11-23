@@ -257,10 +257,47 @@ describe('failed and capped games', () => {
     expect(v.accepted).toBe(false);
   });
 
-  it('[FIX-008] a check that failed stays a reject when games are also missing (a missing baseline game only favours acceptance)', () => {
-    const v = evaluate({ f2: fixArm({ seeds: 20, rule: (s, i) => (s === 'sk-s7' ? [false, true] : tie(s, i)) }), candidateFailed: 3 });
+  const f2Fails = (): Partial<FixesEvidence> => ({ f2: fixArm({ seeds: 20, rule: (s, i) => (s === 'sk-s7' ? [false, true] : tie(s, i)) }) });
+  const lma6Equal = (): Partial<FixesEvidence> => ({ f3h2: fixArm({ seeds: 10, rule: tie, defender: true }), f3r1: fixArm({ seeds: 10, rule: tie, defender: true }) });
+
+  it('[FIX-008] a failed game of the candidate gives "insufficient data (rerun the same --out)" even when a check failed: the missing data may be the cause', () => {
+    const v = evaluate({ ...f2Fails(), candidateFailed: 3 });
     expect(v.f2.verdict).toBe('fail');
+    expect(v.verdict).toBe('insufficient data');
+    expect(v.message).toBe('insufficient data (rerun the same --out)');
+    expect(v.accepted).toBe(false);
+  });
+
+  it('[FIX-008] a failed game of the default gives insufficient data whatever the checks say', () => {
+    const v = evaluate({ ...f2Fails(), defaultFailed: 1 });
+    expect(v.verdict).toBe('insufficient data');
+  });
+
+  it('[FIX-008] a capped game of the default in lma-6 turns no "equal" into a rejection: F3 fails on the numbers but the verdict is insufficient data', () => {
+    // the capped default game counts as an attacker non-win, which would shrink the default's lma-6 attacker wins
+    const v = evaluate({ ...lma6Equal(), defaultCapped: 1 });
+    expect(v.f3.verdict).toBe('fail');
+    expect(v.verdict).toBe('insufficient data');
+    expect(v.message).toBe('insufficient data (rerun the same --out)');
+  });
+
+  it('[FIX-008] a capped game of the candidate is "rejected" first, also when games of the default or of the candidate are missing too', () => {
+    const v = evaluate({ cappedGames: 1, candidateFailed: 2, defaultFailed: 1, defaultCapped: 1 });
     expect(v.verdict).toBe('rejected');
+    expect(v.message).toBe('rejected');
+    expect(v.completeness.complete).toBe(false);
+  });
+
+  it('[FIX-008] without a failed or capped game a failed check still rejects', () => {
+    expect(evaluate(f2Fails()).verdict).toBe('rejected');
+  });
+
+  it('[FIX-008] the flag-by-flag candidates follow the same precedence', () => {
+    const alone = (over: Partial<FixesEvidence>) => evaluateFixesCandidate(passingEvidence(over), { ...opts, flag: 'fixOwnMeleeFire' });
+    expect(alone({ ...f2Fails(), candidateFailed: 1 }).verdict).toBe('insufficient data');
+    expect(alone({ ...lma6Equal(), ...f2Fails(), defaultCapped: 1 }).verdict).toBe('insufficient data');
+    expect(alone({ cappedGames: 1, candidateFailed: 1 }).verdict).toBe('rejected');
+    expect(alone(f2Fails()).verdict).toBe('rejected');
   });
 
   it('[FIX-008] fewer games than the requirement names are never a pass: the verdict is insufficient data', () => {
@@ -312,6 +349,13 @@ describe('the decision, with the flag-by-flag fallback', () => {
     expect(d.fallbackNeeded).toBe(false);
     expect(d.outcome).toBe('insufficient data');
     expect(d.summary).toBe('insufficient data (rerun the same --out)');
+  });
+
+  it('[FIX-008] a full candidate with a failed check but missing data is insufficient: no fallback; a plain rejection starts it', () => {
+    const missing = evaluate({ f2: fixArm({ seeds: 20, rule: (s, i) => (s === 'sk-s7' ? [false, true] : tie(s, i)) }), candidateFailed: 1 });
+    expect(missing.f2.verdict).toBe('fail');
+    expect(decideFixes(missing)).toMatchObject({ fallbackNeeded: false, outcome: 'insufficient data' });
+    expect(decideFixes(rejected).fallbackNeeded).toBe(true);
   });
 
   it('[FIX-008] the accepted subset is the flags that passed alone, in the order of the requirements', () => {

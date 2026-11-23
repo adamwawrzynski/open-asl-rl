@@ -188,8 +188,9 @@ Commands:
       H2 defender (1000: lower bound of the gain above -0.02), F3 defender vs the default H2 attacker and vs R1 (500 each: the
       attacker's win rate against the candidate not higher, lower bound of the reduction above -0.02, and lower in lma-6), F4 vs
       random on both seats (500 each: a drop of at most 0.03, zero errors, no capped game), F5 per scenario (the 40 games of F1:
-      at most 3 wins fewer than the default). Any failed game of the candidate or the default, or a capped game of the default, is
-      "insufficient data (rerun the same --out)", never accepted; a capped game of the candidate is "rejected". Only when the full
+      at most 3 wins fewer than the default). Precedence: a capped game of the candidate is "rejected"; otherwise any failed
+      game of the candidate or the default, or a capped game of the default, is "insufficient data (rerun the same --out)"
+      whatever the checks say, never accepted, and starts no flag stage; otherwise the checks decide. Only when the full
       candidate is rejected are the six single-flag variants played and judged with the same checks (flag by flag; the default's
       games are not played again): the flags that pass alone become heuristic2-f1, none is "no accepted improvement".
       Writes <out>/validation.json, the game records (games-NNNN.jsonl.gz, run.json, diffs/) and the markdown report (--report,

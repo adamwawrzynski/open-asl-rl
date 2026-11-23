@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { scenarioById } from '@asl/content';
 import { attackerOfScenario } from '../src/attacker';
-import { decodeVariant, encodeVariant } from '../src/variant';
-import { assertSeedPrefix } from '../src/validate/plan';
+import { decodeVariant, encodeVariant, resolveVariant } from '../src/variant';
+import { assertSeedPrefix, buildPlan } from '../src/validate/plan';
 import { RATED_SCENARIOS } from '../src/validate/scenarios';
 import {
   FIXES_SEED_PREFIX,
@@ -33,6 +33,17 @@ describe('the six flags and the candidate specs', () => {
   it('[FIX-008] the spec encoding is the arena variant encoding (sorted keys, base64url JSON), without asking the engine whether it knows the keys', () => {
     expect(variantSpecOf({ wKill: 2, wFire: 3 })).toBe(encodeVariant('heuristic2', { wFire: 3, wKill: 2 }));
     expect(variantSpecOf({ fixLosFp: 1, fixClearPosture: 1 })).toBe(variantSpecOf({ fixClearPosture: 1, fixLosFp: 1 }));
+  });
+
+  it('[FIX-008] the spec is the arena\'s canonical encoding of the same variant, which the engine accepts (it knows the flags)', () => {
+    const overrides = Object.fromEntries(SIX.map((f) => [f, 1]));
+    expect(variantSpecOf(overrides)).toBe(encodeVariant('heuristic2', overrides));
+    expect(fullCandidate().spec).toBe(encodeVariant('heuristic2', overrides));
+    expect(() => resolveVariant(fullCandidate().spec)).not.toThrow();
+    for (const c of singleFlagCandidates()) {
+      expect(c.spec).toBe(encodeVariant('heuristic2', c.overrides));
+      expect(() => resolveVariant(c.spec)).not.toThrow();
+    }
   });
 
   it('[FIX-008] the single-flag variants are six, one flag each at 1, labelled by the flag, with distinct specs', () => {
@@ -128,9 +139,15 @@ describe('the flag-by-flag stage', () => {
 });
 
 describe('the seed prefix', () => {
-  it('[FIX-008] fixv is accepted by the general check while every reserved prefix is still refused', () => {
-    expect(() => assertSeedPrefix('fixv')).not.toThrow();
-    for (const p of ['tune-g', 'tune-d', 'cal', 'scal', 'gate', 'sval', 'arena', 'arena-0', 'd1', 'd12x']) expect(() => assertSeedPrefix(p), p).toThrow(/reserved/);
+  it('[FIX-008] the general check used by the other validate modes refuses fixv* (its seeds belong to this phase) like every reserved prefix, while val stays allowed', () => {
+    for (const p of ['fixv', 'fixv-0', 'fixv2', 'tune-g', 'tune-d', 'cal', 'scal', 'gate', 'sval', 'arena', 'arena-0', 'd1', 'd12x']) expect(() => assertSeedPrefix(p), p).toThrow(/reserved/);
+    expect(() => assertSeedPrefix('val')).not.toThrow();
+    expect(() => assertSeedPrefix('valb')).not.toThrow();
+  });
+
+  it('[FIX-008] the Stage A plan refuses fixv, the fixes plan requires it', () => {
+    expect(() => buildPlan({ prefix: 'fixv', candidates: [], canaries: [] })).toThrow(/reserved/);
+    expect(() => buildFixesPlan({ prefix: 'fixv', stage: 'full' })).not.toThrow();
   });
 
   it('[FIX-008] mode fixes accepts fixv and refuses the prefixes of the other phases, including val and valb, and anything that is not fixv', () => {
