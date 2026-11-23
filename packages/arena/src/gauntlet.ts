@@ -5,7 +5,7 @@ import { attackerOfScenario } from './attacker';
 import { taskKey, type GameTask } from './play';
 import type { LosMode } from './record';
 import { assertKnownBot } from './tasks';
-import { decodeVariant, encodeVariant, isVariantSpec, resolveVariant } from './variant';
+import { canonicalSpec, isVariantSpec, resolveVariant } from './variant';
 
 /** The scenarios whose games take longest (survey: 5-25 s); a generation queues them first so the tail is not one long game. */
 export const LONG_SCENARIOS: readonly string[] = ['sk-s34', 'sk-s28', 'sk-s36', 'lma-8'];
@@ -33,12 +33,6 @@ export interface GauntletTask extends GameTask {
   candidateSide: SideId;
 }
 
-/** A variant spec in its canonical encoding (two encodings of the same overrides give one task key); other specs unchanged. */
-function canonical(spec: string): string {
-  const decoded = isVariantSpec(spec) ? decodeVariant(spec) : null;
-  return decoded === null ? spec : encodeVariant('heuristic2', decoded.overrides);
-}
-
 function runtimeOf(spec: string): BotRuntime | undefined {
   if (spec.startsWith(REMOTE_PREFIX)) return undefined;
   return isVariantSpec(spec) ? resolveVariant(spec) : resolveBot(spec);
@@ -57,8 +51,8 @@ export function expandGauntlet(o: GauntletOptions): GauntletTask[] {
   if (!Number.isInteger(o.seeds.count) || o.seeds.count <= 0) throw new Error(`seeds count must be a positive integer, got ${o.seeds.count}`);
   if (o.seeds.prefix.length === 0) throw new Error('seed prefix must not be empty');
   for (const spec of [...o.candidates, ...o.opponents.map((op) => op.spec)]) assertKnownBot(spec); // before normalising: a malformed variant must throw
-  const candidates = [...new Set(o.candidates.map(canonical))];
-  const normalised = o.opponents.map((op) => ({ ...op, spec: canonical(op.spec) }));
+  const candidates = [...new Set(o.candidates.map(canonicalSpec))];
+  const normalised = o.opponents.map((op) => ({ ...op, spec: canonicalSpec(op.spec) }));
   const opponents = normalised.filter((op, i) => normalised.findIndex((x) => x.spec === op.spec && x.role === op.role) === i);
   const scenarios = [...new Set(o.scenarios)];
   for (const id of scenarios) if (!scenarioById(id)) throw new Error(`unknown scenario "${id}"`);
