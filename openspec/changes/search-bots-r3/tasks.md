@@ -44,7 +44,7 @@
 
 ## 7. Calibration (SEA-003)
 
-- [ ] 7.1 Write failing tests for the budget-selection rule (210 -> 32, 420/250 -> 16, none fits -> "not affordable") and the cost summary [SEA-003]
+- [x] 7.1 Write failing tests for the budget-selection rule (210 -> 32, 420/250 -> 16, none fits -> "not affordable") and the cost summary [SEA-003]
 - [ ] 7.2 Implement the calibration script; run it only after the R2b campaign has finished (core-seconds per game of `mcts2` at 4/8/16/32/128 on the five scenarios; ms per rollout and per `evaluate`; SD of the rollout value); write `experiments/M1-r3-calibration.md`; commit the experiment config with the chosen budgets
 
 ## 8. Validation (SEA-004)

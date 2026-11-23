@@ -200,7 +200,7 @@ Commands:
       seeds.
       Exit code 0 even when the gate fails or is invalid: read the verdict ("pass", "valid") in the output.
   arena search-calibrate --out <dir> [--workers 5] [--budgets 4,8,16,32,128] [--scenarios sk-s7,sk-s28,lma-6,lma-8,demo-crossroads]
-             [--seeds 5] [--max-steps 3000] [--timeout-ms 600000] [--measure-sims 32] [--report <file>] [--config-out <file>]
+             [--seeds 5] [--max-steps 3000] [--timeout-ms 1800000] [--measure-sims 32] [--report <file>] [--config-out <file>]
       The cost calibration of the search bot (SEA-003): plays mcts2 (the default configuration with "sims" = each budget) as
       the ATTACKER against the default heuristic2 defender, LOS grid, seeds scal-0 .. scal-(seeds-1), plain and mirrored (10
       games per scenario and budget at the defaults, 250 in all), through the worker pool, in <dir> (the records, run.json,
@@ -209,8 +209,8 @@ Commands:
       over the scenarios: 32 simulations if it is at most 300 core-seconds, else the largest of 16, 8 and 4 that fits,
       else "search not affordable" (printed; exit code 1; the report is written, the config is not). A game that fails or
       crashes has no cost: it is listed and counted, and the run is INCOMPLETE (exit code 1, no budget, no config) until
-      the same --out is run again; a game that hits the watchdog counts at --timeout-ms (default 600000, above the 300
-      core-seconds of the rule, so a timed-out game can never make a budget look cheaper).
+      the same --out is run again; a game that hits the watchdog counts at --timeout-ms (default 1800000 = 30 minutes, far above
+      the 300 core-seconds of the rule, so a timed-out game can never make a budget look cheaper).
       After the games, one game per scenario at --measure-sims simulations is played in this process alone (a single
       worker, nothing in parallel) with the timed rollout hook: median and p90 milliseconds per rollout and per evaluate
       call, and the SD of the rollout value of the default preset. The report (--report, default <dir>/M1-r3-calibration.md)
@@ -1543,7 +1543,7 @@ async function cmdSearchCalibrate(argv: string[], io: CliIo): Promise<number> {
   for (const id of scenarios) if (!scenarioById(id)) throw new UsageError(`--scenarios: unknown scenario "${id}"`);
   const seeds = positiveInt(v, 'seeds', 5);
   const maxSteps = positiveInt(v, 'max-steps', 3000);
-  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 600_000);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 1_800_000);
   const measureSims = positiveInt(v, 'measure-sims', 32);
   try {
     encodeVariant('mcts2', { sims: measureSims });
