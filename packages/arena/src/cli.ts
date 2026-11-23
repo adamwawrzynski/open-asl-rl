@@ -122,7 +122,7 @@ Commands:
              [--workers <n>] [--mlflow] [--resume]
       Tunes the Heuristic 2 parameters with CMA-ES: every generation plays the population against the opponents
       of the evaluation config, in gen-NNN/ (records with --record actions), and checkpoints into <dir>: state.json
-      (written atomically), history.jsonl (every candidate), best.json (merged 41-field vector, hash, generation,
+      (written atomically), history.jsonl (every candidate), best.json (merged vector, 41 fields before FIX-007 and 47 since, hash, generation,
       objective) and run.json (command, git and dirty-diff hashes of both repositories, pinned engine commit, space,
       config, host). The first population holds the default vector and the ALL_IN probe.
       --resume continues an interrupted run at the next generation with the populations of an uninterrupted run;

@@ -72,7 +72,7 @@ export interface BestRecord {
   x: number[];
   /** The decoded overrides. */
   overrides: VariantOverrides;
-  /** The merged 41-field vector (`mergeParams2` of the overrides). */
+  /** The merged vector (41 fields before FIX-007, 47 since) (`mergeParams2` of the overrides). */
   params: Heuristic2Params;
 }
 

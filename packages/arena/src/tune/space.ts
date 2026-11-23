@@ -7,7 +7,7 @@ import { validateOverrides, type VariantOverrides } from '../variant';
  * vector for Heuristic 2.
  */
 export interface Gene {
-  /** A numeric parameter of the default 41-field vector. */
+  /** A numeric parameter of the default vector (41 fields before FIX-007, 47 with the six play-fix flags, which are never genes). */
   name: string;
   lo: number;
   hi: number;
@@ -19,7 +19,11 @@ export interface Gene {
 
 export interface SearchSpace {
   genes: Gene[];
-  /** Parameters held at a value in every decoded vector (the Stage A file lists every non-gene field at its default). */
+  /**
+   * Parameters held at a value in every decoded vector (the Stage A file lists every non-gene field of its 41 at its
+   * default). A key a space does not list is not part of the overrides and comes from the base vector at merge time, so a
+   * space file written for 41 fields still loads under the 47-field engine, the six play-fix flags (FIX-007) at 0.
+   */
   fixed: Record<string, number | boolean>;
 }
 
@@ -124,7 +128,7 @@ export function encode(space: SearchSpace, overrides: Record<string, number | bo
 }
 
 /**
- * The bot's own parameter hash of the merged 41-field vector (`describe().paramsHash` of `makeHeuristic2Bot`), so it is
+ * The bot's own parameter hash of the merged vector, 41 fields before FIX-007 and 47 since (`describe().paramsHash` of `makeHeuristic2Bot`), so it is
  * the hash the records and the task keys carry and the dedupe key of the evaluator. Overrides equal to the defaults, and
  * key order, do not matter. Invalid overrides throw (the bot would drop them silently and hash as the default).
  */
