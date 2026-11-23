@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GauntletTask } from '../src/gauntlet';
 import type { RunManifest } from '../src/provenance';
 import { SEARCH_SCENARIOS, searchCanaries, type SearchArmId } from '../src/validate/search-plan';
 import { checkSearchEngine, loadSearchConfig, runSearchValidation, type SearchConfig, type SearchValidateDeps, type SearchValidateOptions, type SearchValidationFile } from '../src/validate/search-run';
@@ -161,8 +162,8 @@ describe('[SEA-004] few games', () => {
     const pool = stubPool(gains);
     await runSearchValidation(optionsOf({ seeds: SMALL, curveSeeds: 1 }), depsOf(pool));
     expect(pool.log.calls).toHaveLength(2);
-    expect(pool.log.calls[0]!.length).toBe(28 * 2 + 28 * 2 + 28); // SV1: default + mcts2, SV2, SV4 (default's SV4 are its SV1 games): 28 x (1 + 1) + 28 x 2 + 28
-    for (const t of pool.log.calls[0]!) expect(t.bots[t.candidateSide]).not.toMatch(/^greedy2/);
+    expect(pool.log.calls[0]!.length).toBe(140); // mcts2 3 x 28; the default 2 x 28 (its SV4 games are its SV1 games)
+    for (const t of pool.log.calls[0] as GauntletTask[]) expect(t.bots[t.candidateSide]).not.toMatch(/^greedy2/);
     expect(pool.log.played).toHaveLength(new Set(pool.log.played).size);
     expect(pool.log.opts[0]!).toMatchObject({ maxSteps: 3000, taskTimeoutMs: 1_800_000, record: 'actions', workers: 2 });
   });
@@ -220,7 +221,7 @@ describe('[SEA-004] few games', () => {
   it('[SEA-004] with heuristic2-t1 in the registry it plays SV1 only, afresh, and its games are in the evidence; without it the note says not possible', async () => {
     const pool = stubPool(gains);
     const v = await runSearchValidation(optionsOf({ seeds: SMALL, curveSeeds: 1 }), depsOf(pool, { hasT1: () => true }));
-    const t1Games = pool.log.calls.flat().filter((t) => t.bots[t.candidateSide] === 'heuristic2-t1');
+    const t1Games = (pool.log.calls.flat() as GauntletTask[]).filter((t) => t.bots[t.candidateSide] === 'heuristic2-t1');
     expect(t1Games).toHaveLength(28);
     expect(v.candidate!.verdicts.sv1.t1.available).toBe(true);
     expect(v.arms.filter((a) => a.bot === 't1').map((a) => a.arm)).toEqual(['SV1']);

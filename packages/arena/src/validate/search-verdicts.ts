@@ -191,7 +191,7 @@ export interface NonInferiority extends Base {
 export type Sv2Result = NonInferiority & { id: 'SV2' };
 export type Sv4Result = NonInferiority & { id: 'SV4' };
 
-function nonInferiority(id: 'SV2' | 'SV4', arm: SearchArmPair, t: { minGames: number; minLower: number }, o: Options): NonInferiority & { id: typeof id } {
+function nonInferiority<I extends 'SV2' | 'SV4'>(id: I, arm: SearchArmPair, t: { minGames: number; minLower: number }, o: Options): NonInferiority & { id: I } {
   const s = o.stats(pairsOf(match(arm.cand, arm.def, id)), id, o);
   const out = { id, games: s.n, diff: s.diff, ciLo: s.lo, ciHi: s.hi };
   if (s.n < t.minGames) return { ...out, verdict: 'insufficient data', reason: tooFew(s.n, t.minGames) };

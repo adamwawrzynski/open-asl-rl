@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { findBot } from '@asl/bots';
+import { findBot, type SearchStats } from '@asl/bots';
 import type { SideId } from '@asl/engine';
 import type { GauntletTask } from '../gauntlet';
 import { fingerprintOf, taskKey } from '../play';
@@ -338,7 +338,7 @@ export async function runSearchValidation(opts: SearchValidateOptions, deps: Sea
     for (const file of gameFiles(opts.outDir)) {
       forEachRecord(join(opts.outDir, file), (rec) => {
         if (!wantedKeys.has(rec.key) || played.has(rec.key)) return;
-        const seats = Object.values(rec.searchStats ?? {});
+        const seats = Object.values(rec.searchStats ?? {}).filter((x): x is SearchStats => x !== undefined);
         const stats =
           seats.length === 0
             ? null
@@ -450,7 +450,7 @@ export async function runSearchValidation(opts: SearchValidateOptions, deps: Sea
     const verdicts = evaluateSearchCandidate(evidence, { seed: `${opts.prefix}|mcts2`, resamples: opts.resamples });
     const decision = decideSearch(verdicts, { spec: candidateBot.spec, paramsHash, budget: opts.config.primaryBudget });
     const stats = [...new Set(tasksOfBot(byLabel('mcts2')).map(keyOf))].map((k) => played.get(k)?.stats).filter((s): s is NonNullable<Played['stats']> => s !== null && s !== undefined);
-    const searchStats: SearchSeatStats = stats.reduce((a, s) => ({ games: a.games + 1, searches: a.searches + s.searches, rollouts: a.rollouts + s.rollouts, wallMs: a.wallMs + s.wallMs, fallbacks: a.fallbacks + s.fallbacks, swallowedErrors: a.swallowedErrors + s.swallowedErrors, truncatedRollouts: a.truncatedRollouts + s.truncatedRollouts }), { games: 0, searches: 0, rollouts: 0, wallMs: 0, fallbacks: 0, swallowedErrors: 0, truncatedRollouts: 0 });
+    const searchStats = stats.reduce<SearchSeatStats>((a, s) => ({ games: a.games + 1, searches: a.searches + s.searches, rollouts: a.rollouts + s.rollouts, wallMs: a.wallMs + s.wallMs, fallbacks: a.fallbacks + s.fallbacks, swallowedErrors: a.swallowedErrors + s.swallowedErrors, truncatedRollouts: a.truncatedRollouts + s.truncatedRollouts }), { games: 0, searches: 0, rollouts: 0, wallMs: 0, fallbacks: 0, swallowedErrors: 0, truncatedRollouts: 0 });
     const arms: SearchArmRow[] = [];
     for (const arm of plan.arms) {
       for (const bot of primaryBots.filter((b) => b.arms.includes(arm.id))) arms.push({ arm: arm.name as SearchArmRow['arm'], bot: bot.label, spec: bot.spec, ...armRow(plan.armTasks(bot.label, arm.id).map(gameOf)) });
