@@ -127,7 +127,7 @@ describe('matrix report: failed, capped and no-result games', () => {
   });
 
   it('[FIX-010] games missing against the expected count per cell are failed games and keep their place in the denominator', () => {
-    const data = buildMatrix({ fresh: games(RANDOM, PASS, 5, 3) }, base({ gamesPerCell: 10 }));
+    const data = buildMatrix({ fresh: games(RANDOM, PASS, 5, 3) }, base({ gamesPerScenario: 5 }));
     const c = cellOf(data, 'Random', 'Pass');
     expect(c).toMatchObject({ wins: 5, games: 10, missing: 2 });
     const text = renderMatrixMarkdown(data);
@@ -202,7 +202,7 @@ describe('matrix report: attacker versus pass per scenario', () => {
     expect(text).toMatch(/\| all \| 3\/5 \(was 1\/2\) \| 1\/1 \|/);
   });
 
-  it('[FIX-010] the attacker-versus-pass table defaults to every bot except pass and counts failed games in the denominators', () => {
+  it('[FIX-010] the attacker-versus-pass table defaults to every bot except pass and counts a capped game in the denominator', () => {
     const fresh = [game(H2, PASS, 'sA', 'win', { seed: '1' }), game(H2, PASS, 'sA', 'capped', { seed: '2' })];
     const text = md(fresh);
     expect(text).toMatch(/\| sA \|[^\n]*1\/2/);

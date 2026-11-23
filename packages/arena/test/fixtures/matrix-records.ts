@@ -1,4 +1,5 @@
-import { summarize, type GameRecord, type RecordSummary } from '../../src/record';
+import type { MatrixRecord } from '../../src/matrixReport';
+import { summarize, type GameRecord } from '../../src/record';
 import { fakeRecord, type FakeRecordOptions } from '../fixtures';
 
 /** Two synthetic scenarios: the attacker side of `sA` is `am`, that of `sB` is `ge`. */
@@ -48,15 +49,19 @@ export function gameRecord(attacker: TBot, defender: TBot, scenarioId: string, o
   return rec;
 }
 
-export function game(attacker: TBot, defender: TBot, scenarioId: string, outcome: Outcome, o: GameOptions = {}): RecordSummary {
-  return summarize(gameRecord(attacker, defender, scenarioId, outcome, o));
+export function game(attacker: TBot, defender: TBot, scenarioId: string, outcome: Outcome, o: GameOptions = {}): MatrixRecord {
+  const rec = gameRecord(attacker, defender, scenarioId, outcome, o);
+  return { ...summarize(rec), seed: rec.seed, mirror: rec.mirror };
 }
 
-/** `wins` wins and `losses` losses of the attacker, spread over the scenarios in turn, with distinct seeds. */
-export function games(attacker: TBot, defender: TBot, wins: number, losses: number, o: GameOptions = {}): RecordSummary[] {
-  const out: RecordSummary[] = [];
+/**
+ * `wins` wins and `losses` losses of the attacker, spread over the scenarios in turn, with the seeds g0, g1, ... that do
+ * not depend on the bots: the same call with another hash of the same bot is the same game (a replay).
+ */
+export function games(attacker: TBot, defender: TBot, wins: number, losses: number, o: GameOptions = {}): MatrixRecord[] {
+  const out: MatrixRecord[] = [];
   for (let i = 0; i < wins + losses; i++) {
-    out.push(game(attacker, defender, SCENARIOS[i % SCENARIOS.length] as string, i < wins ? 'win' : 'loss', { ...o, seed: `${attacker.id}-${attacker.hash}-${defender.id}-${defender.hash}-${i}` }));
+    out.push(game(attacker, defender, SCENARIOS[i % SCENARIOS.length] as string, i < wins ? 'win' : 'loss', { ...o, seed: o.seed ?? `g${i}` }));
   }
   return out;
 }

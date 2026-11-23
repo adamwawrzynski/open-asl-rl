@@ -27,6 +27,7 @@ function io(): CliIo & { out: string; err: string } {
 const PASS = bot('pass');
 const H2 = bot('heuristic2', 'f11ce67d0000');
 const GEN10 = bot('heuristic2', 'af08e8e90000');
+const H2_NEW = bot('heuristic2', 'a234c8190000'); // the same bot under the hash of the 47-key vector
 
 /** A run directory with one record per (attacker, defender, scenario, outcome, seed). */
 function runDir(name: string, games: [typeof PASS, typeof PASS, string, Outcome, string, Record<string, unknown>?][]): string {
@@ -61,7 +62,7 @@ describe('arena matrix-report', () => {
     const out = join(dir, 'reports', 'matrix.md');
     const c = io();
     const code = await main(['matrix-report', '--in', played, '--carried', carried, '--baseline', baseline, '--out', out, '--scenarios', 'sk-s7,sk-s8', '--games-per-scenario', '1', ...common()], c);
-    expect(c.err).toBe('');
+    expect(c.err).not.toMatch(/^error/m);
     expect(code).toBe(0);
     const md = readFileSync(out, 'utf8');
     expect(md).toContain('| attacker \\ defender | Pass | H2 2.1 | H2 gen 10 |');
@@ -72,6 +73,36 @@ describe('arena matrix-report', () => {
     expect(md).toContain('| sk-s7 | ');
     expect(c.out).toContain(out);
     expect(c.out).toMatch(/5 games/);
+  });
+
+  it('[FIX-010] the label syntax ref|ref=name makes the old and the new hash one bot: one row, matched comparison, replay check printed, mismatch warned about on stderr', async () => {
+    const played = runDir('new', [
+      [H2_NEW, PASS, 'sk-s7', 'win', 'a'],
+      [H2_NEW, PASS, 'sk-s8', 'loss', 'b'],
+    ]);
+    const old = runDir('old', [
+      [H2, PASS, 'sk-s7', 'win', 'a'],
+      [H2, PASS, 'sk-s8', 'win', 'b'],
+    ]);
+    const out = join(dir, 'alias.md');
+    const c = io();
+    const code = await main(['matrix-report', '--in', played, '--carried', old, '--baseline', old, '--out', out, '--scenarios', 'sk-s7,sk-s8', '--games-per-scenario', '1', '--label', 'pass=Pass,f11ce67d|a234c819=H2 2.1'], c);
+    expect(code).toBe(0);
+    const md = readFileSync(out, 'utf8');
+    expect(md.split('\n').filter((l) => /^\| \*\*/.test(l))).toHaveLength(2);
+    expect(md).toMatch(/\| H2 2\.1 \| Pass \| 100\.0% \(34\.2-100\.0\) n=2 \| 50\.0% \(9\.5-90\.5\) n=2 \| -50\.0 \| no \|/);
+    expect(md).toMatch(/Games replayed: 2; identical: 1; different: 1\./);
+    expect(c.err).toMatch(/warning: REPLAY MISMATCH: 1 of 2/);
+  });
+
+  it('[FIX-010] a carried-over bot that is neither played nor labelled is refused with exit code 1 and nothing is written', async () => {
+    const played = runDir('new', [[H2_NEW, PASS, 'sk-s7', 'win', 'a']]);
+    const old = runDir('old', [[H2, PASS, 'sk-s7', 'win', 'a']]);
+    const out = join(dir, 'no.md');
+    const c = io();
+    expect(await main(['matrix-report', '--in', played, '--carried', old, '--out', out, '--scenarios', 'sk-s7', '--label', 'pass=Pass,a234c819=H2 2.1'], c)).toBe(1);
+    expect(c.err).toMatch(/neither played nor labelled/);
+    expect(existsSync(out)).toBe(false);
   });
 
   it('[FIX-010] defaults to the 25 rated scenarios, ignores the others (lma-5) and takes the attacker side from the scenario', async () => {
@@ -126,6 +157,6 @@ describe('arena matrix-report', () => {
 
   it('[FIX-010] the usage names the command and its options', () => {
     expect(USAGE).toContain('arena matrix-report');
-    for (const f of ['--in', '--carried', '--baseline', '--label', '--scenarios', '--games-per-scenario', '--attackers']) expect(USAGE).toContain(f);
+    for (const f of ['--in', '--carried', '--baseline', '--label', '--scenarios', '--games-per-scenario', '--attackers', 'ref[|ref]=name', 'Replay check', 'version']) expect(USAGE).toContain(f);
   });
 });

@@ -12,7 +12,7 @@ import { serveBots } from './serve';
 import { collectEnv, collectGit, newRunId, toRunRef, type RunManifest } from './provenance';
 import { SummaryIntern, forEachRecord, gameFiles, readSummaries, scanFile, verifyRecord, type GameRecord, type LosMode, type RecordMode, type RecordSummary } from './record';
 import { attackerOfScenario } from './attacker';
-import { buildMatrix, parseLabels, renderMatrixMarkdown, type LabelSpec } from './matrixReport';
+import { buildMatrix, parseLabels, renderMatrixMarkdown, type LabelSpec, type MatrixRecord } from './matrixReport';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData, type LeaderboardOptions } from './report';
 import { botFingerprint, resolveSpec, type GameTask } from './play';
 import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
@@ -94,24 +94,37 @@ Commands:
       Reads every games-*.jsonl.gz of <dir> and writes leaderboard.md and leaderboard.html
       (into --out, default <dir>). --allow-mixed merges records of different LOS modes or rules.
 
-  arena matrix-report --in <dir,dir,...> --out <file> [--carried <dir,...>] [--baseline <dir,...>] [--label <ref=name,...>]
+  arena matrix-report --in <dir,dir,...> --out <file> [--carried <dir,...>] [--baseline <dir,...>] [--label <ref[|ref]=name,...>]
              [--scenarios <id,id,...>] [--games-per-scenario 10] [--attackers <name,name,...>] [--pass-bot pass] [--title <text>]
       The attacker-versus-defender matrix report (FIX-010) as one markdown file: the attacker win rate of every bot (row) against
       every bot (column) with Wilson 95% intervals and the games per cell; the cells against the previous matrix (old and new
       rate side by side, the change in percentage points); the per-scenario attacker-versus-pass table with the earlier
-      numbers beside it; the failed and capped games per cell and in total. Plays nothing: it reads the records of the run
-      directories. --in holds the games played for this matrix, --carried the games of unchanged pairs taken over from the
-      previous matrix (their cells are marked carried over; a game in both is counted once, as played), --baseline the
-      records of the previous matrix, for the comparison (the same directory may be given as --carried and --baseline).
-      A bot is its id plus its paramsHash, so two parameter sets of one bot id are two rows. --label names the bots and
-      orders the rows and columns (a bot id, a paramsHash prefix or id:prefix; the most specific wins; a name has no
-      comma); a labelled bot without games still gets its row and column. --scenarios (default the 25 rated scenarios of
-      the validation) restricts the matrix, other records are ignored and counted. The attacker side of a scenario is
-      the side of its first victory condition. --games-per-scenario (default 10) sets the games expected per cell
-      (scenarios x this): fewer records mean failed games, which stay in the denominators with the capped games, the
-      games without a result and the draws. --attackers picks the bots (by name) of the per-scenario table (default all but
-      the pass bot). Refused with exit code 1, nothing written: records of different LOS modes, or of one scenario under
-      two rules versions, anywhere in the inputs.
+      numbers beside it; the failed and capped games per cell and in total; a replay check of the carried cells. Plays
+      nothing: it reads the records of the run directories. --in holds the games played for this matrix, --carried the
+      games of unchanged pairs taken over from the previous matrix, --baseline the records of the previous matrix, for the
+      comparison (the same directories may be given as --carried and --baseline).
+      Bots: a bot is a NAME given by --label; a label lists the references of the bot, separated by "|" (a bot id, a
+      paramsHash prefix, or id:prefix; the most specific reference wins for a bot), and every id@paramsHash it matches is
+      that one bot, so the old and the new hash of a Heuristic 2 variant (the vector grew from 41 to 47 keys) are one row
+      and one column: --label 'f11ce67d|a234c819=H2 2.1,random=Random'. Labels are resolved over the played, carried and
+      previous records together, so cells match by name. The "version" of a bot spec is NOT part of its identity; a
+      paramsHash prefix that names bots of several ids is refused (give id:prefix). The order of the labels orders
+      rows and columns; a labelled bot without games still gets its row and column. Unlabelled played bots are named by
+      their id (id@hash when the id repeats). A carried-over bot that is neither played nor labelled is refused; so is a
+      previous-matrix-only bot that is unlabelled while a bot of its id is played (label it as an alias). Names have no comma.
+      Games: a game is its scenario, seed, mirror flag and the two bot NAMES. A carried game that was also played again
+      is not used: the played record counts and the two are compared (winner side and bot, number of actions) in the section
+      "Replay check of carried cells" (up to 10 differences listed; a difference is a loud warning, not an error). Carried
+      games are used only where no played record exists; a cell can be partly carried, partly played. A game that
+      repeats inside one input counts once, with a warning.
+      --scenarios (default the 25 rated scenarios of the validation) restricts the matrix; other records are ignored
+      and counted. The attacker side of a scenario is the side of its first victory condition. --games-per-scenario
+      (default 10) sets the games expected per pair of bots and scenario: fewer records mean failed games (a labelled
+      pair with no record at all counts as all failed), marked "(N missing)" with a warning, in the cells and in the
+      per-scenario table; more records are an OVER-FULL warning. Failed, missing and capped games, games without a result
+      and draws all stay in the denominators. Warnings are also printed on stderr. --attackers picks the bots (by name)
+      of the per-scenario table (default all but the pass bot). Refused with exit code 1, nothing written: records of
+      different LOS modes, or of one scenario under two rules versions, anywhere in the inputs.
 
   arena verify --in <dir> [--sample <n>]
       Replays the records (all, or <n> spread evenly over them) on the current rules and checks
@@ -1075,16 +1088,21 @@ async function cmdReport(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
-/** The records of the run directories, each directory read once however often it is named. */
-function readDirs(dirs: string[], io: CliIo, cache: Map<string, RecordSummary[]>): RecordSummary[] {
-  const out: RecordSummary[] = [];
+/** The records of the run directories as the matrix report reads them (summary, seed and mirror), each directory read once. */
+function readMatrixDirs(dirs: string[], io: CliIo, cache: Map<string, MatrixRecord[]>): MatrixRecord[] {
+  const out: MatrixRecord[] = [];
   for (const d of dirs) {
     const path = resolve(d);
     let records = cache.get(path);
     if (!records) {
-      const read = readDir(path);
-      warnDamaged(io, read.damaged);
-      cache.set(path, (records = read.records));
+      requireDir(path);
+      const mine: MatrixRecord[] = [];
+      const intern = new SummaryIntern();
+      for (const name of gameFiles(path)) {
+        const r = forEachRecord(join(path, name), (rec) => void mine.push({ ...intern.summarize(rec), seed: rec.seed, mirror: rec.mirror }));
+        if (r.truncated) warnDamaged(io, [{ file: name, members: r.damagedMembers }]);
+      }
+      cache.set(path, (records = mine));
     }
     out.push(...records);
   }
@@ -1104,18 +1122,18 @@ async function cmdMatrixReport(argv: string[], io: CliIo): Promise<number> {
     'pass-bot': { type: 'string' },
     title: { type: 'string' },
   });
-  const dirsOf = (name: string): string[] | undefined => {
+  const csv = (name: string): string[] | undefined => {
     const s = optional(v, name);
     if (s === undefined) return undefined;
-    const dirs = s.split(',').map((d) => d.trim());
-    if (dirs.some((d) => d === '')) throw new UsageError(`--${name} has an empty entry: "${s}"`);
-    return dirs;
+    const items = s.split(',').map((d) => d.trim());
+    if (items.some((d) => d === '')) throw new UsageError(`--${name} has an empty entry: "${s}"`);
+    return items;
   };
-  const inDirs = dirsOf('in');
+  const inDirs = csv('in');
   if (inDirs === undefined) throw new UsageError('--in is required');
   const outFile = resolve(required(v, 'out'));
-  const carriedDirs = dirsOf('carried');
-  const baselineDirs = dirsOf('baseline');
+  const carriedDirs = csv('carried');
+  const baselineDirs = csv('baseline');
   let labels: LabelSpec[] = [];
   try {
     const spec = optional(v, 'label');
@@ -1126,12 +1144,12 @@ async function cmdMatrixReport(argv: string[], io: CliIo): Promise<number> {
   const scenarios = optional(v, 'scenarios') === undefined ? [...RATED_SCENARIOS] : list(optional(v, 'scenarios') as string, 'scenarios');
   for (const id of scenarios) if (!scenarioById(id)) throw new UsageError(`unknown scenario "${id}"`);
   const perScenario = positiveInt(v, 'games-per-scenario', 10);
-  const attackers = optional(v, 'attackers');
+  const attackers = csv('attackers');
 
-  const cache = new Map<string, RecordSummary[]>();
-  const fresh = readDirs(inDirs, io, cache);
-  const carried = carriedDirs ? readDirs(carriedDirs, io, cache) : [];
-  const baseline = baselineDirs ? readDirs(baselineDirs, io, cache) : [];
+  const cache = new Map<string, MatrixRecord[]>();
+  const fresh = readMatrixDirs(inDirs, io, cache);
+  const carried = carriedDirs ? readMatrixDirs(carriedDirs, io, cache) : [];
+  const baseline = baselineDirs ? readMatrixDirs(baselineDirs, io, cache) : [];
   const data = buildMatrix(
     { fresh, carried, baseline },
     {
@@ -1141,15 +1159,16 @@ async function cmdMatrixReport(argv: string[], io: CliIo): Promise<number> {
         return sc ? attackerOfScenario(sc) : undefined;
       },
       labels,
-      gamesPerCell: scenarios.length * perScenario,
+      gamesPerScenario: perScenario,
       passBotId: optional(v, 'pass-bot') ?? 'pass',
-      ...(attackers === undefined ? {} : { perScenarioAttackers: list(attackers, 'scenarios') }),
+      ...(attackers === undefined ? {} : { perScenarioAttackers: attackers }),
       ...(optional(v, 'title') === undefined ? {} : { title: optional(v, 'title') as string }),
       inputs: { fresh: inDirs, ...(carriedDirs ? { carried: carriedDirs } : {}), ...(baselineDirs ? { baseline: baselineDirs } : {}) },
     },
   );
   mkdirSync(dirname(outFile), { recursive: true });
   writeAtomic(outFile, renderMatrixMarkdown(data));
+  for (const w of data.warnings) io.stderr.write(`warning: ${w}\n`);
   io.stdout.write(`${data.counts.fresh + data.counts.carried} games (${data.counts.carried} carried over), ${data.bots.length} bots; wrote ${outFile}\n`);
   return 0;
 }
