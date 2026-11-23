@@ -24,6 +24,9 @@ import { loadSpace, vectorHash } from './tune/space';
 import { checkAgainstSpace, loadCandidates } from './validate/candidates';
 import { compareCanaries, deriveCanaries, readCanaryGames } from './validate/canary';
 import { buildPlan, formatPlan } from './validate/plan';
+import { FIXES_SEED_PREFIX, assertFixesSeedPrefix, buildFixesPlan, formatFixesPlan } from './validate/fixes-plan';
+import { renderFixesReport } from './validate/fixes-report';
+import { runFixesValidation, type FixesValidationFile } from './validate/fixes-run';
 import { renderValidationReport } from './validate/report';
 import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
 import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
@@ -172,6 +175,28 @@ Commands:
       (--campaign-run, default: beside the candidates file). Seed prefixes of the campaign, calibration, gate and
       baselines are refused. A rerun of the same --out with another --max-steps or --record is refused. --record default ${DEFAULTS.record}. Exit code 0 also when no vector is accepted: read
       the report ("no accepted improvement").
+
+  arena validate --mode fixes --out <dir> [--engine-pin <sha>] [--workers 6] [--seed-prefix fixv] [--record <mode>]
+             [--max-steps 3000] [--timeout-ms 120000] [--resamples ${DEFAULT_VALIDATE_RESAMPLES}] [--report <file>]
+  arena validate --mode fixes --plan --out <dir> ...      prints the plan (games per arm and bot, the flag-by-flag fallback, the estimates and the 20-game timing probe); plays nothing
+  arena validate --mode fixes --report-only --out <dir> [--report <file>]
+      The pre-registered validation of the Heuristic 2 play fixes (FIX-008): the candidate (the defaults with the six flags
+      fixVehicleInTarget, fixLosFp, fixOwnMeleeFire, fixSmallArmsVsVehicles, fixCcAttack, fixClearPosture at 1, as a variant spec
+      of heuristic2) and the default heuristic2 play the same games on fresh seeds fixv-<k>, plain and mirrored, in the 25 rated
+      scenarios, paired by seed with paired bootstrap 95% intervals: F1 attacker vs pass (1000 games: the pooled win rate not
+      lower than the default's; the gain pooled over sk-s31, lma-4, sk-s33 with its interval above 0), F2 attacker vs the default
+      H2 defender (1000: lower bound of the gain above -0.02), F3 defender vs the default H2 attacker and vs R1 (500 each: the
+      attacker's win rate against the candidate not higher, lower bound of the reduction above -0.02, and lower in lma-6), F4 vs
+      random on both seats (500 each: a drop of at most 0.03, zero errors, no capped game), F5 per scenario (the 40 games of F1:
+      at most 3 wins fewer than the default). Any failed game of the candidate or the default, or a capped game of the default, is
+      "insufficient data (rerun the same --out)", never accepted; a capped game of the candidate is "rejected". Only when the full
+      candidate is rejected are the six single-flag variants played and judged with the same checks (flag by flag; the default's
+      games are not played again): the flags that pass alone become heuristic2-f1, none is "no accepted improvement".
+      Writes <out>/validation.json, the game records (games-NNNN.jsonl.gz, run.json, diffs/) and the markdown report (--report,
+      default <out>/M1-h2-fixes-validation.md). Running again with the same --out plays only the missing games. The plan is
+      printed first (also before a run). The engine must be a clean commit that knows the six flags (the plan itself does not
+      need them); --engine-pin <sha> (a prefix is enough) refuses any other engine commit. Seed prefixes of other phases, val and
+      valb included, are refused; the default is fixv. Exit code 0 also when nothing is accepted: read the report.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -816,7 +841,12 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     report: { type: 'string' },
     plan: { type: 'boolean' },
     'report-only': { type: 'boolean' },
+    mode: { type: 'string' },
+    'engine-pin': { type: 'string' },
   });
+  const mode = oneOf(v, 'mode', ['attacker', 'fixes'], 'attacker');
+  if (mode === 'fixes') return cmdValidateFixes(v, argv, io);
+  if (optional(v, 'engine-pin') !== undefined) throw new UsageError('--engine-pin belongs to --mode fixes (the Stage A validation is pinned by the campaign run.json)');
   const outDir = resolve(required(v, 'out'));
   const reportPath = resolve(optional(v, 'report') ?? join(outDir, 'M1-r2b-validation.md'));
 
@@ -915,6 +945,78 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
   );
   for (const c of result.candidates) {
     io.stdout.write(`candidate ${c.rank} ${c.hash.slice(0, 12)}: ${c.verdict} (V1 ${c.verdicts.v1.verdict}, V2 ${c.verdicts.v2.verdict}, V3 ${c.verdicts.v3.verdict}, V4 ${c.verdicts.v4.verdict}, V5 ${c.verdicts.v5.verdict}, V6 ${c.verdicts.v6.verdict})\n`);
+  }
+  io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
+  return 0;
+}
+
+/**
+ * `arena validate --mode fixes` (FIX-008): the pre-registered validation of the Heuristic 2 play fixes. `v` holds the parsed
+ * options of `arena validate`; the options of the campaign-based validation do not apply.
+ */
+async function cmdValidateFixes(v: Values, argv: string[], io: CliIo): Promise<number> {
+  for (const name of ['candidates', 'space', 'canaries', 'canary-from', 'canary-mirrored', 'campaign-run', 'top']) {
+    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to the campaign-based validation: --mode fixes validates the six flags of FIX-008, not a campaign's vectors`);
+  }
+  const outDir = resolve(required(v, 'out'));
+  const reportPath = resolve(optional(v, 'report') ?? join(outDir, 'M1-h2-fixes-validation.md'));
+
+  if (v['report-only'] === true) {
+    const file = join(outDir, 'validation.json');
+    if (!existsSync(file)) throw new UsageError(`--report-only: ${file} does not exist`);
+    const data = JSON.parse(readFileSync(file, 'utf8')) as Partial<FixesValidationFile>;
+    if (data.mode !== 'fixes') throw new UsageError(`--report-only: ${file} is not the result of a --mode fixes validation`);
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, renderFixesReport(data as FixesValidationFile));
+    io.stdout.write(`wrote ${reportPath}\n`);
+    return 0;
+  }
+
+  const workers = positiveInt(v, 'workers', 6);
+  const prefix = optional(v, 'seed-prefix') ?? FIXES_SEED_PREFIX;
+  const record = oneOf(v, 'record', RECORD_MODES, DEFAULTS.record);
+  const maxSteps = positiveInt(v, 'max-steps', 3000);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 120000);
+  const resamples = positiveInt(v, 'resamples', DEFAULT_VALIDATE_RESAMPLES);
+  const enginePin = optional(v, 'engine-pin');
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+
+  let plan: ReturnType<typeof buildFixesPlan>;
+  let flagsPlan: ReturnType<typeof buildFixesPlan>;
+  try {
+    assertFixesSeedPrefix(prefix);
+    plan = buildFixesPlan({ prefix, stage: 'full' });
+    flagsPlan = buildFixesPlan({ prefix, stage: 'flags' });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const planText = formatFixesPlan(plan, workers, flagsPlan);
+  if (v['plan'] === true) {
+    io.stdout.write(planText);
+    return 0;
+  }
+  io.stderr.write(planText);
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = collectGit(ENGINE_DIR);
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { mode: 'fixes', seedPrefix: prefix, record, maxSteps, taskTimeoutMs, resamples, workers, enginePin: enginePin ?? null },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const result = await runFixesValidation(
+    { outDir, prefix, workers, maxSteps, taskTimeoutMs, record, resamples, ...(enginePin !== undefined ? { enginePin } : {}), reportPath },
+    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
+  );
+  for (const c of result.candidates) {
+    io.stdout.write(`candidate ${c.label}: ${c.message} (F1 ${c.verdicts.f1.verdict}, F2 ${c.verdicts.f2.verdict}, F3 ${c.verdicts.f3.verdict}, F4 ${c.verdicts.f4.verdict}, F5 ${c.verdicts.f5.verdict})\n`);
   }
   io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
   return 0;
