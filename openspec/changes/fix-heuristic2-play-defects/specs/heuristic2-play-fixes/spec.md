@@ -118,11 +118,19 @@ seeds (prefix `fixv`, disjoint from every other seed prefix in use: `tune-g`, `t
 - F5 (canaries): in each of the 25 scenarios the candidate's attacker-vs-`pass` wins are not lower than the default's by more than 3 of 40.
 A candidate with any failed game of the candidate or the default, or any capped game of the default, is "insufficient data (rerun the same --out)", never accepted; a capped game of the candidate itself is "rejected" (as DEF-005). If the full
 candidate fails, each fix SHALL be validated alone (flag by flag) with the same checks, and the accepted subset, if any, becomes
-`heuristic2-f1`; the result with no accepted fix is "no accepted improvement".
+`heuristic2-f1`; the result with no accepted fix is "no accepted improvement". In the flag-by-flag stage the two target-specific clauses of F1 (the
+gain in sk-s31, lma-4 and sk-s33) and of F3 (lower in lma-6) apply to a single flag only in the scenarios that flag's fix targets, fixed here before
+any validation game is played: `fixLosFp` in sk-s31, `fixVehicleInTarget` in lma-4 and sk-s33 (F1 clause, pooled over those scenarios), and
+`fixClearPosture` and `fixCcAttack` in lma-6 (F3 clause); a flag with no target in a clause is not required to pass that clause. Every other check (the pooled
+F1 and F2 non-inferiority, the rest of F3, F4, F5 and the data rules) applies to every flag unchanged. The full six-flag candidate keeps every clause as written.
 
 #### Scenario: Regression in a scenario
 - **WHEN** the candidate wins more than 3 of 40 games fewer than the default in one scenario against `pass`
 - **THEN** the candidate is not accepted and the report names the scenario
+
+#### Scenario: Flag alone and its target
+- **WHEN** the flag-by-flag stage validates `fixLosFp` alone
+- **THEN** its F1 target clause is judged on sk-s31 only, its F3 lma-6 clause is not required, and the other checks apply as written
 
 #### Scenario: Insufficient data
 - **WHEN** a game of the candidate or of the default ends with an error, or a game of the default is capped
