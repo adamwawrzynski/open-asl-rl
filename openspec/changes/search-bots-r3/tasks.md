@@ -49,7 +49,7 @@
 
 ## 8. Validation (SEA-004)
 
-- [ ] 8.1 Write failing tests for the validation arithmetic (paired bootstrap, canary rule, defender-seat rule, core-seconds table) with a stub evaluator [SEA-004]
+- [x] 8.1 Write failing tests for the validation arithmetic (paired bootstrap, canary rule, defender-seat rule, core-seconds table) with a stub evaluator [SEA-004]
 - [ ] 8.2 Implement the validation script on `sval-*` seeds; run SV1-SV5 for the primary budget, then the exploratory curve (8, 128, `greedy2`); write `experiments/M1-r3-validation.md`; if not accepted report "no accepted improvement"; then skip 9.1 (delivery) but still run 9.2
 
 ## 9. Delivery and leaderboard (SEA-005, SEA-006)

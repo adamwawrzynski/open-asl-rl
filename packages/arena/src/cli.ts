@@ -33,6 +33,9 @@ import { buildPlan, formatPlan } from './validate/plan';
 import { FIXES_SEED_PREFIX, assertFixesSeedPrefix, buildFixesPlan, formatFixesPlan } from './validate/fixes-plan';
 import { renderFixesReport } from './validate/fixes-report';
 import { runFixesValidation, type FixesValidationFile } from './validate/fixes-run';
+import { SEARCH_SEED_PREFIX, buildSearchPlan, formatSearchPlan } from './validate/search-plan';
+import { renderSearchReport } from './validate/search-report';
+import { checkSearchEngine, loadSearchConfig, runSearchValidation, type SearchValidationFile } from './validate/search-run';
 import { renderValidationReport } from './validate/report';
 import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
 import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
@@ -45,6 +48,14 @@ export interface CliIo {
   env?: Record<string, string | undefined>;
   /** Ends `arena serve` (which otherwise runs until SIGINT or SIGTERM); tests pass their own. */
   signal?: AbortSignal;
+  /**
+   * Stand-ins for the parts of `arena validate --mode search` that need a worker pool and the engine repository: tests pass
+   * their own, so that no pool is ever started. Absent: the real run and the engine as it is now.
+   */
+  hooks?: {
+    runSearchValidation?: typeof runSearchValidation;
+    engine?: () => { commit: string | null; dirty: boolean };
+  };
 }
 
 /** A bad invocation: reported with exit code 2, before anything is written. */
@@ -272,6 +283,35 @@ Commands:
       printed first (also before a run). The engine must be a clean commit that knows the six flags (the plan itself does not
       need them); --engine-pin <sha> (a prefix is enough) refuses any other engine commit. Seed prefixes of other phases, val and
       valb included, are refused; the default is fixv. Exit code 0 also when nothing is accepted: read the report.
+
+  arena validate --mode search --out <dir> [--config experiments/r3-search.json] [--workers 5] [--seed-prefix sval] [--record actions]
+             [--max-steps 3000] [--timeout-ms 1800000] [--resamples ${DEFAULT_VALIDATE_RESAMPLES}] [--report <file>] [--exploratory-only]
+  arena validate --mode search --plan-only --out <dir> [--config <file>] ...   prints the plan (arms, games per arm and bot, the estimated core-seconds from the calibration p90); plays nothing
+  arena validate --mode search --report-only --out <dir> [--report <file>]
+      The acceptance validation of the search bot (SEA-004). It reads the primary budget (4, 8, 16 or 32 simulations), the grid
+      and the engine pin from the committed experiment config of the calibration (--config, default experiments/r3-search.json)
+      and refuses, with exit code 2 and before anything is played, a missing, partial or "search not affordable" config, a
+      budget outside 4, 8, 16, 32, an engine that is not at the engine pin of the config (SEA-006: calibration, validation and
+      leaderboard run at one pin; there is no override) or not clean, a seed prefix that does not start with sval (every other
+      phase's prefix is refused, and the other modes refuse sval) and a --timeout-ms of 300000 or less is refused (default
+      1800000 = 30 minutes per game, so that a slow game is never censored). mcts2 at the primary budget (the default
+      configuration with "sims" = the budget), the default heuristic2 and, when heuristic2-t1 is in the registry, heuristic2-t1
+      play the same games on seeds sval-<k>, plain and mirrored, LOS grid, in the 14 search scenarios, played afresh at this pin:
+      SV1 attacker vs the default H2 defender (44 games per scenario, 616 per bot: gain at least 0.05 over the default with a
+      paired 95% interval above 0, and above 0 over heuristic2-t1 when it exists, else the report says the comparison was not
+      possible), SV2 attacker vs pass (28 per scenario, 392: the lower bound of the paired interval of the difference above -0.02),
+      SV3 the canary scenarios (the pre-registered survey canaries among the 14; the first 20 games of SV2: at most 2 wins fewer
+      than the default), SV4 defender vs the default H2 attacker (392: lower bound above -0.03), SV5 zero failed, crashed or
+      timed-out games and zero swallowed errors. Win rate is reported with median and p90 core-seconds per game (record ms /
+      1000, nearest-rank) for every arm. Precedence: a capped game of mcts2 is "rejected"; otherwise any failed game of any
+      arm, or a capped game of a comparator, is "insufficient data (rerun the same --out)" (exit code 1), never accepted;
+      otherwise the checks decide: all five passing is accepted (the report names the configuration and its parameter hash),
+      else "no accepted improvement" with the numbers (exit code 0). After the primary validation the exploratory curve is
+      played (greedy2 with K 3 and mcts2 at the other grid budgets, 196 games per bot on the first 7 seeds of SV1; reported
+      only, never part of the acceptance); --exploratory-only plays and reports that curve alone (validation-exploratory.json,
+      report default <out>/exploratory-curve.md). Writes <out>/validation.json, the game records, run.json, diffs/ and the
+      markdown report (--report, default /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r3-validation.md).
+      Running again with the same --out plays only the missing games.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -918,8 +958,15 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     'report-only': { type: 'boolean' },
     mode: { type: 'string' },
     'engine-pin': { type: 'string' },
+    config: { type: 'string' },
+    'plan-only': { type: 'boolean' },
+    'exploratory-only': { type: 'boolean' },
   });
-  const mode = oneOf(v, 'mode', ['attacker', 'fixes'], 'attacker');
+  const mode = oneOf(v, 'mode', ['attacker', 'fixes', 'search'], 'attacker');
+  if (mode === 'search') return cmdValidateSearch(v, argv, io);
+  for (const name of ['config', 'plan-only', 'exploratory-only']) {
+    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode search (the validation of the search bot, SEA-004)`);
+  }
   if (mode === 'fixes') return cmdValidateFixes(v, argv, io);
   if (optional(v, 'engine-pin') !== undefined) throw new UsageError('--engine-pin belongs to --mode fixes (the Stage A validation is pinned by the campaign run.json)');
   const outDir = resolve(required(v, 'out'));
@@ -1095,6 +1142,95 @@ async function cmdValidateFixes(v: Values, argv: string[], io: CliIo): Promise<n
   }
   io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
   return 0;
+}
+
+/** Where the report of the search validation goes by default: the controller's experiments directory (the `open-asl` repository next to this one). */
+const SEARCH_REPORT_DEFAULT = '/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r3-validation.md';
+/** The committed experiment config the calibration writes and the validation reads. */
+const SEARCH_CONFIG_DEFAULT = join(REPO_ROOT, 'experiments', 'r3-search.json');
+
+/**
+ * `arena validate --mode search` (SEA-004): the acceptance validation of the search bot at the primary budget of the
+ * calibration. `v` holds the parsed options of `arena validate`; the options of the other validations do not apply. Every
+ * refusal (config, seed prefix, watchdog, engine pin) is a usage error raised before the run is handed over, so no pool starts.
+ */
+async function cmdValidateSearch(v: Values, argv: string[], io: CliIo): Promise<number> {
+  for (const name of ['candidates', 'space', 'canaries', 'canary-from', 'canary-mirrored', 'campaign-run', 'top', 'engine-pin']) {
+    if (v[name] !== undefined) throw new UsageError(`--${name} does not apply to --mode search: the engine pin is the one of the calibration's config (experiments/r3-search.json), and there are no campaign vectors`);
+  }
+  if (v['plan'] !== undefined) throw new UsageError('--plan belongs to --mode fixes: use --plan-only with --mode search');
+  const outDir = resolve(required(v, 'out'));
+  const exploratoryOnly = v['exploratory-only'] === true;
+  const reportPath = resolve(optional(v, 'report') ?? (exploratoryOnly ? join(outDir, 'exploratory-curve.md') : SEARCH_REPORT_DEFAULT));
+
+  if (v['report-only'] === true) {
+    const file = join(outDir, exploratoryOnly ? 'validation-exploratory.json' : 'validation.json');
+    if (!existsSync(file)) throw new UsageError(`--report-only: ${file} does not exist`);
+    const data = JSON.parse(readFileSync(file, 'utf8')) as Partial<SearchValidationFile>;
+    if (data.mode !== 'search') throw new UsageError(`--report-only: ${file} is not the result of a --mode search validation`);
+    mkdirSync(dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, renderSearchReport(data as SearchValidationFile));
+    io.stdout.write(`wrote ${reportPath}\n`);
+    return 0;
+  }
+
+  const workers = positiveInt(v, 'workers', 5);
+  const prefix = optional(v, 'seed-prefix') ?? SEARCH_SEED_PREFIX;
+  const record = oneOf(v, 'record', RECORD_MODES, 'actions');
+  const maxSteps = positiveInt(v, 'max-steps', 3000);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 1_800_000);
+  const resamples = positiveInt(v, 'resamples', DEFAULT_VALIDATE_RESAMPLES);
+  const configPath = resolve(optional(v, 'config') ?? SEARCH_CONFIG_DEFAULT);
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+  if (taskTimeoutMs <= MIN_TIMEOUT_MS) throw new UsageError(`--timeout-ms ${taskTimeoutMs} must be above ${MIN_TIMEOUT_MS}: a watchdog at or below the 300 core-second line of the calibration would censor a slow game (a limit of 300000 or less is refused)`);
+
+  let config: ReturnType<typeof loadSearchConfig>;
+  let plan: ReturnType<typeof buildSearchPlan>;
+  try {
+    config = loadSearchConfig(configPath);
+    plan = buildSearchPlan({ prefix, primaryBudget: config.primaryBudget, grid: config.grid, hasT1: findBot('heuristic2-t1') !== undefined });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const planText = formatSearchPlan(plan, workers, config.p90CoreSecondsPerGame);
+  if (v['plan-only'] === true) {
+    io.stdout.write(planText);
+    return 0;
+  }
+  io.stderr.write(planText);
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
+  try {
+    checkSearchEngine({ commit: engineGit.commit, dirty: engineGit.dirty }, config.enginePin);
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { mode: 'search', seedPrefix: prefix, record, maxSteps, taskTimeoutMs, resamples, workers, primaryBudget: config.primaryBudget, config: configPath },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const run = io.hooks?.runSearchValidation ?? runSearchValidation;
+  const result = await run(
+    { outDir, prefix, workers, maxSteps, taskTimeoutMs, record, resamples, config, reportPath, exploratoryOnly },
+    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
+  );
+  if (result.candidate !== null) {
+    const s = result.candidate.verdicts;
+    io.stdout.write(`mcts2 at ${result.candidate.budget} simulations: ${result.candidate.message} (SV1 ${s.sv1.verdict}, SV2 ${s.sv2.verdict}, SV3 ${s.sv3.verdict}, SV4 ${s.sv4.verdict}, SV5 ${s.sv5.verdict})\n`);
+  }
+  for (const a of result.arms) io.stdout.write(`${a.arm} ${a.bot}: ${a.games} games, win rate ${a.winRate.toFixed(4)}, core-seconds median ${a.median.toFixed(1)}, p90 ${a.p90.toFixed(1)}\n`);
+  io.stdout.write(`${result.summary}\nwrote ${join(outDir, exploratoryOnly ? 'validation-exploratory.json' : 'validation.json')} and ${reportPath}\n`);
+  // "insufficient data" is an open result, not a verdict: exit 1 so that a script reruns the same --out; every verdict is exit 0
+  return result.decision?.outcome === 'insufficient data' ? 1 : 0;
 }
 
 async function cmdReport(argv: string[], io: CliIo): Promise<number> {
