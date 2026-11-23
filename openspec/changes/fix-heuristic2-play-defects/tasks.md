@@ -28,7 +28,7 @@
 
 ## 5. Matrix re-run (FIX-010)
 
-- [ ] 5.1 Write a failing test that the matrix report generator lists every bot as row and column with game counts, intervals and old-vs-new cells [FIX-010]
+- [x] 5.1 Write a failing test that the matrix report generator lists every bot as row and column with game counts, intervals and old-vs-new cells [FIX-010]
 - [ ] 5.2 Play the matrix (25 rated scenarios, 10 games per pair and scenario, seeds disjoint from `fixv`) for the bots of FIX-010 on the validation pin; write the report in `reports/` of the RL repo (English) and show the matrix to the user
 
 ## 6. Verify
