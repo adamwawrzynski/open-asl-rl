@@ -33,6 +33,6 @@
 
 ## 6. Verify
 
-- [ ] 6.1 `pnpm test` and `pnpm typecheck` in the RL repo; `pnpm --filter @asl/bots test` plus bots and web typecheck in the fork, all green
-- [ ] 6.2 Requirement coverage: every FIX ID appears in at least one test title (`scripts/check-requirement-coverage.mjs`, extended to the FIX prefix); run it
+- [x] 6.1 `pnpm test` and `pnpm typecheck` in the RL repo; `pnpm --filter @asl/bots test` plus bots and web typecheck in the fork, all green
+- [x] 6.2 Requirement coverage: every FIX ID appears in at least one test title (`scripts/check-requirement-coverage.mjs`, extended to the FIX prefix); run it
 - [ ] 6.3 Commit locally on the two branches with explicit staging; the user pushes
