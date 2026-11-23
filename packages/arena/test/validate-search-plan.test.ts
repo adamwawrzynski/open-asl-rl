@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { searchesIn } from '@asl/bots';
 import { scenarioById } from '@asl/content';
-import { decodeVariant } from '../src/variant';
+import { decodeVariant, resolveVariant } from '../src/variant';
 import { assertFixesSeedPrefix } from '../src/validate/fixes-plan';
 import { assertSeedPrefix } from '../src/validate/plan';
 import { SURVEY_CANARIES } from '../src/validate/scenarios';
@@ -92,6 +92,19 @@ describe('[SEA-004] the arms', () => {
       const bot = p.bots.find((b) => b.label === 'mcts2')!;
       expect(bot.spec.startsWith('mcts2+')).toBe(true);
       expect(decodeVariant(bot.spec)).toEqual({ base: 'mcts2', overrides: { sims: budget } });
+    }
+  });
+});
+
+describe('[SEA-004] the bots play every seat they are given', () => {
+  it('[SEA-004] mcts2 and greedy2 support both seats of the 14 scenarios, so no planned game is dropped or played by another bot', () => {
+    const p = plan();
+    for (const bot of p.bots.filter((b) => b.spec.startsWith('mcts2+') || b.spec.startsWith('greedy2+'))) {
+      const runtime = resolveVariant(bot.spec);
+      for (const id of SEARCH_SCENARIOS) {
+        const scenario = scenarioById(id)!;
+        for (const side of scenario.sides.map((s) => s.side)) expect(runtime.supports(scenario, side), `${bot.label} ${id} ${side}`).toBe(true);
+      }
     }
   });
 });

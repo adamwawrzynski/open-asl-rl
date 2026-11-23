@@ -27,6 +27,7 @@ describe('[SEA-004] the report: the accepted result', () => {
     expect(md).toMatch(/\| Arm \| Bot \| Games \| Wins \| Win rate \| Median core-s \| p90 core-s \| Total core-s \|/);
     for (const arm of ['SV1', 'SV2', 'SV4']) for (const bot of ['default', 'mcts2']) expect(md).toMatch(new RegExp(`\\| ${arm} \\| ${bot} \\| \\d+ \\| \\d+ \\| 0\\.\\d{4} \\| \\d+\\.\\d \\| \\d+\\.\\d \\| \\d+`));
     expect(md).toMatch(/nearest-rank/);
+    expect(md).toMatch(/Core-seconds per check, all bots: SV1 \d+, SV2 \d+, SV4 \d+/);
   });
 
   it('[SEA-004] has the SV1 table per scenario (44 games each) and the canary table with the first 20 games', () => {
