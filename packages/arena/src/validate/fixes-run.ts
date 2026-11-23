@@ -18,7 +18,7 @@ import type { GamesCount } from './run';
  * The run of the pre-registered validation of the Heuristic 2 play fixes (FIX-008): plays the default `heuristic2` and the
  * full candidate (the six flags at 1) on the same fresh seeds through the arena's worker pool, scores F1-F5 and writes
  * `validation.json` (and the markdown report). Only when the full candidate is rejected are the six single-flag variants
- * played and judged with the same checks (the default's games are the same ones and are not played again). Everything
+ * played and judged with the same checks, the two target clauses (F1 trio, F3 lma-6) only in each flag's target scenarios (the default's games are the same ones and are not played again). Everything
  * lives in one output directory that holds
  *
  *   games-NNNN.jsonl.gz   the game records (written by the pool; a rerun of the same directory plays only the missing games)
@@ -286,7 +286,7 @@ export async function runFixesValidation(opts: FixesValidateOptions, deps: Fixes
       defaultCapped: defaultGames.capped,
       candidateFailed: games.failed,
     };
-    const verdicts = evaluateFixesCandidate(evidence, { seed: `${opts.prefix}|${candidate.label}`, resamples: opts.resamples });
+    const verdicts = evaluateFixesCandidate(evidence, { seed: `${opts.prefix}|${candidate.label}`, resamples: opts.resamples, ...(candidate.label === 'full' ? {} : { flag: candidate.label as FixFlag }) });
     return {
       label: candidate.label,
       flags: candidate.flags,

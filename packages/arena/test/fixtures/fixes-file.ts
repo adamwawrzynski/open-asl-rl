@@ -9,7 +9,7 @@ const provenance = { engineCommit: '0123456789ab', gitCommit: 'cafe123', gitBran
 
 /** One candidate report from evidence (`full`, or a flag name). */
 export function reportOf(label: string, evidence: FixesEvidence = passingEvidence(), over: Partial<FixesCandidateReport> = {}): FixesCandidateReport {
-  const verdicts = evaluateFixesCandidate(evidence, { seed: `fixv|${label}`, resamples: 300 });
+  const verdicts = evaluateFixesCandidate(evidence, { seed: `fixv|${label}`, resamples: 300, ...(label === 'full' ? {} : { flag: label as FixFlag }) });
   const c = label === 'full' ? fullCandidate() : singleFlagCandidates().find((x) => x.label === label)!;
   return { label, flags: c.flags, spec: c.spec, overrides: c.overrides, games, verdicts, verdict: verdicts.verdict, accepted: verdicts.accepted, message: verdicts.message, provenance, ...over };
 }

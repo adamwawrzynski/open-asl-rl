@@ -24,6 +24,20 @@ export const FIX_THRESHOLDS = {
   f5: { games: 40, maxLoss: 3 },
 } as const;
 
+/**
+ * The scenarios each flag's fix targets (FIX-008, fixed before any validation game): in the flag-by-flag stage the two
+ * target-specific clauses (F1: the gain in sk-s31, lma-4, sk-s33; F3: lower in lma-6) apply to a single flag only there. A flag
+ * with no scenario in a clause is not required to pass it ("not applicable", never a pass). The full candidate keeps every clause.
+ */
+export const FIX_TARGETS: Readonly<Record<FixFlag, { f1: readonly string[]; f3: readonly string[] }>> = {
+  fixLosFp: { f1: ['sk-s31'], f3: [] },
+  fixVehicleInTarget: { f1: ['lma-4', 'sk-s33'], f3: [] },
+  fixClearPosture: { f1: [], f3: ['lma-6'] },
+  fixCcAttack: { f1: [], f3: ['lma-6'] },
+  fixOwnMeleeFire: { f1: [], f3: [] },
+  fixSmallArmsVsVehicles: { f1: [], f3: [] },
+};
+
 /** What one game gave. `win`: the candidate's seat won. `oppWin`: the opponent's seat won (F3 judges the attacker's wins against the candidate). */
 export interface FixGame extends GameOutcome {
   oppWin: boolean;
@@ -123,8 +137,20 @@ export interface F1Result extends Base {
   games: number;
   /** All 25 scenarios. */
   pooled: { gain: number; ciLo: number; ciHi: number };
-  /** The scenarios sk-s31, lma-4 and sk-s33 pooled. */
-  trio: { games: number; gain: number; lo: number; hi: number; rows: CanaryRow[] };
+  /** The target clause: the scenarios sk-s31, lma-4 and sk-s33 pooled (a single flag: only the scenarios it targets). */
+  trio: {
+    /** The scenarios the clause is judged on: the three, those the flag targets, or none. */
+    scenarios: string[];
+    /** False: the flag has no target in this clause, so it is not required to pass it. */
+    applicable: boolean;
+    /** Why the clause is not applicable. */
+    note?: string;
+    games: number;
+    gain: number;
+    lo: number;
+    hi: number;
+    rows: CanaryRow[];
+  };
 }
 
 /**
@@ -132,27 +158,38 @@ export interface F1Result extends Base {
  * the paired gain pooled over sk-s31, lma-4 and sk-s33 (120 games) has its 95% interval above 0. The per-scenario wins of the
  * three are listed in the rows; the requirement's interval is the pooled one, so a flag that helps two of the three can pass it.
  */
-function checkF1(arm: FixArmPair, o: Options): F1Result {
+function checkF1(arm: FixArmPair, o: Options, flag?: FixFlag): F1Result {
   const t = FIX_THRESHOLDS.f1;
+  const scenarios: readonly string[] = flag === undefined ? t.trio : FIX_TARGETS[flag].f1;
+  const applicable = scenarios.length > 0;
+  const perScenario = t.trioGames / t.trio.length;
   const matched = match(arm, 'F1');
   const all = stats(matched.map((m) => [bit(m.cand.win), bit(m.def.win)] as const), 'F1-pooled', o);
-  const inTrio = matched.filter((m) => (t.trio as readonly string[]).includes(m.cand.scenario));
-  const trio = stats(inTrio.map((m) => [bit(m.cand.win), bit(m.def.win)] as const), 'F1-trio', o);
-  const rows = rowsOf(inTrio).sort((a, b) => t.trio.indexOf(a.scenario as (typeof t.trio)[number]) - t.trio.indexOf(b.scenario as (typeof t.trio)[number]));
-  const out = { id: 'F1' as const, games: all.n, pooled: { gain: all.diff, ciLo: all.lo, ciHi: all.hi }, trio: { games: trio.n, gain: trio.diff, lo: trio.lo, hi: trio.hi, rows } };
-  const label = t.trio.join(', ');
-  const perScenario = t.trio.map((s) => rows.find((r) => r.scenario === s)?.games ?? 0);
+  const inTrio = matched.filter((m) => scenarios.includes(m.cand.scenario));
+  const trio = applicable ? stats(inTrio.map((m) => [bit(m.cand.win), bit(m.def.win)] as const), 'F1-trio', o) : NO_STATS;
+  const rows = rowsOf(inTrio).sort((a, b) => scenarios.indexOf(a.scenario) - scenarios.indexOf(b.scenario));
+  const note = applicable ? undefined : `the target clause (gain in ${t.trio.join(', ')}) is not applicable for ${flag}: its fix targets none of them`;
+  const out = {
+    id: 'F1' as const,
+    games: all.n,
+    pooled: { gain: all.diff, ciLo: all.lo, ciHi: all.hi },
+    trio: { scenarios: [...scenarios], applicable, ...(note !== undefined ? { note } : {}), games: trio.n, gain: trio.diff, lo: trio.lo, hi: trio.hi, rows },
+  };
+  const label = scenarios.join(', ');
   if (all.n < t.minGames) return { ...out, verdict: 'insufficient data', reason: tooFew(all.n, t.minGames) };
-  if (trio.n < t.trioGames || perScenario.some((n) => n < t.trioGames / t.trio.length)) {
-    const missing = t.trio.filter((_, i) => perScenario[i]! < t.trioGames / t.trio.length);
-    return { ...out, verdict: 'insufficient data', reason: `fewer than ${t.trioGames / t.trio.length} games for ${missing.join(', ')} (${trio.n} of ${t.trioGames} games in ${label})` };
+  const short = scenarios.filter((s) => (rows.find((r) => r.scenario === s)?.games ?? 0) < perScenario);
+  if (short.length > 0) {
+    return { ...out, verdict: 'insufficient data', reason: `fewer than ${perScenario} games for ${short.join(', ')} (${trio.n} of ${perScenario * scenarios.length} games in ${label})` };
   }
   const problems: string[] = [];
   if (all.diff < -EPS) problems.push(`the pooled win rate is ${f(-all.diff)} below the default's`);
-  if (!(trio.lo > 0)) problems.push(`the paired 95% interval [${f(trio.lo)}, ${f(trio.hi)}] of the gain pooled over ${label} does not lie above 0 (gain ${f(trio.diff)})`);
-  return problems.length > 0
-    ? { ...out, verdict: 'fail', reason: problems.join('; ') }
-    : { ...out, verdict: 'pass', reason: `pooled gain ${f(all.diff)}; gain ${f(trio.diff)} pooled over ${label}, interval [${f(trio.lo)}, ${f(trio.hi)}] above 0` };
+  if (applicable && !(trio.lo > 0)) problems.push(`the paired 95% interval [${f(trio.lo)}, ${f(trio.hi)}] of the gain pooled over ${label} does not lie above 0 (gain ${f(trio.diff)})`);
+  if (problems.length > 0) return { ...out, verdict: 'fail', reason: problems.join('; ') };
+  return {
+    ...out,
+    verdict: 'pass',
+    reason: applicable ? `pooled gain ${f(all.diff)}; gain ${f(trio.diff)} pooled over ${label}, interval [${f(trio.lo)}, ${f(trio.hi)}] above 0` : `pooled gain ${f(all.diff)}; ${note}`,
+  };
 }
 
 // ---- F2
@@ -192,7 +229,15 @@ export interface F3Result extends Base {
   id: 'F3';
   arms: F3Arm[];
   /** lma-6, both arms together: the attacker's wins against the candidate and against the default. */
-  lma6: { games: number; candAttackerWins: number; defAttackerWins: number };
+  lma6: {
+    /** False: the flag does not target lma-6, so it is not required to pass the clause. */
+    applicable: boolean;
+    /** Why the clause is not applicable. */
+    note?: string;
+    games: number;
+    candAttackerWins: number;
+    defAttackerWins: number;
+  };
 }
 
 function f3Arm(arm: FixArmPair, opponent: string, name: string, o: Options): { arm: F3Arm; matched: Matched[] } {
@@ -216,15 +261,20 @@ function f3Arm(arm: FixArmPair, opponent: string, name: string, o: Options): { a
  * against the candidate is not higher than against the default (the lower bound of the paired reduction is above -0.02), and in lma-6
  * (both arms together, 40 games) the attacker wins strictly less often against the candidate.
  */
-function checkF3(h2: FixArmPair, r1: FixArmPair, o: Options): F3Result {
+function checkF3(h2: FixArmPair, r1: FixArmPair, o: Options, flag?: FixFlag): F3Result {
   const t = FIX_THRESHOLDS.f3;
   const a = f3Arm(h2, 'heuristic2', 'F3a', o);
   const b = f3Arm(r1, 'heuristic', 'F3b', o);
   const six = [...a.matched, ...b.matched].filter((m) => m.cand.scenario === t.scenario);
-  const lma6 = { games: six.length, candAttackerWins: six.filter((m) => m.cand.oppWin).length, defAttackerWins: six.filter((m) => m.def.oppWin).length };
+  const applicable = flag === undefined || FIX_TARGETS[flag].f3.includes(t.scenario);
+  const note = applicable ? undefined : `${t.scenario}: the clause is not applicable for ${flag}: its fix does not target ${t.scenario}`;
+  const lma6 = { applicable, ...(note !== undefined ? { note } : {}), games: six.length, candAttackerWins: six.filter((m) => m.cand.oppWin).length, defAttackerWins: six.filter((m) => m.def.oppWin).length };
   let sixVerdict: Verdict;
   let sixReason: string;
-  if (lma6.games < t.scenarioGames) {
+  if (!applicable) {
+    sixVerdict = 'pass'; // not judged: left out of the combination below
+    sixReason = note!;
+  } else if (lma6.games < t.scenarioGames) {
     sixVerdict = 'insufficient data';
     sixReason = `${t.scenario}: ${lma6.games} games, fewer than the ${t.scenarioGames} required`;
   } else if (lma6.candAttackerWins < lma6.defAttackerWins) {
@@ -234,7 +284,7 @@ function checkF3(h2: FixArmPair, r1: FixArmPair, o: Options): F3Result {
     sixVerdict = 'fail';
     sixReason = `${t.scenario}: the attacker wins ${lma6.candAttackerWins} of ${lma6.games} against the candidate, ${lma6.defAttackerWins} against the default (not lower)`;
   }
-  const verdict = combine([a.arm.verdict, b.arm.verdict, sixVerdict]);
+  const verdict = combine([a.arm.verdict, b.arm.verdict, ...(applicable ? [sixVerdict] : [])]);
   const reasons = [a.arm, b.arm].map((x) => x.reason).concat(sixReason);
   return { id: 'F3', arms: [a.arm, b.arm], lma6, verdict, reason: reasons.join('; ') };
 }
@@ -361,19 +411,22 @@ export interface FixesEvaluateOptions {
   /** Text the bootstrap seeds are derived from (with the check's name), so every candidate and check has its own reproducible generator. */
   seed: string;
   resamples?: number;
+  /** The flag alone that the candidate is (flag-by-flag stage): the target clauses apply only in its target scenarios. Absent: the full candidate. */
+  flag?: FixFlag;
 }
 
 /**
  * All five checks of one candidate from per-game outcomes. Failed and capped games are in the arms as non-wins, so they
  * stay in the denominators. Accepted needs F1-F5 to pass and every game of the default and of the candidate to have ended
  * with a record and no cap, else "insufficient data (rerun the same --out)"; a failed check rejects, and stays a reject (a
- * missing baseline game only favours acceptance). A capped game of the candidate fails F4, so it is "rejected".
+ * missing baseline game only favours acceptance). A capped game of the candidate fails F4, so it is "rejected". With `opts.flag`
+ * the two target clauses (F1 trio, F3 lma-6) follow `FIX_TARGETS`; every other check is unchanged.
  */
 export function evaluateFixesCandidate(e: FixesEvidence, opts: FixesEvaluateOptions): FixesVerdict {
   const o: Options = { seed: opts.seed, resamples: opts.resamples ?? DEFAULT_RESAMPLES };
-  const f1 = checkF1(e.f1, o);
+  const f1 = checkF1(e.f1, o, opts.flag);
   const f2 = checkF2(e.f2, o);
-  const f3 = checkF3(e.f3h2, e.f3r1, o);
+  const f3 = checkF3(e.f3h2, e.f3r1, o, opts.flag);
   const f4 = checkF4(e.f4att, e.f4def, { swallowedErrors: e.swallowedErrors, capped: e.cappedGames }, o);
   const f5 = checkF5(e.f1);
   const incomplete = e.defaultFailed + e.defaultCapped + e.candidateFailed;

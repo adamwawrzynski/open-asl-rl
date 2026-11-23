@@ -245,7 +245,7 @@ describe('the full run', () => {
     expect(again.summary).toBe(v.summary);
   }, TIMEOUT);
 
-  it('[FIX-008] a regression of 4 of 40 wins in one scenario against pass rejects the candidate and the report names the scenario; the flags are then validated alone and the one that passes alone is the accepted subset', async () => {
+  it('[FIX-008] a regression of 4 of 40 wins in one scenario against pass rejects the candidate and the report names the scenario; the flags are then validated alone and the flags that pass alone with their target clauses are the accepted subset', async () => {
     // every variant with fixCcAttack loses 12 games of lma-2 against pass (about 10 that the default wins: more than 3 of 40)
     const lose = world({ gainFlags: ['fixLosFp', 'fixClearPosture'], lose: { scenario: 'lma-2', games: 12, flags: ['fixCcAttack'] } });
     const pool = stubPool(lose);
@@ -258,13 +258,21 @@ describe('the full run', () => {
     expect(v.fallback).toBe(true);
     expect(pool.log.played).toHaveLength(3500 + 4000 + 6 * 4000);
     const by = Object.fromEntries(v.candidates.map((c) => [c.label, c]));
-    // fixLosFp (and fixClearPosture) gain in the trio and in lma-6 in this world, so they pass alone; fixCcAttack loses lma-2 games
+    // each flag alone is judged with its own target clauses: fixLosFp gains in sk-s31 (F1 clause on sk-s31 only, no lma-6 clause), fixClearPosture
+    // concedes less in lma-6 (F3 clause, no F1 clause), fixOwnMeleeFire and fixSmallArmsVsVehicles have no target clause and equal the default
     expect(by['fixLosFp']!.verdict).toBe('accepted');
+    expect(by['fixLosFp']!.verdicts.f1.trio.scenarios).toEqual(['sk-s31']);
+    expect(by['fixLosFp']!.verdicts.f3.lma6.applicable).toBe(false);
     expect(by['fixClearPosture']!.verdict).toBe('accepted');
-    expect(by['fixCcAttack']!.verdict).toBe('rejected');
+    expect(by['fixClearPosture']!.verdicts.f1.trio.applicable).toBe(false);
+    expect(by['fixOwnMeleeFire']!.verdict).toBe('accepted');
+    expect(by['fixSmallArmsVsVehicles']!.verdict).toBe('accepted');
+    expect(by['fixCcAttack']!.verdict).toBe('rejected'); // loses lma-2 games
     expect(by['fixCcAttack']!.verdicts.f5.failedScenarios).toEqual(['lma-2']);
-    expect(by['fixVehicleInTarget']!.verdict).toBe('rejected'); // no gain in the trio
-    expect(v.accepted).toEqual(['fixLosFp', 'fixClearPosture']);
+    expect(by['fixVehicleInTarget']!.verdict).toBe('rejected'); // no gain in lma-4 and sk-s33
+    expect(by['fixVehicleInTarget']!.verdicts.f1.trio.scenarios).toEqual(['lma-4', 'sk-s33']);
+    expect(full.verdicts.f1.trio.scenarios).toEqual(['sk-s31', 'lma-4', 'sk-s33']); // the full candidate keeps the three
+    expect(v.accepted).toEqual(['fixLosFp', 'fixOwnMeleeFire', 'fixSmallArmsVsVehicles', 'fixClearPosture']);
     expect(v.decision.outcome).toBe('accepted subset');
     const report = readFileSync(reportPath, 'utf8');
     expect(report).toContain('lma-2');

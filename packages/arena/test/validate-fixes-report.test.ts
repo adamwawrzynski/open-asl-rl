@@ -66,4 +66,22 @@ describe('the fixes report', () => {
     const file = fixesFileOf([reportOf('full')]);
     expect(renderFixesReport(file)).toBe(renderFixesReport(file));
   });
+
+  it('[FIX-008] names the target clauses that are not applicable to a flag alone, with the reason, and does not call them a pass', () => {
+    const rejected = reportOf('full', rejectedEvidence());
+    const singles = FIX_FLAGS.map((f) => reportOf(f, passingEvidence()));
+    const md = renderFixesReport(fixesFileOf([rejected, ...singles]));
+    expect(md).toMatch(/fixOwnMeleeFire[^\n]*not applicable/i);
+    expect(md).toMatch(/the target clause \(gain in sk-s31, lma-4, sk-s33\) is not applicable for fixClearPosture: its fix targets none of them/);
+    expect(md).toMatch(/lma-6: the clause is not applicable for fixLosFp: its fix does not target lma-6/);
+    expect(md).toMatch(/not applicable for this flag/);
+    expect(md).toMatch(/fixes at which clause|Target clauses/i);
+  });
+
+  it('[FIX-008] the full candidate\'s report has no not-applicable clause', () => {
+    const md = renderFixesReport(fixesFileOf([reportOf('full')]));
+    expect(md).not.toContain('Target clauses');
+    expect(md).not.toMatch(/not applicable for fix/);
+    expect(md).not.toContain('target clause: not applicable');
+  });
 });

@@ -31,9 +31,9 @@ function candidateSection(c: FixesCandidateReport, thresholds: FixesValidationFi
     ...table(
       ['Check', 'Result', 'Threshold', 'Games', 'Verdict'],
       [
-        ['F1 attacker vs pass', `pooled gain ${sign(v.f1.pooled.gain)}, interval ${interval(v.f1.pooled.ciLo, v.f1.pooled.ciHi)}; ${t.f1.trio.join(', ')} pooled: gain ${sign(v.f1.trio.gain)}, paired 95% interval ${interval(v.f1.trio.lo, v.f1.trio.hi)}`, `pooled win rate not lower than the default's; the paired interval pooled over ${t.f1.trio.join(', ')} above 0`, v.f1.games, mark(v.f1.verdict)],
+        ['F1 attacker vs pass', `pooled gain ${sign(v.f1.pooled.gain)}, interval ${interval(v.f1.pooled.ciLo, v.f1.pooled.ciHi)}; ` + (v.f1.trio.applicable ? `${v.f1.trio.scenarios.join(', ')} pooled: gain ${sign(v.f1.trio.gain)}, paired 95% interval ${interval(v.f1.trio.lo, v.f1.trio.hi)}` : 'target clause: not applicable for this flag'), `pooled win rate not lower than the default's; ` + (v.f1.trio.applicable ? `the paired interval pooled over ${v.f1.trio.scenarios.join(', ')} above 0` : 'the target clause is not required'), v.f1.games, mark(v.f1.verdict)],
         ['F2 attacker vs the default H2 defender', `gain ${sign(v.f2.gain)}, paired 95% interval ${interval(v.f2.ciLo, v.f2.ciHi)}`, `lower bound above ${t.f2.minLower}`, v.f2.games, mark(v.f2.verdict)],
-        ['F3 defender vs the default H2 attacker and vs R1', v.f3.arms.map((a) => `${a.opponent}: the attacker's win rate falls by ${sign(a.reduction)}, paired 95% interval ${interval(a.ciLo, a.ciHi)}`).join('; ') + `; ${t.f3.scenario}: ${v.f3.lma6.candAttackerWins} attacker wins against the candidate, ${v.f3.lma6.defAttackerWins} against the default (${v.f3.lma6.games} games)`, `the attacker's win rate against the candidate not higher (lower bound of the reduction above ${t.f3.minLower}); lower in ${t.f3.scenario}`, v.f3.arms.reduce((s, a) => s + a.games, 0), mark(v.f3.verdict)],
+        ['F3 defender vs the default H2 attacker and vs R1', v.f3.arms.map((a) => `${a.opponent}: the attacker's win rate falls by ${sign(a.reduction)}, paired 95% interval ${interval(a.ciLo, a.ciHi)}`).join('; ') + `; ` + (v.f3.lma6.applicable ? `${t.f3.scenario}: ${v.f3.lma6.candAttackerWins} attacker wins against the candidate, ${v.f3.lma6.defAttackerWins} against the default (${v.f3.lma6.games} games)` : `${t.f3.scenario} clause: not applicable for this flag`), `the attacker's win rate against the candidate not higher (lower bound of the reduction above ${t.f3.minLower})` + (v.f3.lma6.applicable ? `; lower in ${t.f3.scenario}` : `; the ${t.f3.scenario} clause is not required`), v.f3.arms.reduce((s, a) => s + a.games, 0), mark(v.f3.verdict)],
         ['F4 vs random, both seats', v.f4.seats.map((s) => `${s.seat} seat: difference ${sign(s.diff)}, interval ${interval(s.ciLo, s.ciHi)}`).join('; ') + `; ${v.f4.swallowedErrors} swallowed errors, ${v.f4.capped} capped games`, `no drop larger than ${t.f4.maxDrop}; zero errors, no capped game`, v.f4.seats.reduce((s, a) => s + a.games, 0), mark(v.f4.verdict)],
         ['F5 canaries, per scenario', v.f5.failedScenarios.length > 0 ? `regresses: ${v.f5.failedScenarios.join(', ')}` : v.f5.reason, `not lower than the default by more than ${t.f5.maxLoss} of ${t.f5.games} in each of ${v.f5.rows.length} scenarios`, v.f5.rows.reduce((s, r) => s + r.games, 0), mark(v.f5.verdict)],
       ],
@@ -42,10 +42,17 @@ function candidateSection(c: FixesCandidateReport, thresholds: FixesValidationFi
   out.push('');
   out.push(`Reasons: F1 ${v.f1.reason}. F2 ${v.f2.reason}. F3 ${v.f3.reason}. F4 ${v.f4.reason}. F5 ${v.f5.reason}.`);
   out.push('');
-  out.push(`**F1: ${t.f1.trio.join(', ')}** (wins on the same 40 games each, candidate against default):`);
-  out.push('');
-  out.push(...table(['Scenario', 'Games', 'Candidate wins', 'Default wins', 'Difference'], v.f1.trio.rows.map((r) => [r.scenario, r.games, r.candWins, r.defWins, sign(r.candWins - r.defWins, 0)])));
-  out.push('');
+  const notApplicable = [v.f1.trio.note, v.f3.lma6.note].filter((x): x is string => x !== undefined);
+  if (c.label !== 'full') {
+    out.push(`**Target clauses** (this flag alone, FIX-008): F1 gain ${v.f1.trio.applicable ? `judged on ${v.f1.trio.scenarios.join(', ')}` : 'not applicable for this flag'}; F3 ${t.f3.scenario} ${v.f3.lma6.applicable ? 'judged' : 'not applicable for this flag'}.${notApplicable.length > 0 ? ` ${notApplicable.join('. ')}.` : ''}`);
+    out.push('');
+  }
+  if (v.f1.trio.applicable) {
+    out.push(`**F1: ${v.f1.trio.scenarios.join(', ')}** (wins on the same 40 games each, candidate against default):`);
+    out.push('');
+    out.push(...table(['Scenario', 'Games', 'Candidate wins', 'Default wins', 'Difference'], v.f1.trio.rows.map((r) => [r.scenario, r.games, r.candWins, r.defWins, sign(r.candWins - r.defWins, 0)])));
+    out.push('');
+  }
   out.push('**F5 canaries** (attacker vs pass, wins on the same 40 games of each scenario):');
   out.push('');
   out.push(...table(['Scenario', 'Games', 'Candidate wins', 'Default wins', 'Fewer wins', 'Verdict'], v.f5.rows.map((r) => [r.scenario, r.games, r.candWins, r.defWins, r.loss, mark(r.verdict)])));
@@ -91,7 +98,7 @@ export function renderFixesReport(v: FixesValidationFile): string {
   out.push('');
   out.push(...table(['Candidate', 'F1', 'F2', 'F3', 'F4', 'F5', 'Overall'], v.candidates.map((c) => [c.label, mark(c.verdicts.f1.verdict), mark(c.verdicts.f2.verdict), mark(c.verdicts.f3.verdict), mark(c.verdicts.f4.verdict), mark(c.verdicts.f5.verdict), c.verdict])));
   out.push('');
-  if (v.fallback) out.push('The full candidate was rejected, so each flag was validated alone with the same checks (rows after `full`); the checks are not adapted to the single flag.', '');
+  if (v.fallback) out.push('The full candidate was rejected, so each flag was validated alone with the same checks (rows after `full`), the two target clauses only in the target scenarios of each flag.', '');
   out.push('## Protocol');
   out.push('');
   out.push(
@@ -111,12 +118,13 @@ export function renderFixesReport(v: FixesValidationFile): string {
   out.push('');
   out.push('The points where FIX-008 leaves a choice, and how this validation decided them:');
   out.push('');
-  out.push(`- F1: "the pooled win rate is not lower than the default's" is the point estimate over the 1000 games with no tolerance; "in each of ${t.f1.trio.join(', ')} the wins are higher (a paired interval above 0 pooled over the three)" is judged by the pooled paired interval of the 120 games only (lower bound above 0), so a flag alone that helps two of the three scenarios can pass; the per-scenario wins are listed.`);
+  out.push(`- F1: "the pooled win rate is not lower than the default's" is the point estimate over the 1000 games with no tolerance; "in each of ${t.f1.trio.join(', ')} the wins are higher (a paired interval above 0 pooled over the three)" is judged by the pooled paired interval of the 120 games only (lower bound above 0); the per-scenario wins are listed.`);
+  out.push('- Flag by flag (FIX-008, fixed before any game): the F1 target clause applies to a flag alone only in its target scenarios (`fixLosFp`: sk-s31; `fixVehicleInTarget`: lma-4 and sk-s33, pooled) and the F3 lma-6 clause only to `fixClearPosture` and `fixCcAttack`; `fixOwnMeleeFire` and `fixSmallArmsVsVehicles` have no target clause. A clause that does not apply is reported as "not applicable for this flag", never as a pass. Every other check (pooled F1 and F2 non-inferiority, the rest of F3, F4, F5, the data rules) applies to every flag unchanged, and the full six-flag candidate keeps every clause as written.');
   out.push(`- F3: each arm (the default H2 attacker, R1) is judged on its own paired reduction of the attacker's win rate (lower bound above ${t.f3.minLower}); "lower in ${t.f3.scenario}" is the attacker's wins in the 40 ${t.f3.scenario} games of both arms together, strictly fewer against the candidate than against the default.`);
   out.push(`- F4: the win-rate drop is judged on each seat separately (point estimate, at most ${t.f4.maxDrop}); "zero errors" are the swallowed planner and fire-outcome errors and "no capped game" the capped games, both over all games of the candidate.`);
   out.push(`- F5: the 40 games per scenario are the F1 games; a loss of ${t.f5.maxLoss} wins is allowed, ${t.f5.maxLoss + 1} fails the scenario.`);
   out.push('- A verdict on fewer games than the requirement names is "insufficient data", never a pass; any failed check rejects; "accepted" needs all five to pass and every game of the default and of the candidate to have ended with a record and no cap.');
-  out.push('- Flag by flag: the same checks are applied to each single flag; the accepted subset is the flags that passed alone (the union is not played).');
+  out.push('- The accepted subset is the flags that passed alone (the union is not played).');
   out.push('');
   out.push('## Default');
   out.push('');

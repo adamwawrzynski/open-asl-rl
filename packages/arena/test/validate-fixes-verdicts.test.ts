@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FIX_FLAGS, type FixFlag } from '../src/validate/fixes-plan';
-import { FIX_THRESHOLDS, decideFixes, evaluateFixesCandidate, type FixesEvidence, type FixesVerdict } from '../src/validate/fixes-verdicts';
+import { FIX_TARGETS, FIX_THRESHOLDS, decideFixes, evaluateFixesCandidate, type FixesEvidence, type FixesVerdict } from '../src/validate/fixes-verdicts';
 import { RATED_SCENARIOS } from '../src/validate/scenarios';
 import { TRIO, fixArm, passingEvidence, tie, type Rule } from './fixtures/fixes-evidence';
 
@@ -336,5 +336,145 @@ describe('the decision, with the flag-by-flag fallback', () => {
     expect(d.summary).toMatch(/rerun the same --out/);
     expect(d.summary).toContain('fixCcAttack');
     expect(d.acceptedFlags).toEqual(['fixLosFp']);
+  });
+});
+
+describe('the flag-by-flag stage: the target clauses apply only in the scenarios a flag targets', () => {
+  const alone = (flag: FixFlag, over: Partial<FixesEvidence> = {}): FixesVerdict => evaluateFixesCandidate(passingEvidence(over), { ...opts, flag });
+  /** The candidate wins 8 more of the 40 games of each given scenario against pass; everything else equals the default. */
+  const gainIn = (...scenarios: string[]): Rule => (s, i) => (scenarios.includes(s) && i < 8 ? [true, false] : tie(s, i));
+  /** The attacker wins less often against the candidate in lma-6 (10 of 20 games per arm), or exactly as often. */
+  const lma6Lower: Rule = (s, i) => (s === 'lma-6' && i < 10 ? [false, true] : tie(s, i));
+  const evidenceOf = (f1: Rule, f3: Rule): Partial<FixesEvidence> => ({
+    f1: fixArm({ seeds: 20, rule: f1 }),
+    f3h2: fixArm({ seeds: 10, rule: f3, defender: true }),
+    f3r1: fixArm({ seeds: 10, rule: f3, defender: true }),
+  });
+
+  it('[FIX-008] the targets are the fixed table of the requirement', () => {
+    expect(FIX_TARGETS).toEqual({
+      fixLosFp: { f1: ['sk-s31'], f3: [] },
+      fixVehicleInTarget: { f1: ['lma-4', 'sk-s33'], f3: [] },
+      fixClearPosture: { f1: [], f3: ['lma-6'] },
+      fixCcAttack: { f1: [], f3: ['lma-6'] },
+      fixOwnMeleeFire: { f1: [], f3: [] },
+      fixSmallArmsVsVehicles: { f1: [], f3: [] },
+    });
+  });
+
+  it('[FIX-008] fixLosFp alone: the F1 target clause is judged on sk-s31 only, the lma-6 clause is not required, the other checks apply: accepted', () => {
+    const v = alone('fixLosFp', evidenceOf(gainIn('sk-s31'), tie));
+    expect(v.f1.trio.scenarios).toEqual(['sk-s31']);
+    expect(v.f1.trio.applicable).toBe(true);
+    expect(v.f1.trio.games).toBe(40);
+    expect(v.f1.trio.lo).toBeGreaterThan(0);
+    expect(v.f1.verdict).toBe('pass');
+    expect(v.f3.lma6.applicable).toBe(false);
+    expect(v.f3.lma6.note).toMatch(/not applicable for fixLosFp/);
+    expect(v.f3.verdict).toBe('pass');
+    expect(v.verdict).toBe('accepted');
+  });
+
+  it('[FIX-008] the same evidence for the full candidate is rejected: it needs all three scenarios (not only sk-s31) and lma-6', () => {
+    const v = evaluate(evidenceOf(gainIn('sk-s31'), tie));
+    expect(v.f1.trio.scenarios).toEqual(['sk-s31', 'lma-4', 'sk-s33']);
+    expect(v.f3.lma6.applicable).toBe(true);
+    expect(v.f3.verdict).toBe('fail');
+    expect(v.verdict).toBe('rejected');
+  });
+
+  it('[FIX-008] the full candidate keeps the three-scenario clause: a gain in sk-s31 alone is judged pooled over all three (120 games)', () => {
+    const v = evaluate({ ...evidenceOf(gainIn('sk-s31'), lma6Lower) });
+    expect(v.f1.trio.games).toBe(120);
+    expect(v.f1.trio.rows.map((r) => r.scenario)).toEqual(TRIO);
+  });
+
+  it('[FIX-008] a flag whose target clause fails is rejected: fixLosFp without a gain in sk-s31, also with gains in the other two', () => {
+    const v = alone('fixLosFp', evidenceOf(gainIn('lma-4', 'sk-s33'), tie));
+    expect(v.f1.verdict).toBe('fail');
+    expect(v.f1.reason).toMatch(/sk-s31/);
+    expect(v.f1.reason).not.toMatch(/lma-4/);
+    expect(v.verdict).toBe('rejected');
+  });
+
+  it.each([
+    ['fixLosFp', ['sk-s31'], 'lma-4'],
+    ['fixVehicleInTarget', ['lma-4', 'sk-s33'], 'sk-s31'],
+  ] as const)('[FIX-008] %s: the F1 clause applies exactly to %j and to no other scenario', (flag, targets, other) => {
+    const hit = alone(flag, evidenceOf(gainIn(...targets), tie));
+    expect(hit.f1.trio.scenarios).toEqual([...targets]);
+    expect(hit.f1.trio.games).toBe(40 * targets.length);
+    expect(hit.f1.verdict).toBe('pass');
+    // a gain only in a scenario the flag does not target does not satisfy the clause
+    const miss = alone(flag, evidenceOf(gainIn(other), tie));
+    expect(miss.f1.verdict).toBe('fail');
+    expect(miss.f1.trio.rows.map((r) => r.scenario)).toEqual([...targets]);
+    // and the lma-6 clause is not required
+    expect(hit.f3.lma6.applicable).toBe(false);
+    expect(hit.verdict).toBe('accepted');
+  });
+
+  it('[FIX-008] fixVehicleInTarget: the clause is pooled over lma-4 and sk-s33 (a gain in lma-4 alone can carry it)', () => {
+    const v = alone('fixVehicleInTarget', evidenceOf(gainIn('lma-4'), tie));
+    expect(v.f1.trio.gain).toBeCloseTo(8 / 80, 12);
+    expect(v.f1.verdict).toBe('pass');
+  });
+
+  it.each(['fixClearPosture', 'fixCcAttack'] as const)('[FIX-008] %s: the lma-6 clause applies (lower is required) and the F1 target clause is not applicable', (flag) => {
+    const lower = alone(flag, evidenceOf(tie, lma6Lower));
+    expect(lower.f3.lma6.applicable).toBe(true);
+    expect(lower.f3.lma6.candAttackerWins).toBeLessThan(lower.f3.lma6.defAttackerWins);
+    expect(lower.f1.trio.applicable).toBe(false);
+    expect(lower.f1.trio.scenarios).toEqual([]);
+    expect(lower.f1.trio.note).toMatch(new RegExp(`not applicable for ${flag}`));
+    expect(lower.f1.verdict).toBe('pass');
+    expect(lower.verdict).toBe('accepted');
+    const notLower = alone(flag, evidenceOf(tie, tie));
+    expect(notLower.f3.verdict).toBe('fail');
+    expect(notLower.f3.reason).toMatch(/lma-6/);
+    expect(notLower.verdict).toBe('rejected');
+  });
+
+  it.each(['fixOwnMeleeFire', 'fixSmallArmsVsVehicles'] as const)('[FIX-008] %s has no target clause: both are not applicable and equal games are accepted', (flag) => {
+    const v = alone(flag, evidenceOf(tie, tie));
+    expect(v.f1.trio.applicable).toBe(false);
+    expect(v.f3.lma6.applicable).toBe(false);
+    expect(v.f1.verdict).toBe('pass');
+    expect(v.f3.verdict).toBe('pass');
+    expect(v.verdict).toBe('accepted');
+  });
+
+  it('[FIX-008] a not applicable clause is not a pass: it is reported with its reason, never as a verdict', () => {
+    const v = alone('fixOwnMeleeFire', evidenceOf(tie, tie));
+    expect(v.f1.reason).toMatch(/target clause.*not applicable for fixOwnMeleeFire/);
+    expect(v.f3.reason).toMatch(/lma-6.*not applicable for fixOwnMeleeFire/);
+    expect(v.f1.reason).not.toMatch(/above 0\)?$/);
+  });
+
+  it('[FIX-008] every other check applies to a flag alone unchanged: pooled F1, F2, rest of F3, F4, F5 and the data rules', () => {
+    const lossy = (rule: Rule): Rule => rule;
+    // pooled F1 non-inferiority: 40 games lost in sk-s7 and lma-2 against the +8 in sk-s31
+    const pooled = alone('fixLosFp', evidenceOf(override(override(gainIn('sk-s31'), 'sk-s7', 20, [false, true]), 'lma-2', 20, [false, true]), tie));
+    expect(pooled.f1.verdict).toBe('fail');
+    expect(pooled.f1.reason).toMatch(/pooled win rate/);
+    // F2
+    expect(alone('fixOwnMeleeFire', { f2: fixArm({ seeds: 20, rule: lossy(override(override(tie, 'sk-s7', 40, [false, true]), 'lma-2', 8, [false, true])) }) }).f2.verdict).toBe('fail');
+    // the rest of F3 (the reduction of the attacker's win rate) for a flag with lma-6 target too
+    const worse = override(override(lma6Lower, 'sk-s7', 20, [true, false]), 'lma-2', 20, [true, false]);
+    expect(alone('fixClearPosture', evidenceOf(tie, worse)).f3.verdict).toBe('fail');
+    expect(alone('fixOwnMeleeFire', evidenceOf(tie, worse)).f3.verdict).toBe('fail'); // no lma-6 clause, but the reduction bound still applies
+    // F4 and F5 and the data rules
+    expect(alone('fixOwnMeleeFire', { swallowedErrors: 1 }).verdict).toBe('rejected');
+    expect(alone('fixOwnMeleeFire', { f1: fixArm({ seeds: 20, rule: override(tie, 'lma-2', 4, [false, true]) }) }).f5.failedScenarios).toEqual(['lma-2']);
+    expect(alone('fixOwnMeleeFire', { candidateFailed: 1 }).verdict).toBe('insufficient data');
+    expect(alone('fixOwnMeleeFire', { defaultCapped: 1 }).message).toBe('insufficient data (rerun the same --out)');
+    expect(alone('fixOwnMeleeFire', { cappedGames: 1 }).verdict).toBe('rejected');
+  });
+
+  it('[FIX-008] a target scenario without its 40 games is insufficient data', () => {
+    const f1 = fixArm({ seeds: 21, rule: tie, scenarios: RATED_SCENARIOS.filter((s) => s !== 'sk-s31') });
+    const v = alone('fixLosFp', { f1 });
+    expect(v.f1.verdict).toBe('insufficient data');
+    expect(v.f1.reason).toContain('sk-s31');
   });
 });
