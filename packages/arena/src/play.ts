@@ -1,4 +1,4 @@
-import { REMOTE_PREFIX, decide, remoteBot, resolveBot, rngFor, type BotRuntime, type BotSession } from '@asl/bots';
+import { REMOTE_PREFIX, decide, remoteBot, resolveBot, rngFor, type BotRuntime, type BotSession, type SearchSession } from '@asl/bots';
 import { applyBalance, newGame, rulesetFor, scenarioById } from '@asl/content';
 import { hashValue, type Action, type GameState, type LoggedEvent, type SideId } from '@asl/engine';
 import { observeVictory } from '@asl/rules';
@@ -11,6 +11,7 @@ import {
   type LosMode,
   type ProgressItem,
   type RecordMode,
+  type SeatSearchStats,
 } from './record';
 import { isVariantSpec, resolveVariant } from './variant';
 
@@ -185,6 +186,12 @@ export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameR
     // The final checkpoint pins the end state, which a capped game has neither a result nor (in `actions` mode) a trajectory for.
     if (actions.length % every !== 0 || actions.length === 0) checkpoints.push({ seq: state.seq, hash: hashValue(state) });
 
+    // A search bot's session reports its statistics (SRC-007): one entry per seat that has such a session.
+    const searchStats: SeatSearchStats = {};
+    for (const [side, session] of sessions) {
+      if (typeof (session as Partial<SearchSession>).stats === 'function') searchStats[side] = (session as SearchSession).stats();
+    }
+
     return {
       v: 1,
       key,
@@ -196,6 +203,7 @@ export async function playGame(task: GameTask, opts: PlayOptions): Promise<GameR
       seed: task.seed,
       mirror: task.mirror,
       bots,
+      ...(Object.keys(searchStats).length > 0 ? { searchStats } : {}),
       actions,
       checkpoints,
       ...(opts.record !== 'actions' ? { trajectory: buildTrajectory(game.state, states) } : {}),

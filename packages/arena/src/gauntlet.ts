@@ -1,11 +1,11 @@
-import { REMOTE_PREFIX, resolveBot, type BotRuntime } from '@asl/bots';
+import { REMOTE_PREFIX, resolveBot, type BotRuntime, type SearchStats } from '@asl/bots';
 import { scenarioById } from '@asl/content';
 import type { SideId } from '@asl/engine';
 import { attackerOfScenario } from './attacker';
 import { taskKey, type GameTask } from './play';
-import type { LosMode } from './record';
+import type { LosMode, SeatSearchStats } from './record';
 import { assertKnownBot } from './tasks';
-import { canonicalSpec, isVariantSpec, resolveVariant } from './variant';
+import { canonicalSpec, isSearchSpec, isVariantSpec, resolveVariant } from './variant';
 
 /** The scenarios whose games take longest (survey: 5-25 s); a generation queues them first so the tail is not one long game. */
 export const LONG_SCENARIOS: readonly string[] = ['sk-s34', 'sk-s28', 'sk-s36', 'lma-8'];
@@ -105,27 +105,67 @@ export interface CandidateTally {
   losses: number;
   /** Tasks with no outcome: the game failed, crashed, timed out or was not played. A non-win. */
   failed: number;
+  /** The search statistics of the candidate's seat, or null when the candidate is not a search bot (SEA-002). */
+  searchStats: CandidateSearchStats | null;
+}
+
+/**
+ * The search statistics of a search candidate over its games: summed over the games that have them (`available`), with
+ * the games that have none (the game failed, crashed, timed out, was not played, or its record predates the statistics)
+ * counted apart as `unavailable`; they are never replaced by zeros, so `available + unavailable` is `games`.
+ */
+export interface CandidateSearchStats {
+  available: number;
+  unavailable: number;
+  /** Counters added up; `lastError` is that of the last game that had one. */
+  total: SearchStats;
+}
+
+function emptySearchStats(): SearchStats {
+  return { decisions: 0, searches: 0, rollouts: 0, truncatedRollouts: 0, wallMs: 0, presetCounts: {}, fallbacks: 0, swallowedErrors: 0, unequalDecisions: 0, lastError: null };
+}
+
+function addSearchStats(total: SearchStats, game: SearchStats): void {
+  for (const key of ['decisions', 'searches', 'rollouts', 'truncatedRollouts', 'wallMs', 'fallbacks', 'swallowedErrors', 'unequalDecisions'] as const) total[key] += game[key];
+  for (const [preset, n] of Object.entries(game.presetCounts)) total.presetCounts[preset] = (total.presetCounts[preset] ?? 0) + n;
+  if (game.lastError !== null) total.lastError = game.lastError;
 }
 
 /**
  * Scores a gauntlet per candidate. `outcomes` holds the result of each game that was recorded, by task key (as the
- * record hook sees them); a task without one counts as a game the candidate did not win. A win is the candidate's own
- * side winning, so the rate is `wins / games` with `games` fixed by the expansion.
+ * record hook sees them, with the record's `searchStats` when it has them); a task without one counts as a game the
+ * candidate did not win. A win is the candidate's own side winning, so the rate is `wins / games` with `games` fixed by
+ * the expansion. For a search candidate the statistics of its own seat are summed too (`searchStats`).
  *
  * Tasks that `runTasks` skipped because their key was already `done` produce no `onRecord` call: a consumer that
  * resumes a run must first load the existing records by key (`readSummaries`) into `outcomes`.
  */
 export function tallyGauntlet(
   tasks: GauntletTask[],
-  outcomes: ReadonlyMap<string, { winner: SideId | null }>,
+  outcomes: ReadonlyMap<string, { winner: SideId | null; searchStats?: SeatSearchStats }>,
   fingerprints?: Record<string, string>,
 ): Map<string, CandidateTally> {
   const tallies = new Map<string, CandidateTally>();
   for (const task of tasks) {
-    const tally = tallies.get(task.candidate) ?? { games: 0, wins: 0, draws: 0, losses: 0, failed: 0 };
+    const tally = tallies.get(task.candidate) ?? {
+      games: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      failed: 0,
+      searchStats: isSearchSpec(task.candidate) ? { available: 0, unavailable: 0, total: emptySearchStats() } : null,
+    };
     tallies.set(task.candidate, tally);
     tally.games++;
     const outcome = outcomes.get(taskKey(task, fingerprints));
+    const seat = outcome?.searchStats?.[task.candidateSide];
+    if (tally.searchStats !== null) {
+      if (seat === undefined) tally.searchStats.unavailable++;
+      else {
+        tally.searchStats.available++;
+        addSearchStats(tally.searchStats.total, seat);
+      }
+    }
     if (outcome === undefined) tally.failed++;
     else if (outcome.winner === null) tally.draws++;
     else if (outcome.winner === task.candidateSide) tally.wins++;

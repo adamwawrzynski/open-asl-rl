@@ -12,7 +12,9 @@ export interface WorkerJob {
 /**
  * What a worker sends back. `started` comes first, as soon as the job is received: the pool's watchdog times the game
  * from then, not from the dispatch, so loading the worker's code never counts against the limit. The final reply
- * carries the game's `diagnostics` (swallowed planner and fire-outcome errors, as deltas around this game).
+ * carries the game's `diagnostics` (swallowed planner and fire-outcome errors, as deltas around this game). The record
+ * carries the `searchStats` (SRC-007) of each seat that played a search bot (SEA-002); an `error` reply has none, and
+ * a game that crashed or timed out sends no reply at all: its statistics are unavailable.
  */
 export type WorkerReply = { started: true } | { record: GameRecord; diagnostics: GameDiagnostics } | { error: string; diagnostics: GameDiagnostics };
 

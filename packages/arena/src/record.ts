@@ -15,6 +15,7 @@ import {
   type ViewPatch,
 } from '@asl/engine';
 import { produce } from 'immer';
+import type { SearchStats } from '@asl/bots';
 import type { RunRef } from './provenance';
 
 export type LosMode = 'grid' | 'pixel';
@@ -48,6 +49,12 @@ export interface Trajectory {
   steps: TrajectoryStep[];
 }
 
+/**
+ * The search statistics (SRC-007) of the seats that played a search bot, by side: counters of the whole game, read when it
+ * ended. A seat that played any other bot has no entry.
+ */
+export type SeatSearchStats = Partial<Record<SideId, SearchStats>>;
+
 export interface GameRecord {
   v: 1;
   key: string;
@@ -59,6 +66,11 @@ export interface GameRecord {
   seed: string;
   mirror: boolean;
   bots: Record<SideId, BotSpec>;
+  /**
+   * Search statistics of each seat that played `greedy2` or `mcts2` (SEA-002); absent when no seat did, and in every record
+   * written before the field existed. Additive, so the record version stays 1: readers that do not know it ignore it.
+   */
+  searchStats?: SeatSearchStats;
   actions: Action[];
   /**
    * `hash` is `hashValue(state)` of the engine state whose `seq` is given, addressed after an action (or the initial
@@ -276,6 +288,7 @@ export interface RecordSummary {
   scenarioId: string;
   balance?: string[];
   bots: Record<SideId, BotSpec>;
+  searchStats?: SeatSearchStats;
   result: GameResult | null;
   capped: boolean;
   steps: number;
@@ -283,7 +296,7 @@ export interface RecordSummary {
 }
 
 /** The fields of `RecordSummary`, in the order of the interface (a test checks that a summary has no others). */
-export const SUMMARY_FIELDS = ['key', 'run', 'rulesVersion', 'los', 'scenarioId', 'balance', 'bots', 'result', 'capped', 'steps', 'progress'] as const;
+export const SUMMARY_FIELDS = ['key', 'run', 'rulesVersion', 'los', 'scenarioId', 'balance', 'bots', 'searchStats', 'result', 'capped', 'steps', 'progress'] as const;
 
 /** Copies the summary fields of a record; the original (and its heavy fields) can then be dropped. */
 export function summarize(rec: GameRecord): RecordSummary {
@@ -300,6 +313,7 @@ export function summarize(rec: GameRecord): RecordSummary {
     progress: rec.progress,
   };
   if (rec.balance !== undefined) s.balance = rec.balance;
+  if (rec.searchStats !== undefined) s.searchStats = rec.searchStats;
   return s;
 }
 
