@@ -474,19 +474,20 @@ export function buildMatrix(input: MatrixInput, opts: MatrixOptions): MatrixData
   const expected = gps === null ? null : gps * opts.scenarios.length;
   const order = new Map(bots.map((b, i) => [b.label, i]));
   const byOrder = (a: PairCell, b: PairCell): number => (order.get(a.attacker) ?? 1e9) - (order.get(b.attacker) ?? 1e9) || (order.get(a.defender) ?? 1e9) - (order.get(b.defender) ?? 1e9);
-  const cellsOf = (c: Counted): PairCell[] => {
+  // Only the current matrix is padded with empty cells: a pair that the previous matrix never played is not missing games there.
+  const cellsOf = (c: Counted, pad: boolean): PairCell[] => {
     const out: PairCell[] = [];
     for (const [k, t] of c.cells) {
       const [a, d] = k.split(SEP) as [string, string];
       out.push(toCell(a, d, t, expected));
     }
-    if (expected !== null) {
+    if (pad && expected !== null) {
       for (const a of bots) for (const d of bots) if (!c.cells.has(pair(a.label, d.label))) out.push(toCell(a.label, d.label, newTally(), expected));
     }
     return out.sort(byOrder);
   };
-  const cells = cellsOf(now);
-  const previous = before ? cellsOf(before) : null;
+  const cells = cellsOf(now, true);
+  const previous = before ? cellsOf(before, false) : null;
 
   if (expected !== null) {
     const incomplete = cells.filter((c) => c.missing > 0);

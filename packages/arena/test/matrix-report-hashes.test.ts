@@ -164,3 +164,20 @@ describe('matrix report: incomplete and over-full cells', () => {
     expect(text).toContain('| all | 2/10 (7 missing) (was 1/10, 9 missing) |');
   });
 });
+
+describe('matrix report: the previous-matrix totals and ties between labels', () => {
+  it('[FIX-010] the previous-matrix total counts only the games of the baseline, not the pairs with the bots that were not in it', () => {
+    // 3 bots, 9 pairs; the baseline has 2 of them: 10 games Random vs Pass and 10 games Pass vs Random (9 lost, 1 capped)
+    const baseline = [...games(RANDOM, PASS, 4, 6), ...games(PASS, RANDOM, 0, 9), game(PASS, RANDOM, 'sA', 'capped', { seed: 'cap' })];
+    const fresh = [...games(RANDOM, PASS, 4, 6), ...games(H2_NEW, PASS, 5, 5), ...games(PASS, H2_NEW, 0, 10)];
+    const text = md({ fresh, baseline }, { labels: parseLabels('random=Random,pass=Pass,f11ce67d|a234c819=H2 2.1'), gamesPerScenario: 5 });
+    expect(text).toContain('Previous matrix, counted the same way: 20 games, 0 failed, 1 capped.');
+  });
+
+  it('[FIX-010] the same key hit with equal specificity by two DIFFERENT names is an error; two refs of ONE label hitting it are not', () => {
+    const fresh = games(H2_NEW, PASS, 3, 7);
+    expect(() => buildMatrix({ fresh }, base({ labels: parseLabels('a234=A,a2=B,pass=Pass') }))).toThrow(/ambiguous labels "A" and "B" for heuristic2@a234c8190000: a bot has one name/);
+    const data = buildMatrix({ fresh }, base({ labels: parseLabels('a234|a2=A,pass=Pass') }));
+    expect(data.bots.map((b) => b.label)).toEqual(['A', 'Pass']);
+  });
+});

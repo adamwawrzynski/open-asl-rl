@@ -105,6 +105,15 @@ describe('arena matrix-report', () => {
     expect(existsSync(out)).toBe(false);
   });
 
+  it('[FIX-010] two different labels of equal specificity for one bot are refused with exit code 1', async () => {
+    const played = runDir('new', [[H2_NEW, PASS, 'sk-s7', 'win', 'a']]);
+    const out = join(dir, 'tie.md');
+    const c = io();
+    expect(await main(['matrix-report', '--in', played, '--out', out, '--scenarios', 'sk-s7', '--label', 'pass=Pass,a234=A,a2=B'], c)).toBe(1);
+    expect(c.err).toMatch(/ambiguous labels "A" and "B" for heuristic2@a234c8190000: a bot has one name/);
+    expect(existsSync(out)).toBe(false);
+  });
+
   it('[FIX-010] defaults to the 25 rated scenarios, ignores the others (lma-5) and takes the attacker side from the scenario', async () => {
     const played = runDir('new', [
       [H2, PASS, 'sk-s7', 'win', 'a'],
