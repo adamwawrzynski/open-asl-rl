@@ -92,13 +92,13 @@ labelled as candidate difficulty levels; fixing the levels themselves is not par
 
 ### Requirement: SEA-006 — Frozen engine and delivery
 The engine commit SHALL be pinned for the calibration, validation and leaderboard run of this change and recorded in every run. It
-SHALL be a descendant of the pin used by the R2b tuning change, with no edit of the rules or of Heuristic 2 logic between them, and
+SHALL be a descendant of the pin used by the R2b tuning change, with no edit of the rules or of Heuristic 2 decisions at default parameters between them (the gated play fixes of change `fix-heuristic2-play-defects` default to off and are covered by its identity test, so they do not count as such an edit), and
 every comparator arm (default Heuristic 2, and `heuristic2-t1` when it exists) SHALL be played afresh at this pin, never reused from
 earlier runs. Only `mcts2` is delivered, and only if its primary-budget configuration passed SEA-004: it SHALL be added to the fork's
 registry as an entry whose default `sims` equals that primary budget, covered by a test of its identity (id, name, version,
 parameters, hash differing from `heuristic2`), listed after `heuristic2-t0` and, when it exists, after `heuristic2-t1` (R2b delivery),
 and before `heuristic2-v20`. `greedy2` is an exploratory arm reachable through arena specs and SHALL NOT be registered by this change.
-Heuristic 2 code, game rules and the application's default opponent SHALL NOT be changed. If validation fails, nothing SHALL be
+Heuristic 2 decisions at default parameters, game rules and the application's default opponent SHALL NOT be changed by this change. If validation fails, nothing SHALL be
 registered. Application difficulty levels (change `app-search-bots`) are app-side configurations of the delivered bot, each rated by a measured leaderboard row of SEA-005; they are not registrations, grant no acceptance, and the validated primary budget SHALL be among them as the default level.
 
 #### Scenario: Registry after acceptance
