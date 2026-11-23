@@ -19,7 +19,7 @@
 - [x] 3b.1 Write failing tests for the evaluation of EVL-001 (terms P, M, A, weights, antisymmetry, retained `evaluateProgress`, no target hexes) [EVL-001, EVL-002]
 - [x] 3b.2 Implement `evaluate` (v2) and keep the first version as `evaluateProgress` in `search/eval.ts`; commit BEFORE any new gate record is generated
 - [x] 3b.3 Write failing tests: cluster bootstrap over (scenario, seed) in the gate statistics, `seed` in the row schema [EVL-003]; extend the replay extractor to emit `seed`
-- [ ] 3b.4 After the R2b campaign and the matrix run have finished: play fresh records of decided bots (`heuristic`, `heuristic2` pairs, 14 scenarios, seed prefix `gate`, at least 12 seeds per scenario, `--record actions`, grid), replay them, run the gate; write the result into `experiments/M1-r3-eval-gate.md`; if it fails, stop for good
+- [x] 3b.4 After the R2b campaign and the matrix run have finished: play fresh records of decided bots (`heuristic`, `heuristic2` pairs, 14 scenarios, seed prefix `gate`, at least 12 seeds per scenario, `--record actions`, grid), replay them, run the gate; write the result into `experiments/M1-r3-eval-gate.md`; if it fails, stop for good
 
 ## 4. Simulator and search core
 
