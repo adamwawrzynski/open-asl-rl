@@ -1,14 +1,18 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   DEFAULT_GREEDY2_CONFIG,
   DEFAULT_MCTS2_CONFIG,
   DEFAULT_PARAMS2,
   makeGreedy2Bot,
   makeHeuristic2Bot,
+  loadValueModel,
   makeMcts2Bot,
   type BotRuntime,
   type Greedy2Config,
   type Heuristic2Params,
   type Mcts2Config,
+  type ValueModel,
 } from '@asl/bots';
 
 /**
@@ -20,6 +24,11 @@ import {
  * `mcts2` (overrides of their default configuration, SEA-001: `base` and `presets` carry Heuristic 2 vectors, validated
  * as in ARN-001). The search kinds are not registered in the engine pin, so their bare id (`mcts2`, no payload) is a
  * spec too: the default configuration. `heuristic2` bare stays a registry id.
+ *
+ * `mcts2` has one key the default configuration lacks: `value`, the path of a model JSON file (VAL-007 (b); absolute, or
+ * relative to the process cwd). The file is read, parsed and passed through the engine's `loadValueModel` whenever the
+ * spec is validated or resolved, so a missing or invalid model is refused wherever a bad spec is, before any pool starts.
+ * The spec stays text (the path), so workers resolve it for themselves; the bot's parameter hash includes the model hash.
  */
 
 /** Overrides of the Heuristic 2 parameter vector. */
@@ -82,10 +91,13 @@ const typeName = (value: unknown): string => (Array.isArray(value) ? 'array' : v
  */
 function configProblems(kind: 'greedy2' | 'mcts2', config: Record<string, unknown>): string[] {
   const defaults = DEFAULT_CONFIGS[kind] as Record<string, unknown>;
+  // `value` is a known key of `mcts2` only, absent by default (VAL-007 (b)); `loadModel` checks its content.
+  const known = kind === 'mcts2' ? [...Object.keys(defaults), VALUE_KEY] : Object.keys(defaults);
   const problems: string[] = [];
   for (const [key, value] of Object.entries(config)) {
+    if (kind === 'mcts2' && key === VALUE_KEY) continue;
     if (!Object.hasOwn(defaults, key)) {
-      problems.push(`unknown configuration key "${key}" (known: ${Object.keys(defaults).join(', ')})`);
+      problems.push(`unknown configuration key "${key}" (known: ${known.join(', ')})`);
       continue;
     }
     const expected = typeName(defaults[key]);
@@ -93,6 +105,35 @@ function configProblems(kind: 'greedy2' | 'mcts2', config: Record<string, unknow
     else if (typeof value === 'number' && !Number.isFinite(value)) problems.push(`configuration key "${key}" must be finite, got ${String(value)}`);
   }
   return problems;
+}
+
+/** The key of the learned value in an `mcts2` spec (VAL-007 (b)): the path of a model JSON file. */
+const VALUE_KEY = 'value';
+
+/**
+ * The model a `value` path names, or the reason it cannot be loaded. The message names the key and the path; the cause
+ * (file system error, JSON syntax error, or the loader's own message, which names the first offending field) follows it.
+ */
+function loadModel(path: unknown): { model: ValueModel } | { problem: string } {
+  if (typeof path !== 'string' || path.length === 0) return { problem: `configuration key "${VALUE_KEY}" must be the path of a model file (a non-empty string), got ${typeof path === 'string' ? 'an empty string' : typeName(path)}` };
+  const where = `configuration key "${VALUE_KEY}" (model file "${path}")`;
+  let text: string;
+  try {
+    text = readFileSync(resolve(path), 'utf8');
+  } catch (e) {
+    return { problem: `${where}: cannot read the file: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    return { problem: `${where}: the file is not JSON: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  try {
+    return { model: loadValueModel(json) };
+  } catch (e) {
+    return { problem: `${where}: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 /**
@@ -109,9 +150,18 @@ function buildSearchBot(kind: 'greedy2' | 'mcts2', config: Record<string, unknow
     ...configProblems(kind, config),
     ...vectors.flatMap(([where, vector]) => (isPlainObject(vector) ? parameterProblems(vector).map((p) => `${where}: ${p}`) : [])),
   ];
+  // The model file: read only for `mcts2` (greedy2 has no `value`, reported above as an unknown key) and only when present.
+  let model: ValueModel | undefined;
+  if (kind === 'mcts2' && Object.hasOwn(config, VALUE_KEY)) {
+    const loaded = loadModel(config[VALUE_KEY]);
+    if ('problem' in loaded) problems.push(loaded.problem);
+    else model = loaded.model;
+  }
   if (problems.length > 0) return { problems };
   try {
-    return { bot: kind === 'mcts2' ? makeMcts2Bot(config as Partial<Mcts2Config>, { sliceMs: 0 }) : makeGreedy2Bot(config as Partial<Greedy2Config>) };
+    if (kind === 'greedy2') return { bot: makeGreedy2Bot(config as Partial<Greedy2Config>) };
+    const { [VALUE_KEY]: _path, ...rest } = config;
+    return { bot: makeMcts2Bot({ ...(rest as Partial<Mcts2Config>), ...(model ? { value: model } : {}) }, { sliceMs: 0 }) };
   } catch (e) {
     return { problems: [e instanceof Error ? e.message : String(e)] };
   }
