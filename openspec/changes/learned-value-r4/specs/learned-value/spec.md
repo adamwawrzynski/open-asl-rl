@@ -2,8 +2,10 @@
 
 ### Requirement: VAL-001 — Feature vector
 The bots package SHALL provide `valueFeatures(view, side, engine)` returning a vector of finite numbers in a fixed, named order
-(`VALUE_FEATURE_NAMES`). Features SHALL be taken from the point of view of the **attacker** of the scenario, whatever `side` is
-(`side` only fixes which seat is the attacker when the view has none). The vector SHALL contain at least: the three terms `P`, `M`, `A` of EVL-001
+(`VALUE_FEATURE_NAMES`). Features SHALL be taken from the point of view of the **attacker of the scenario**, a seat fixed for the whole game: the
+side of the first victory condition of the scenario that names a side, else the side that moves first (the rule of the R3 gate's
+`attackerOf`); it is NOT the side whose Player Turn it is, which alternates. `side` does not change the features (it only serves as
+the attacker when that rule names no seat of the view). The vector SHALL contain at least: the three terms `P`, `M`, `A` of EVL-001
 for the attacker (the bots package exposes them as `evaluationTerms`); the six per-side quantities `p`, `l`, `a` of EVL-001 for the
 attacker and for the defender (exposed as `sideQuantities`); the turn divided by the scenario's last turn (in [0, 1], 0 when the scenario has no turn limit); the attacker's share of the remaining squad
 equivalents (attacker's remaining divided by the sum of both sides' remaining, 0.5 when the sum is 0; the per-side remaining fraction is
