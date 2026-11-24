@@ -49,6 +49,6 @@
 ## 8. Verify
 
 - [ ] 8.1 `pnpm test` and `pnpm typecheck` in both repos (the known `play.test.ts` 5 s flake: rerun alone)
-- [ ] 8.2 Extend the requirement coverage script to VAL and VEX and run it clean; `openspec validate learned-value-r4`
+- [x] 8.2 Extend the requirement coverage script to VAL and VEX and run it clean; `openspec validate learned-value-r4`
 - [ ] 8.3 At archive (after `search-bots-r3` is archived): turn the amendments of VAL-007 into MODIFIED requirements against the canonical R3 specs and re-run the conflict check
 - [ ] 8.4 Commit locally on the two branches (explicit `git add`, never `git add -A`); the user pushes
