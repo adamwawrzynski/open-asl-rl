@@ -35,11 +35,13 @@ function mdTable(md: string, title: string): { head: string[]; rows: string[][] 
   return { head: cells(table[0] as string), rows: table.slice(2).map(cells) };
 }
 
-/** The part of a rendered report from the heading of the role setup section on (Markdown or HTML). */
+/** The role setup section of a rendered report: from its heading to the next section heading (Markdown or HTML). */
 function setupOf(out: string): string {
   const at = Math.max(out.indexOf('## Role leaderboards setup'), out.indexOf('<h2>Role leaderboards setup</h2>'));
   expect(at, 'setup heading').toBeGreaterThanOrEqual(0);
-  return out.slice(at);
+  const rest = out.slice(at);
+  const next = rest.slice(1).search(/\n## |<h2>/);
+  return next < 0 ? rest : rest.slice(0, next + 1);
 }
 
 const ROLE_HEAD = ['Bot', 'Name', 'Elo vs pass', 'Elo 95% CI', 'Elo range, prior x0.25 to x4', 'Scenarios', 'Note'];
@@ -237,5 +239,33 @@ describe('role leaderboards in the report', () => {
       expect(unbuilt).toContain('keeps raw ratings');
       expect(unbuilt).not.toContain('which is 1000');
     }
+  });
+
+  it('RBL-003 the setup does not claim a missing pass baseline when pass is rated but the roles are not built', () => {
+    const noFn = buildLeaderboard(records(), { resamples: RESAMPLES });
+    const noAttacker = build(records(), { attackerOf: () => undefined });
+    for (const d of [noFn, noAttacker]) {
+      expect(d.roles.built).toBe(false);
+      expect(d.anchor).toBe('pass');
+      expect(d.relativeGroups.every((g) => g.note === null)).toBe(true);
+      for (const render of [renderMarkdown, renderHtml]) {
+        const setup = setupOf(render(d));
+        expect(setup).toContain('Anchor: pass; the role leaderboards were not built for the reason given above (');
+        expect(setup).toContain(`${d.roles.reason as string})`);
+        expect(setup).toContain('the relative table above is relative to pass, which is 1000 where it is rated');
+        expect(setup).not.toContain('no pass baseline');
+        expect(setup).not.toContain('keeps raw ratings');
+      }
+    }
+  });
+
+  it('RBL-004 the setup helper takes the section only', () => {
+    const md = setupOf(renderMarkdown(build(records())));
+    expect(md.startsWith('## Role leaderboards setup')).toBe(true);
+    expect(md).not.toMatch(/\n## /);
+    expect(md).toContain('bounded only by the prior');
+    const html = setupOf(renderHtml(build(records())));
+    expect(html.match(/<h2>/g)).toHaveLength(1);
+    expect(html).toContain('bounded only by the prior');
   });
 });

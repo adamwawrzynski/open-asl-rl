@@ -911,6 +911,10 @@ function relativeGroupTable(d: LeaderboardData): Block {
 /** The anchor sentence of the role setup: what is relative to pass depends on whether the leaderboards were built and on which groups have a pass rating. */
 function anchorSetupText(d: LeaderboardData): string {
   const anchor = `Anchor: ${d.anchor ?? DASH}; `;
+  if (!d.roles.built && d.relativeGroups.some((g) => g.note === null)) {
+    // Pass is rated (some group is relative to it), the leaderboards could not be built for another reason (no attacker side known).
+    return `${anchor}the role leaderboards were not built for the reason given above (${d.roles.reason ?? DASH}); the relative table above is relative to pass, which is 1000 where it is rated.`;
+  }
   if (!d.roles.built) {
     return `${anchor}no pass baseline exists, so no role leaderboards were built (the reason is given above) and the per-(scenario, side) table keeps raw ratings.`;
   }
