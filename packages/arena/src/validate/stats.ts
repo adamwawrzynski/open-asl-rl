@@ -86,3 +86,60 @@ export function pairedBootstrap(pairs: readonly (readonly [number, number])[], o
   const tail = (1 - level) / 2;
   return { n, candRate: cand, defRate: def, diff: cand - def, lo: quantile(means, tail), hi: quantile(means, 1 - tail), resamples, level };
 }
+
+export interface ClusterStats {
+  /** Games over all clusters. */
+  n: number;
+  /** Clusters, e.g. (scenario, seed) with the plain and the mirrored game. */
+  clusters: number;
+  /** Pooled win rate of the first arm. */
+  aRate: number;
+  /** Pooled win rate of the second arm. */
+  bRate: number;
+  /** `aRate - bRate`. */
+  diff: number;
+  lo: number;
+  hi: number;
+  resamples: number;
+  level: number;
+}
+
+/**
+ * Paired cluster bootstrap of a win-rate difference: `pairsByCluster[c]` holds the games of one cluster as `[first arm's result,
+ * second arm's result]` (1 win, 0 otherwise), e.g. both mirrors of one (scenario, seed). Each resample draws as many clusters as
+ * there are, with replacement and with ONE draw for both arms, and takes the difference of the two arms' pooled win rates over the
+ * drawn clusters' games; the interval is the percentile interval of these. The point estimate is the pooled difference on the
+ * clusters as given. Seeded (mulberry32): the same clusters and seed give the same interval.
+ */
+export function pairedClusterBootstrap(pairsByCluster: readonly (readonly (readonly [number, number])[])[], opts: BootstrapOptions): ClusterStats {
+  const resamples = opts.resamples ?? DEFAULT_RESAMPLES;
+  const level = opts.level ?? DEFAULT_LEVEL;
+  if (pairsByCluster.length === 0) throw new Error('no clusters to bootstrap');
+  if (pairsByCluster.some((c) => c.length === 0)) throw new Error('an empty cluster has no games to bootstrap');
+  if (!Number.isInteger(resamples) || resamples < 1) throw new Error(`resamples must be a positive integer, got ${resamples}`);
+  if (!(level > 0 && level < 1)) throw new Error(`level must be in (0, 1), got ${level}`);
+  const k = pairsByCluster.length;
+  const games = pairsByCluster.map((c) => c.length);
+  const aWins = pairsByCluster.map((c) => c.reduce((s, [a]) => s + a, 0));
+  const bWins = pairsByCluster.map((c) => c.reduce((s, [, b]) => s + b, 0));
+  const n = games.reduce((s, g) => s + g, 0);
+  const aRate = aWins.reduce((s, w) => s + w, 0) / n;
+  const bRate = bWins.reduce((s, w) => s + w, 0) / n;
+  const rand = mulberry32(opts.seed);
+  const diffs: number[] = new Array<number>(resamples);
+  for (let r = 0; r < resamples; r++) {
+    let a = 0;
+    let b = 0;
+    let g = 0;
+    for (let i = 0; i < k; i++) {
+      const c = Math.floor(rand() * k);
+      a += aWins[c]!;
+      b += bWins[c]!;
+      g += games[c]!;
+    }
+    diffs[r] = (a - b) / g;
+  }
+  diffs.sort((x, y) => x - y);
+  const tail = (1 - level) / 2;
+  return { n, clusters: k, aRate, bRate, diff: aRate - bRate, lo: quantile(diffs, tail), hi: quantile(diffs, 1 - tail), resamples, level };
+}
