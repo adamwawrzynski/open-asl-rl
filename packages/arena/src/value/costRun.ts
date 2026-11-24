@@ -22,6 +22,7 @@ export interface CostSummaryFile extends CostSummary {
   loadavgBefore: number[];
   loadavgAfter: number[];
   config: CostSamples['config'];
+  source: CostSamples['source'];
 }
 
 function writeAtomic(path: string, data: string): void {
@@ -73,6 +74,7 @@ export function runValueCostReport(opts: CostRunOptions, io: { stdout: { write(s
     loadavgBefore: samples.loadavgBefore,
     loadavgAfter: samples.loadavgAfter,
     config: samples.config,
+    source: samples.source,
     ...summary,
   };
   writeAtomic(reportPath, renderCostReport(samples, summary, opts.commandLine));

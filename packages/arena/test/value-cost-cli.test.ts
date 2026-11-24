@@ -25,6 +25,7 @@ function samplesDoc(): Record<string, unknown> {
     loadavgBefore: [1.5, 1.25, 1],
     loadavgAfter: [2.5, 2, 1.5],
     config: { perScenario: 40, calls: 5, warmup: 5 },
+    source: { dir: '/data/r4trn', files: ['games-0001.jsonl.gz'], games: 3, seedPrefixes: ['r4trn'] },
     positions: Object.fromEntries(CALIBRATION_SCENARIOS.map((s) => [s, 1])),
     samples: Object.fromEntries(CALIBRATION_SCENARIOS.map((s, i) => [s, sample(i + 1)])),
   };
@@ -64,7 +65,7 @@ describe('[VEX-003] arena value-cost-report: a good samples file', () => {
     expect(md).toMatch(/load average before.*1\.50, 1\.25, 1\.00/);
     expect(md).toContain(`arena value-cost-report --samples ${samples} --report ${report()} --out ${out}`);
     const j = JSON.parse(readFileSync(out, 'utf8'));
-    expect(Object.keys(j)).toEqual(['schema', 'modelHash', 'enginePin', 'loadavgBefore', 'loadavgAfter', 'config', 'perScenario', 'pooled']);
+    expect(Object.keys(j)).toEqual(['schema', 'modelHash', 'enginePin', 'loadavgBefore', 'loadavgAfter', 'config', 'source', 'perScenario', 'pooled']);
     expect(j.schema).toBe(1);
     expect(j.perScenario['sk-s7'].evaluate).toEqual({ median: 3, p90: 5 });
     expect(j.perScenario['sk-s7'].ratioLearnedOverEvaluate).toBe(10);
