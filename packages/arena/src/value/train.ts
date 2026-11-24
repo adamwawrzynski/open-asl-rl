@@ -134,7 +134,7 @@ export function trainLogistic(train: readonly Row[], lambda: number): Fit {
     return loss + (lambda / 2) * pen;
   };
 
-  let theta = new Float64Array(d);
+  let theta: Float64Array = new Float64Array(d);
   let iterations = 0;
   let converged = false;
   for (let it = 1; it <= MAX_ITERATIONS; it++) {

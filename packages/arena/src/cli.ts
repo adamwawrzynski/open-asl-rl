@@ -20,6 +20,8 @@ import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
 import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertPrefixOwnedBy } from './seedPrefixes';
+import { ValueTrainInputError } from './value/rows';
+import { DEFAULT_CONFIG as VALUE_DEFAULT_CONFIG, runValueTrain } from './value/trainRun';
 import { encodeVariant } from './variant';
 import { formatCalibration } from './tune/calibrate';
 import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
@@ -213,6 +215,20 @@ Commands:
       passed nor failed) when a search scenario (the 14 of SRC-001, a missing one counts 0) has fewer than 12 distinct
       seeds.
       Exit code 0 even when the gate fails or is invalid: read the verdict ("pass", "valid") in the output.
+  arena value-train --rows <a.json[,b.json,...]> --out <dir> [--config experiments/r4-value.json] [--model-out <path>]
+             [--force]
+      Trains the learned state value of the Open-ASL search bot (R4: VAL-003, VAL-004 split, VAL-005) from rows files of the
+      fork's extractor (one row per Player Turn end: scenario, game, seed, baseSeed, turn, attackerWon, features). Plays no
+      game. Only training rows are read: every row's seed must start with r4trn (a row of any other seed, such as the gate
+      rows of the test split, is refused naming the seed) and featureNames must equal VALUE_FEATURE_NAMES. The (scenario,
+      baseSeed) clusters go to validation when fnv1a32(scenario|baseSeed) % validationModulo is 0 (20%), else to train. An
+      L2-regularised logistic regression (standardised features, bias unpenalised; Newton, deterministic, no randomness)
+      is fitted on the train split for every lambda of the config; the lowest validation log-loss wins (a tie goes to the
+      larger lambda); the final model is that fit (no refit). Writes into <dir> train-report.json and train-report.md (data
+      hash, split per scenario, the lambda table, convergence, log-loss, accuracy and AUC on train and validation, the
+      weights) and the model JSON (VAL-003) to --model-out (default <dir>/model.json). --config (default the config of the
+      experiment in this repository) holds the list "lambdas" and "validationModulo". An existing --model-out is refused
+      unless --force is given. Bad input exits with 2 before anything is written.
   arena search-calibrate --out <dir> [--workers 5] [--budgets 4,8,16,32,128] [--scenarios sk-s7,sk-s28,lma-6,lma-8,demo-crossroads]
              [--seeds 5] [--max-steps 3000] [--timeout-ms 1800000] [--measure-sims 32] [--report <file>] [--config-out <file>]
       The cost calibration of the search bot (SEA-003): plays mcts2 (the default configuration with "sims" = each budget) as
@@ -1659,6 +1675,23 @@ async function cmdSearchGate(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function cmdValueTrain(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { rows: { type: 'string' }, out: { type: 'string' }, config: { type: 'string' }, 'model-out': { type: 'string' }, force: { type: 'boolean' } });
+  const rows = required(v, 'rows').split(',').map((x) => x.trim());
+  if (rows.some((x) => x.length === 0)) throw new UsageError(`--rows has an empty entry: "${required(v, 'rows')}"`);
+  const out = required(v, 'out');
+  try {
+    runValueTrain(
+      { rows, out, config: optional(v, 'config') ?? VALUE_DEFAULT_CONFIG, ...(optional(v, 'model-out') !== undefined ? { modelOut: optional(v, 'model-out')! } : {}), force: v['force'] === true },
+      io,
+    );
+  } catch (e) {
+    if (e instanceof ValueTrainInputError) throw new UsageError(e.message);
+    throw e;
+  }
+  return 0;
+}
+
 /** The budgets of `--budgets`: whole numbers of at least 2 simulations (`mcts2` has two presets), distinct. */
 function parseBudgets(s: string): number[] {
   return list(s, 'budgets').map((item) => {
@@ -1751,6 +1784,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'tune-calibrate': cmdTuneCalibrate,
   'search-gate': cmdSearchGate,
   'search-calibrate': cmdSearchCalibrate,
+  'value-train': cmdValueTrain,
   validate: cmdValidate,
 };
 
