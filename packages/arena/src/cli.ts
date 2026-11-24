@@ -20,6 +20,8 @@ import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
 import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertPrefixOwnedBy } from './seedPrefixes';
+import { ValueCostInputError } from './value/cost';
+import { runValueCostReport } from './value/costRun';
 import { runValueGate } from './value/gateRun';
 import { ValueTrainInputError } from './value/rows';
 import { DEFAULT_CONFIG as VALUE_DEFAULT_CONFIG, runValueTrain } from './value/trainRun';
@@ -244,6 +246,15 @@ Commands:
       per turn, per scenario, log-loss of both, a ten-bin calibration table of the learned value, counts of the test file.
       Writes gate.json and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for any other verdict, 2 for bad input
       (before anything is written, also an existing <dir>/gate.json or gate.md without --force).
+  arena value-cost-report --samples <json> --report <md> [--out <json>] [--force]
+      The cost of the learned value (VEX-003): reads the samples file of the fork's sampler (eval/value-cost.eval.ts, a separate
+      single-worker pass over positions of the r4trn games) and reports, per calibration scenario (sk-s7, sk-s28, lma-6, lma-8,
+      demo-crossroads) and pooled, the median and the 90th percentile (nearest rank) of the milliseconds per call of evaluate,
+      evaluateLearned, valueFeatures and one rollout, the ratio of the medians learned / evaluate, the share of a rollout spent
+      in each value (a ratio of medians), the positions and calls per scenario, the machine load before and after, the model hash
+      and the engine pin. Writes the Markdown report to --report and, with --out, the numbers as JSON. Plays no game. An invalid
+      samples file (schema 1, every kind present and non-empty, finite non-negative numbers, the same positions for every kind)
+      or an existing --report or --out without --force exits with 2 before anything is written.
   arena search-calibrate --out <dir> [--workers 5] [--budgets 4,8,16,32,128] [--scenarios sk-s7,sk-s28,lma-6,lma-8,demo-crossroads]
              [--seeds 5] [--max-steps 3000] [--timeout-ms 1800000] [--measure-sims 32] [--report <file>] [--config-out <file>]
       The cost calibration of the search bot (SEA-003): plays mcts2 (the default configuration with "sims" = each budget) as
@@ -1723,6 +1734,20 @@ async function cmdValueGate(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+async function cmdValueCostReport(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { samples: { type: 'string' }, report: { type: 'string' }, out: { type: 'string' }, force: { type: 'boolean' } });
+  const samples = required(v, 'samples');
+  const report = required(v, 'report');
+  const out = optional(v, 'out');
+  try {
+    runValueCostReport({ samples, report, ...(out === undefined ? {} : { out }), force: v['force'] === true, commandLine: `arena ${argv.join(' ')}` }, io);
+    return 0;
+  } catch (e) {
+    if (e instanceof ValueCostInputError) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 /** The budgets of `--budgets`: whole numbers of at least 2 simulations (`mcts2` has two presets), distinct. */
 function parseBudgets(s: string): number[] {
   return list(s, 'budgets').map((item) => {
@@ -1817,6 +1842,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'search-calibrate': cmdSearchCalibrate,
   'value-train': cmdValueTrain,
   'value-gate': cmdValueGate,
+  'value-cost-report': cmdValueCostReport,
   validate: cmdValidate,
 };
 
