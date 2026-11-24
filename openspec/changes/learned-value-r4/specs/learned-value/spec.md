@@ -84,8 +84,8 @@ test row, of which the Player Turn 2 and 4 rows are the ones EVL-003 scores (the
 and all rows as an extra), and no train or validation row SHALL share a seed with it. The extractor SHALL report the numbers of games, rows, exclusions and clusters per split and per scenario.
 
 #### Scenario: One row per Player Turn end
-- **WHEN** a game that lasted five Player Turns is extracted
-- **THEN** it yields five rows with turn indices 1 to 5, none taken from the finished position, all with the same label
+- **WHEN** a game that ended during its fifth Player Turn is extracted
+- **THEN** it yields four rows with turn indices 1 to 4 (the position that ends the fifth Player Turn is the finished position and gives no row), all with the same label
 
 #### Scenario: Cluster split
 - **WHEN** rows of both mirror variants of one seed in one scenario are split
