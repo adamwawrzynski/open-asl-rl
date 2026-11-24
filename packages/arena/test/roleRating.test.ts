@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { BtFit } from '../src/rating';
-import { toElo } from '../src/rating';
+import type { BtFit, RatedGame } from '../src/rating';
+import { DEFAULT_RIDGE, bootstrapBt, fitBradleyTerry, toElo } from '../src/rating';
+import type { RecordSummary } from '../src/record';
 import { buildLeaderboard, type LeaderboardData, type LeaderboardOptions } from '../src/report';
 import { relativeToPass, roleRatings, roleStatistic } from '../src/roleRating';
 import { fakeSeries } from './fixtures';
@@ -234,9 +235,21 @@ const BOTS = ['pass', 'random', 'mid', 'top'];
 const SCENARIOS = ['sk-a', 'sk-b', 'sk-c'];
 const records = () => SCENARIOS.flatMap((c) => roundRobin(c, BOTS));
 const attackerOf = (): string => 'a';
-const build = (opts: LeaderboardOptions = {}, recs = records()): LeaderboardData => buildLeaderboard(recs, { resamples: 4, ...opts });
+const RESAMPLES = 4;
+const build = (opts: LeaderboardOptions = {}, recs = records()): LeaderboardData => buildLeaderboard(recs, { resamples: RESAMPLES, ...opts });
 
 const eloPair = (p: [number, number] | null) => p!;
+const eloOf = (p: [number, number]): [number, number] => [toElo(p[0]), toElo(p[1])];
+
+/** The rated games of decided records in the order and orientation `buildLeaderboard` feeds the fit (bot keys here are the ids). */
+function ratedGames(recs: RecordSummary[]): RatedGame[] {
+  return recs.map((rec) => {
+    const [a, b] = Object.entries(rec.bots)
+      .map(([side, spec]) => ({ bot: spec.id, side }))
+      .sort((x, y) => (x.bot < y.bot ? -1 : x.bot > y.bot ? 1 : x.side < y.side ? -1 : 1));
+    return { scenarioId: rec.scenarioId, botA: a!.bot, sideA: a!.side, botB: b!.bot, sideB: b!.side, scoreA: rec.result?.winner === a!.side ? 1 : 0 };
+  });
+}
 
 describe('leaderboard roles', () => {
   it('RBL-003 builds the attack and defence leaderboards from attackerOf, pass at 1000 without an interval', () => {
@@ -256,52 +269,52 @@ describe('leaderboard roles', () => {
     }
   });
 
-  it('RBL-003 gives every interval that contains its point estimate, and the ridge range min and max over the refits', () => {
-    const d = build({ attackerOf });
-    for (const rows of [d.roles.attack, d.roles.defence]) {
-      for (const r of rows.filter((x) => x.bot !== 'pass')) {
+  it('RBL-003 gives the pooled role intervals of the bootstrap of the same statistic (same games, seed and resamples)', () => {
+    const recs = records();
+    const d = build({ attackerOf }, recs);
+    // independent bootstrap, run here with the default seed of the report's own call
+    const played = (c: string, bot: string, side: string): boolean => ratedGames(recs).some((g) => g.scenarioId === c && ((g.botA === bot && g.sideA === side) || (g.botB === bot && g.sideB === side)));
+    const independent = bootstrapBt(ratedGames(recs), { anchor: 'pass' }, RESAMPLES, 1, roleStatistic('pass', attackerOf, 3, played)).statistic!;
+    let widest = 0;
+    for (const role of ['attack', 'defence'] as const) {
+      for (const r of d.roles[role].filter((x) => x.bot !== 'pass')) {
         const [lo, hi] = eloPair(r.ci);
+        expect([lo, hi]).toEqual(eloOf(independent[`${role}|${r.bot}`]!));
         expect(lo).toBeLessThanOrEqual(r.elo! + 1e-9);
         expect(hi).toBeGreaterThanOrEqual(r.elo! - 1e-9);
-        const [rlo, rhi] = eloPair(r.ridgeRange);
-        expect(rlo).toBeLessThanOrEqual(r.elo! + 1e-9);
-        expect(rhi).toBeGreaterThanOrEqual(r.elo! - 1e-9);
+        widest = Math.max(widest, hi - lo);
       }
     }
+    expect(widest).toBeGreaterThan(0);
   });
 
-  it('RBL-004 computes the ridge range from the refits at the global ridge factors (min and max with the point value)', async () => {
-    const { fitBradleyTerry, DEFAULT_RIDGE } = await import('../src/rating');
+  it('RBL-004 computes the ridge range from the refits at the global ridge factors (min and max with the point value)', () => {
     const recs = records();
     const d = build({ attackerOf }, recs);
     const stat = roleStatistic('pass', attackerOf, 3);
-    const decided = d.matrix; // same games as the fit: rebuild them from the matrix cells
-    const games = decided.flatMap((c) =>
-      Array.from({ length: c.games }, (_, i) => ({
-        scenarioId: c.scenarioId,
-        botA: c.botA,
-        sideA: c.sideA,
-        botB: c.botB,
-        sideB: c.sideB,
-        scoreA: (i < c.winsA ? 1 : 0) as 0 | 1,
-      })),
-    );
-    const fits = [1, 0.25, 4].map((f) => fitBradleyTerry(games, { anchor: 'pass', ridge: DEFAULT_RIDGE * f }));
+    const fits = [1, 0.25, 4].map((f) => fitBradleyTerry(ratedGames(recs), { anchor: 'pass', ridge: DEFAULT_RIDGE * f }));
+    let widest = 0;
     for (const role of ['attack', 'defence'] as const) {
-      for (const row of d[`roles`][role].filter((r) => r.bot !== 'pass')) {
+      for (const row of d.roles[role].filter((r) => r.bot !== 'pass')) {
         const values = fits.map((f) => stat(f)[`${role}|${row.bot}`]!);
-        expect(row.logit!).toBeCloseTo(values[0]!, 4);
-        expect(eloPair(row.ridgeRange)[0]).toBeCloseTo(toElo(Math.min(...values)), 1);
-        expect(eloPair(row.ridgeRange)[1]).toBeCloseTo(toElo(Math.max(...values)), 1);
+        expect(row.logit!).toBeCloseTo(values[0]!, 9);
+        const [rlo, rhi] = eloPair(row.ridgeRange);
+        expect(rlo).toBeCloseTo(toElo(Math.min(...values)), 6);
+        expect(rhi).toBeCloseTo(toElo(Math.max(...values)), 6);
+        widest = Math.max(widest, rhi - rlo);
       }
     }
+    expect(widest).toBeGreaterThan(0);
   });
 
-  it('RBL-002 lists the relative groups with pass at 1000 and intervals for the other bots', () => {
-    const d = build({ attackerOf });
+  it('RBL-002 lists the relative groups with pass at 1000 and the bootstrap interval of each difference', () => {
+    const recs = records();
+    const d = build({ attackerOf }, recs);
+    const independent = bootstrapBt(ratedGames(recs), { anchor: 'pass' }, RESAMPLES, 1, roleStatistic('pass', attackerOf, 3)).statistic!;
     expect(d.relativeGroups.length).toBe(SCENARIOS.length * BOTS.length * 2);
     const keys = d.relativeGroups.map((g) => `${g.scenarioId}|${g.bot}|${g.side}`);
     expect(keys).toEqual([...keys].sort());
+    let widest = 0;
     for (const g of d.relativeGroups) {
       expect(g.note).toBeNull();
       if (g.bot === 'pass') {
@@ -309,10 +322,13 @@ describe('leaderboard roles', () => {
         expect(g.ci).toBeNull();
       } else {
         const [lo, hi] = eloPair(g.ci);
+        expect([lo, hi]).toEqual(eloOf(independent[`group|${g.scenarioId}|${g.bot}|${g.side}`]!));
         expect(lo).toBeLessThanOrEqual(g.elo + 1e-9);
         expect(hi).toBeGreaterThanOrEqual(g.elo - 1e-9);
+        widest = Math.max(widest, hi - lo);
       }
     }
+    expect(widest).toBeGreaterThan(0);
   });
 
   it('RBL-004 is deterministic: two builds with the same options give a deep-equal roles block and relative groups', () => {
@@ -322,11 +338,16 @@ describe('leaderboard roles', () => {
     expect(two.relativeGroups).toEqual(one.relativeGroups);
   });
 
-  it('RBL-004 leaves the global and side intervals as they are without attackerOf', () => {
-    const withRoles = build({ attackerOf });
-    const without = build();
-    expect(withRoles.ci.global).toEqual(without.ci.global);
-    expect(withRoles.ci.perScenarioSide).toEqual(without.ci.perScenarioSide);
+  it('RBL-004 leaves the global and side intervals as a bootstrap without any statistic hook gives them', () => {
+    const recs = records();
+    const withRoles = build({ attackerOf }, recs);
+    const without = build({}, recs);
+    const plain = bootstrapBt(ratedGames(recs), { anchor: 'pass' }, RESAMPLES, 1);
+    expect(plain.statistic).toBeUndefined();
+    for (const d of [withRoles, without]) {
+      expect(d.ci.global).toEqual(plain.global);
+      expect(d.ci.perScenarioSide).toEqual(plain.perScenarioSide);
+    }
     expect(withRoles.fit).toEqual(without.fit);
     expect(withRoles.ridgeRange).toEqual(without.ridgeRange);
   });
