@@ -20,6 +20,7 @@ import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
 import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertPrefixOwnedBy } from './seedPrefixes';
+import { runValueGate } from './value/gateRun';
 import { ValueTrainInputError } from './value/rows';
 import { DEFAULT_CONFIG as VALUE_DEFAULT_CONFIG, runValueTrain } from './value/trainRun';
 import { encodeVariant } from './variant';
@@ -229,6 +230,20 @@ Commands:
       weights) and the model JSON (VAL-003) to --model-out (default <dir>/model.json). --config (default the config of the
       experiment in this repository) holds the list "lambdas" and "validationModulo". An existing --model-out is refused
       unless --force is given. Bad input exits with 2 before anything is written.
+  arena value-gate --model <model.json> --rows <rows.json> --out <dir> [--resamples 2000] [--seed 1] [--force]
+      The predictive gate of the learned state value (VEX-002): compares the learned value (the model, VAL-003) with the
+      hand-weighted evaluate of R3 on the TEST rows, the rows of the fork's extractor over the second R3 gate (seed prefix gate:
+      every row's seed must start with gate, a training row is refused naming the seed; featureNames must equal
+      VALUE_FEATURE_NAMES). Both values score the same positions (evaluate is clip(0.4 P + 0.3 M + 0.3 A) read from the same
+      feature vector) and are compared by the pooled AUC of "the scenario attacker wins" on the Player Turn 2 and 4 rows, with a
+      seeded paired cluster bootstrap of the AUC difference over (scenario, baseSeed) clusters (--resamples, default 2000; 95%
+      percentile interval; --seed, default 1). Verdict: pass iff the learned AUC is higher and the lower bound of the interval is
+      above 0; else "learned value not better" (prints "R4 stops: learned value not better"); fewer than 90% usable resamples is
+      "insufficient data"; a pooled AUC of evaluate that does not round to the 0.656 of the second R3 gate is "baseline not
+      reproduced" (the rows are not the R3 gate positions: a data problem, no gate verdict). Reported extras: all Player Turns,
+      per turn, per scenario, log-loss of both, a ten-bin calibration table of the learned value, counts of the test file.
+      Writes gate.json and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for any other verdict, 2 for bad input
+      (before anything is written, also an existing <dir>/gate.json or gate.md without --force).
   arena search-calibrate --out <dir> [--workers 5] [--budgets 4,8,16,32,128] [--scenarios sk-s7,sk-s28,lma-6,lma-8,demo-crossroads]
              [--seeds 5] [--max-steps 3000] [--timeout-ms 1800000] [--measure-sims 32] [--report <file>] [--config-out <file>]
       The cost calibration of the search bot (SEA-003): plays mcts2 (the default configuration with "sims" = each budget) as
@@ -1692,6 +1707,22 @@ async function cmdValueTrain(argv: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function cmdValueGate(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { model: { type: 'string' }, rows: { type: 'string' }, out: { type: 'string' }, resamples: { type: 'string' }, seed: { type: 'string' }, force: { type: 'boolean' } });
+  const model = required(v, 'model');
+  const rows = required(v, 'rows');
+  const out = required(v, 'out');
+  const resamples = positiveInt(v, 'resamples', 2000);
+  const seedArg = optional(v, 'seed');
+  if (seedArg !== undefined && (!/^\d+$/.test(seedArg) || !Number.isSafeInteger(Number(seedArg)))) throw new UsageError(`--seed must be a non-negative integer, got "${seedArg}"`);
+  try {
+    return runValueGate({ model, rows, out, resamples, seed: seedArg === undefined ? 1 : Number(seedArg), force: v['force'] === true }, io).exitCode;
+  } catch (e) {
+    if (e instanceof ValueTrainInputError) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 /** The budgets of `--budgets`: whole numbers of at least 2 simulations (`mcts2` has two presets), distinct. */
 function parseBudgets(s: string): number[] {
   return list(s, 'budgets').map((item) => {
@@ -1785,6 +1816,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'search-gate': cmdSearchGate,
   'search-calibrate': cmdSearchCalibrate,
   'value-train': cmdValueTrain,
+  'value-gate': cmdValueGate,
   validate: cmdValidate,
 };
 
