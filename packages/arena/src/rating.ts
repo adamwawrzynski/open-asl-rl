@@ -433,6 +433,9 @@ export function fitBradleyTerry(games: RatedGame[], opts?: Partial<BtOptions>): 
   return toFit(theta, layout, diagnostics);
 }
 
+/** The seed of the bootstrap when the caller names none. */
+export const DEFAULT_BOOTSTRAP_SEED = 1;
+
 /** mulberry32: small seeded RNG so the bootstrap is reproducible. */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -474,7 +477,7 @@ export function bootstrapBt(
   games: RatedGame[],
   opts?: Partial<BtOptions>,
   resamples = 100,
-  seed = 1,
+  seed = DEFAULT_BOOTSTRAP_SEED,
   statistic?: (fit: BtFit) => Record<string, number>,
 ): BtCi {
   const options = resolveOptions(opts);

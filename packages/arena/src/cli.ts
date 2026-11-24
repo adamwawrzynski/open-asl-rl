@@ -483,8 +483,8 @@ function warnDamaged(io: CliIo, damaged: DirRecords['damaged']): void {
   for (const d of damaged) io.stderr.write(`warning: ${d.file} has ${d.members} damaged part(s); the intact records were read\n`);
 }
 
-/** The attacking side of an engine scenario, as `matrix-report` reads it; undefined for a scenario the engine cannot load. */
-function engineAttackerOf(scenarioId: string): string | undefined {
+/** The attacking side of an engine scenario, as `report` and `matrix-report` read it; undefined for a scenario the engine cannot load. */
+export function engineAttackerOf(scenarioId: string): string | undefined {
   const sc = scenarioById(scenarioId);
   return sc ? attackerOfScenario(sc) : undefined;
 }
@@ -1345,10 +1345,7 @@ async function cmdMatrixReport(argv: string[], io: CliIo): Promise<number> {
     { fresh, carried, baseline },
     {
       scenarios,
-      attackerOf: (id) => {
-        const sc = scenarioById(id);
-        return sc ? attackerOfScenario(sc) : undefined;
-      },
+      attackerOf: engineAttackerOf,
       labels,
       gamesPerScenario: perScenario,
       passBotId: optional(v, 'pass-bot') ?? 'pass',
