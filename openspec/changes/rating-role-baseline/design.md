@@ -27,6 +27,9 @@ Subtracting `pass` inside the same (scenario, side) removes the scenario's diffi
 Equal weight per scenario matches the tables that already weight scenarios equally; weighting by games would let the scenarios with many decided games dominate. The minimum of 3 scenarios keeps a
 role number from resting on one scenario.
 
+Only groups where a bot actually played count: the fitted model gives every bot a prior-only rating in scenarios it never played, so a bot "has a role" in a (scenario, side) only when it has games there
+(this applies to the bot and to `pass` alike). Implemented as a `played` predicate over (scenario, bot, side).
+
 ### D3 — Interval by a statistic hook on the existing bootstrap
 `bootstrapBt` refits resamples from the point estimate on the full layout. It gains an optional `statistic(fit) => Record<string, number>` so the per-group differences and the pooled role numbers
 are percentile intervals of the SAME resamples, with the same seed and count; no second bootstrap. The ridge range for role numbers reuses the report's refits at the ridge factors (x0.25 to x4) and applies the same statistic.
