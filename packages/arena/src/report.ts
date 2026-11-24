@@ -140,8 +140,8 @@ export interface LeaderboardData {
 
 export interface LeaderboardOptions {
   /**
-   * Anchor bot of the rating, a key or an id (default `random`). An explicit anchor that does not occur throws; the
-   * default falls back to the alphabetically first bot key. An id with several variants is an `ambiguous anchor`.
+   * Anchor bot of the rating, a key or an id (default `pass` when it is rated, else `random`). An explicit anchor that
+   * does not occur throws; the default falls back to the alphabetically first bot key. An id with several variants is an `ambiguous anchor`.
    */
   anchor?: string;
   /** Bootstrap resamples (default 100). */
@@ -175,6 +175,8 @@ export const MIN_RVR_DECIDED = 20;
 const HEURISTIC = 'heuristic';
 const RANDOM = 'random';
 const DEFAULT_ANCHOR = 'random';
+/** The anchor when the caller names none and this bot is rated (RBL-001). */
+const PASS_ANCHOR = 'pass';
 const DEFAULT_RESAMPLES = 100;
 const HASH_PREFIX = 8;
 
@@ -494,7 +496,12 @@ export function scenarioFlags(records: RecordSummary[], keyOf: Keyer): ScenarioF
 
 /** Resolves the anchor (a key or an id) among the rated bot keys. */
 function resolveAnchor(ratedKeys: string[], keyIds: Map<string, string>, opts: LeaderboardOptions): string {
-  const wanted = opts.anchor ?? DEFAULT_ANCHOR;
+  let wanted = opts.anchor ?? DEFAULT_ANCHOR;
+  if (opts.anchor === undefined) {
+    // No anchor given: `pass` when it is rated (a key, or an id with exactly one variant), else the library default.
+    const passKeys = ratedKeys.filter((k) => k === PASS_ANCHOR || keyIds.get(k) === PASS_ANCHOR);
+    if (passKeys.length === 1) wanted = passKeys[0] as string;
+  }
   if (ratedKeys.includes(wanted)) return wanted;
   const byId = ratedKeys.filter((k) => keyIds.get(k) === wanted);
   if (byId.length > 1) throw new Error(`ambiguous anchor "${wanted}": variants ${byId.join(', ')}`);
@@ -885,7 +892,12 @@ function blocks(d: LeaderboardData): Block[] {
   }
   if (d.ratingNote !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ratingNote}` });
   if (d.ridgeWarning !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ridgeWarning}` });
-  if (d.anchor !== null) out.push({ kind: 'para', text: `Anchor (Elo 1000): ${d.anchor}.` });
+  if (d.anchor !== null) {
+    out.push({ kind: 'para', text: `Anchor (Elo 1000): ${d.anchor}.` });
+    if (d.bots.find((b) => b.key === d.anchor)?.id !== RANDOM) {
+      out.push({ kind: 'para', text: 'The Elo numbers of this report are not comparable with reports anchored on random.' });
+    }
+  }
   out.push(ratingTable(d));
   out.push({ kind: 'heading', text: 'Rating by scenario and side' }, sideRatingTable(d));
   out.push({ kind: 'heading', text: 'Head to head' }, pairTable(d), { kind: 'subheading', text: 'Per scenario and side' }, cellTable(d));
