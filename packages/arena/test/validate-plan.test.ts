@@ -178,7 +178,7 @@ describe('seed prefix', () => {
   it('[TUN-007] val is accepted; the prefixes of the campaign, the calibration, the gate and the baselines are refused', () => {
     expect(() => assertSeedPrefix('val')).not.toThrow();
     expect(() => assertSeedPrefix('val2')).not.toThrow();
-    for (const p of ['tune-g', 'tune-g3', 'cal', 'cal0', 'calP', 'gate', 'gate-x', 'scal', 'scal1', 'sval', 'sval2', 'arena-', 'arena', 'd0', 'd12']) {
+    for (const p of ['tune-g', 'tune-g3', 'cal', 'cal0', 'calP', 'gate', 'gate-x', 'scal', 'scal1', 'sval', 'sval2', 'arena-', 'arena', 'd0', 'd12', 'r4trn', 'r4trn2', 'r4sel', 'r4acc']) {
       expect(() => assertSeedPrefix(p), p).toThrow(/reserved|disjoint/);
     }
     expect(() => assertSeedPrefix('')).toThrow(/empty/);

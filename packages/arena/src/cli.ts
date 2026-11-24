@@ -19,6 +19,7 @@ import { ALL_STARTER_KIT, R1_SCENARIOS, expandTasks, pending } from './tasks';
 import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
 import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
+import { assertPrefixOwnedBy } from './seedPrefixes';
 import { encodeVariant } from './variant';
 import { formatCalibration } from './tune/calibrate';
 import { coreSecondsOf, realEvaluator, reaggregate, runCalibration } from './tune/calibrateRun';
@@ -86,7 +87,9 @@ Commands:
       --games <n>          games per pair and side assignment, positive and even (default ${DEFAULTS.games})
       --los <grid|pixel>   line-of-sight mode (default ${DEFAULTS.los})
       --record <mode>      trajectory | events | actions (default ${DEFAULTS.record})
-      --seed-prefix <p>    prefix of the game seeds (default "${DEFAULTS.seedPrefix}")
+      --seed-prefix <p>    prefix of the game seeds (default "${DEFAULTS.seedPrefix}"); r4trn (the training data of the
+                           learned-value experiment) is played here, r4sel and r4acc are refused (they belong to
+                           the value validation, VEX-001)
       --max-steps <n>      actions after which a game is stopped as capped (default ${DEFAULTS.maxSteps})
       --workers <n>        worker threads (default: CPU count - 2, at least 1; here ${DEFAULTS.workers})
       --anchor <bot>       rating anchor of the leaderboard (default: random, if present)
@@ -233,7 +236,7 @@ Commands:
       seedPrefix, gamesPerCell, scenarios }; only the full run (budgets exactly 4,8,16,32,128, the five scenarios,
       --seeds 5, --max-steps 3000, --measure-sims 32) may write it: any other value needs --config-out; a run that did not measure all of
       4, 8, 16 and 32 writes a config marked "partial" with no primary budget. The seed prefix scal is disjoint from tune-g, cal, val,
-      valb, fixv, arena-, d<digits>, gate and sval.
+      valb, fixv, arena-, d<digits>, gate, sval, r4trn, r4sel and r4acc.
 
   arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
              [--canary-from <dir> [--canary-mirrored]] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
@@ -591,6 +594,11 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   const maxSteps = positiveInt(v, 'max-steps', DEFAULTS.maxSteps);
   const seedPrefix = optional(v, 'seed-prefix') ?? DEFAULTS.seedPrefix;
   if (seedPrefix.length === 0) throw new UsageError('--seed-prefix must not be empty');
+  try {
+    assertPrefixOwnedBy(seedPrefix, 'run'); // r4trn is this command's; r4sel and r4acc belong to the value validation (VEX-001)
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
   const anchor = optional(v, 'anchor');
   const allowMixed = v['allow-mixed'] === true;
   const envUri = env['MLFLOW_TRACKING_URI'];

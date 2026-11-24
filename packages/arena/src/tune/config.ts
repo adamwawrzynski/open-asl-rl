@@ -1,4 +1,5 @@
 import type { OpponentRole } from '../gauntlet';
+import { assertPrefixOwnedBy } from '../seedPrefixes';
 
 /**
  * The evaluation config of the tuner: which scenarios a candidate is scored on, against which opponents, and how the
@@ -129,6 +130,7 @@ export function loadConfig(json: unknown): EvalConfig {
   if (raw.opponents !== undefined) cfg.opponents = opponentList(raw.opponents);
   if (raw.seedPrefix !== undefined) {
     if (typeof raw.seedPrefix !== 'string' || raw.seedPrefix.length === 0) throw new Error('seedPrefix must be a non-empty string');
+    assertPrefixOwnedBy(raw.seedPrefix, 'tune'); // the R4 prefixes belong to other commands (VEX-001)
     cfg.seedBase = raw.seedPrefix;
     cfg.seedPrefix = seedPrefixOf(raw.seedPrefix);
   }
