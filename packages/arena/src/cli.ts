@@ -89,9 +89,12 @@ Commands:
       --seed-prefix <p>    prefix of the game seeds (default "${DEFAULTS.seedPrefix}")
       --max-steps <n>      actions after which a game is stopped as capped (default ${DEFAULTS.maxSteps})
       --workers <n>        worker threads (default: CPU count - 2, at least 1; here ${DEFAULTS.workers})
-      --anchor <bot>       rating anchor of the leaderboard (default: pass if present, else random, else the
-                           first bot; Elo anchored elsewhere than on random is not comparable with
-                           random-anchored reports, and the report says so)
+      --anchor <bot>       rating anchor of the leaderboard (default: pass when it is rated, else random when
+                           it is rated, else the first rated bot; the report names the anchor and why.
+                           Elo anchored elsewhere than on random is not comparable with random-anchored
+                           reports, and the report says so. When the anchor plays only in scenarios left
+                           out of the rating, the first bot of the rating is used instead, and the report
+                           says so)
       --allow-mixed        allow --out to hold games of another LOS mode or rules version (refused
                            otherwise, with exit code 2) and merge them in the leaderboard
       --mlflow             log the run to MLflow at $MLFLOW_TRACKING_URI (default ${DEFAULT_MLFLOW_URI});
@@ -110,7 +113,8 @@ Commands:
   arena report --in <dir> [--out <dir>] [--allow-mixed] [--anchor <bot>] [--r1-bot <key>]
       Reads every games-*.jsonl.gz of <dir> and writes leaderboard.md and leaderboard.html
       (into --out, default <dir>). --allow-mixed merges records of different LOS modes or rules.
-      --anchor sets the rating anchor (default: pass if present, else random, else the first bot).
+      --anchor sets the rating anchor (default: pass when it is rated, else random when it is
+      rated, else the first rated bot; the report names it and why).
 
   arena matrix-report --in <dir,dir,...> --out <file> [--carried <dir,...>] [--baseline <dir,...>] [--label <ref[|ref]=name,...>]
              [--scenarios <id,id,...>] [--games-per-scenario 10] [--attackers <name,name,...>] [--pass-bot pass] [--title <text>]
@@ -169,7 +173,8 @@ Commands:
       Writes the bot list of a run's leaderboard (ratings, levels, endpoints under --base-url) as the
       manifest JSON that the Open ASL bot picker loads. Levels come from --levels, else from the terciles
       of the rating when at least 3 bots are rated.
-      --anchor is the rating anchor of the leaderboard (default: pass if present, else random, else the first bot).
+      --anchor is the rating anchor of the leaderboard (default: pass when it is rated, else random
+      when it is rated, else the first rated bot).
 
   arena tune --space <json> --config <json> --out <dir> [--generations 30] [--pop 16] [--sigma0 0.25] [--seed 1]
              [--workers <n>] [--mlflow] [--resume]

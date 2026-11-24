@@ -129,6 +129,8 @@ export interface LeaderboardData {
   ridgeWarning: string | null;
   /** Why the anchor is not the one asked for, or what else limits the rating; else null. */
   ratingNote: string | null;
+  /** Why the anchor is not `pass`, when no anchor was asked for and `pass` is not among the rated bots; else null. Neutral, not a warning. */
+  anchorNote: string | null;
   /** Scenario -> side -> mean fraction of achieved goals. */
   progress: Record<string, Record<string, number>>;
   /** Key of the heuristic variant R1 was evaluated for; null when R1 was not evaluated. */
@@ -141,7 +143,8 @@ export interface LeaderboardData {
 export interface LeaderboardOptions {
   /**
    * Anchor bot of the rating, a key or an id (default `pass` when it is rated, else `random`). An explicit anchor that
-   * does not occur throws; the default falls back to the alphabetically first bot key. An id with several variants is an `ambiguous anchor`.
+   * does not occur throws; the default falls back to the alphabetically first bot key. An id with several variants is an
+   * `ambiguous anchor`, also for the default `pass` (then pass an explicit anchor).
    */
   anchor?: string;
   /** Bootstrap resamples (default 100). */
@@ -497,14 +500,11 @@ export function scenarioFlags(records: RecordSummary[], keyOf: Keyer): ScenarioF
 /** Resolves the anchor (a key or an id) among the rated bot keys. */
 function resolveAnchor(ratedKeys: string[], keyIds: Map<string, string>, opts: LeaderboardOptions): string {
   let wanted = opts.anchor ?? DEFAULT_ANCHOR;
-  if (opts.anchor === undefined) {
-    // No anchor given: `pass` when it is rated (a key, or an id with exactly one variant), else the library default.
-    const passKeys = ratedKeys.filter((k) => k === PASS_ANCHOR || keyIds.get(k) === PASS_ANCHOR);
-    if (passKeys.length === 1) wanted = passKeys[0] as string;
-  }
+  // No anchor given: `pass` as soon as one of its variants is rated (several variants are an `ambiguous anchor` below).
+  if (opts.anchor === undefined && ratedKeys.some((k) => keyIds.get(k) === PASS_ANCHOR)) wanted = PASS_ANCHOR;
   if (ratedKeys.includes(wanted)) return wanted;
   const byId = ratedKeys.filter((k) => keyIds.get(k) === wanted);
-  if (byId.length > 1) throw new Error(`ambiguous anchor "${wanted}": variants ${byId.join(', ')}`);
+  if (byId.length > 1) throw new Error(`ambiguous anchor "${wanted}": variants ${byId.join(', ')}${opts.anchor === undefined ? '; pass --anchor <key>' : ''}`);
   if (byId.length === 1) return byId[0] as string;
   if (opts.anchor !== undefined) throw new Error(`anchor "${wanted}" does not occur in the rated games`);
   return ratedKeys[0] as string;
@@ -567,11 +567,13 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
   let ci: BtCi = { global: {}, perScenarioSide: {} };
   let anchor: string | null = null;
   let ratingNote: string | null = null;
+  let anchorNote: string | null = null;
   const ridgeRange: Record<string, [number, number]> = {};
   let ridgeWarning: string | null = null;
   if (rated.length > 0) {
     // The anchor is validated against every rated game, so a bad one is an error whatever the flags are.
-    const requested = resolveAnchor(sortedUnique(rated.flatMap((g) => [g.botA, g.botB])), keyIds, opts);
+    const ratedKeys = sortedUnique(rated.flatMap((g) => [g.botA, g.botB]));
+    const requested = resolveAnchor(ratedKeys, keyIds, opts);
     if (kept.length > 0) {
       const keptKeys = sortedUnique(kept.flatMap((g) => [g.botA, g.botB]));
       let chosen = requested;
@@ -581,6 +583,9 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
         ratingNote = `The anchor "${requested}" plays only in scenarios that are left out of the rating (see "Scenario flags"); "${chosen}" is the anchor (Elo 1000) instead.`;
       }
       anchor = chosen;
+      if (opts.anchor === undefined && !ratedKeys.some((k) => keyIds.get(k) === PASS_ANCHOR)) {
+        anchorNote = `pass is not among the rated bots; "${chosen}" is the anchor (Elo 1000).`;
+      }
       fit = fitBradleyTerry(kept, { anchor: chosen });
       ci = bootstrapBt(kept, { anchor: chosen }, opts.resamples ?? DEFAULT_RESAMPLES);
       // Prior sensitivity: the same global fit with a weaker and a stronger ridge.
@@ -644,6 +649,7 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
     ridgeRange,
     ridgeWarning,
     ratingNote,
+    anchorNote,
     progress: meanProgress(records),
     r1Bot: r1 === null ? null : r1Bot,
     r1Note,
@@ -894,6 +900,7 @@ function blocks(d: LeaderboardData): Block[] {
   if (d.ridgeWarning !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ridgeWarning}` });
   if (d.anchor !== null) {
     out.push({ kind: 'para', text: `Anchor (Elo 1000): ${d.anchor}.` });
+    if (d.anchorNote !== null) out.push({ kind: 'para', text: d.anchorNote });
     if (d.bots.find((b) => b.key === d.anchor)?.id !== RANDOM) {
       out.push({ kind: 'para', text: 'The Elo numbers of this report are not comparable with reports anchored on random.' });
     }

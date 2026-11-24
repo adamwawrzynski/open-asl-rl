@@ -41,11 +41,40 @@ describe('default anchor', () => {
     expect(rank(byPass)).toEqual(['top', 'mid', 'random', 'pass']);
   });
 
-  it('RBL-001 keeps random as the default when pass is absent from the games', () => {
+  it('RBL-001 falls back and names the anchor and the reason when pass is absent from the games', () => {
     const d = build(roundRobin('sk-a', ['random', 'mid', 'top']));
     expect(d.anchor).toBe('random');
-    expect(d.ratingNote).toBeNull();
+    const reason = 'pass is not among the rated bots; "random" is the anchor (Elo 1000).';
+    expect(d.anchorNote).toBe(reason);
     expect(renderMarkdown(d)).toContain('Anchor (Elo 1000): random.');
+    expect(renderMarkdown(d)).toContain(reason);
+    expect(renderMarkdown(d)).not.toContain(`WARNING: ${reason}`);
+    expect(renderHtml(d)).toContain('pass is not among the rated bots');
+  });
+
+  it('RBL-001 gives no fall-back reason when pass anchors the rating or the anchor is explicit', () => {
+    const records = roundRobin('sk-a', BOTS);
+    expect(build(records).anchorNote).toBeNull();
+    expect(build(records, { anchor: 'random' }).anchorNote).toBeNull();
+    expect(build(roundRobin('sk-a', ['random', 'mid', 'top']), { anchor: 'mid' }).anchorNote).toBeNull();
+  });
+
+  it('RBL-001 treats a pass that has no decided game as not rated and says so', () => {
+    const undecided = fakeSeries('sk-a', 'pass', 'random', 5, () => null);
+    const d = build([...roundRobin('sk-a', ['random', 'mid', 'top']), ...undecided]);
+    expect(d.anchor).toBe('random');
+    expect(d.anchorNote).toContain('pass is not among the rated bots');
+  });
+
+  it('RBL-001 refuses several pass variants without an explicit anchor, and an explicit anchor resolves them', () => {
+    const variant = (version: string) => ({ a: { version, paramsHash: `h-${version}` } });
+    const records = [
+      ...roundRobin('sk-a', ['random', 'mid', 'top']),
+      ...fakeSeries('sk-a', 'pass', 'random', 20, () => 'b', { specs: variant('1') }),
+      ...fakeSeries('sk-a', 'pass', 'mid', 20, () => 'b', { specs: variant('2') }),
+    ];
+    expect(() => build(records)).toThrow(/ambiguous anchor "pass": variants pass@1#.*pass@2#.*--anchor/);
+    expect(build(records, { anchor: 'random' }).anchor).toBe('random');
   });
 
   it('RBL-001 falls back and says why when pass plays only in scenarios that are left out of the rating', () => {
