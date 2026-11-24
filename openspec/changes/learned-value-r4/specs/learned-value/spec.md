@@ -122,7 +122,8 @@ log-loss and the AUC on train and validation per scenario.
 `Mcts2Config` SHALL accept an optional `value` (a model, or a model hash resolved by the host); the arena spec `mcts2+<base64url JSON>`
 SHALL accept the model path or hash. When `value` is absent play SHALL be bit-identical to the `mcts2` of R3 (same decisions, same
 search statistics). When present, every rollout SHALL be valued by `evaluateLearned` for the bot's seat in place of `evaluate`;
-`opponentTurns` SHALL then be allowed to be 0 (the rollout ends at the end of the own segment); without `value` the validation of
+`opponentTurns` SHALL then be allowed to be 0 for a search of one own Player Turn (`depthTurns` 1; the rollout ends at the end of the own
+segment; 0 with `depthTurns` 2 is rejected at construction, as a second level needs an opponent turn between the segments); without `value` the validation of
 `opponentTurns` SHALL be exactly R3's (its code accepts a whole number of at least 1 only), so 0 is rejected. Search scenarios, fallbacks, determinism, dice seeding and search statistics SHALL be unchanged. A model whose loading
 fails SHALL make the bot's construction fail, never fall back to `evaluate` silently.
 
@@ -137,6 +138,10 @@ fails SHALL make the bot's construction fail, never fall back to `evaluate` sile
 #### Scenario: Zero opponent turns
 - **WHEN** `opponentTurns` 0 is configured with `value` and without it
 - **THEN** the first is accepted and plays, the second is rejected with a clear message
+
+#### Scenario: Zero opponent turns with two own turns
+- **WHEN** `opponentTurns` 0 and `depthTurns` 2 are configured with `value`
+- **THEN** constructing the bot throws with a clear message
 
 #### Scenario: Broken model
 - **WHEN** the configured model fails to load
