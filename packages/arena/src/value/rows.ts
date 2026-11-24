@@ -38,6 +38,12 @@ export interface RowsFile {
  */
 export const TRAIN_SEED_PREFIX = 'r4trn';
 
+/**
+ * The seed prefix of the test rows of the predictive gate (VAL-004 test split, VEX-002): the second R3 gate's games. `readTestRows`
+ * refuses every other seed, so the gate never scores a training or validation row.
+ */
+export const TEST_SEED_PREFIX = 'gate';
+
 /** A bad input of the trainer (a rows file, the config, an option): the CLI reports it as a usage error, exit code 2. */
 export class ValueTrainInputError extends Error {}
 
@@ -68,7 +74,7 @@ function label(r: Record<string, unknown>, at: string): string {
   return `row (game ${g}, turn ${String(r['turn'])}) of ${at}`;
 }
 
-function checkRow(raw: unknown, index: number, path: string): Row {
+function checkRow(raw: unknown, index: number, path: string, prefix: string = TRAIN_SEED_PREFIX): Row {
   if (!isObject(raw)) throw new ValueTrainInputError(`${path}: rows[${index}] is not an object`);
   const where = label(raw, path);
   for (const k of ['scenario', 'game', 'seed', 'baseSeed'] as const) {
@@ -80,10 +86,12 @@ function checkRow(raw: unknown, index: number, path: string): Row {
   }
   if (typeof raw['attackerWon'] !== 'boolean') throw new ValueTrainInputError(`${where}: attackerWon must be a boolean, got ${JSON.stringify(raw['attackerWon'])}`);
   const seed = raw['seed'] as string;
-  if (!seed.startsWith(TRAIN_SEED_PREFIX) || !(raw['baseSeed'] as string).startsWith(TRAIN_SEED_PREFIX)) {
-    const bad = seed.startsWith(TRAIN_SEED_PREFIX) ? (raw['baseSeed'] as string) : seed;
+  if (!seed.startsWith(prefix) || !(raw['baseSeed'] as string).startsWith(prefix)) {
+    const bad = seed.startsWith(prefix) ? (raw['baseSeed'] as string) : seed;
     throw new ValueTrainInputError(
-      `${where}: seed "${bad}" does not start with ${TRAIN_SEED_PREFIX}: the trainer reads only the training games (VEX-001); test rows are never read by it (VAL-005)`,
+      prefix === TRAIN_SEED_PREFIX
+        ? `${where}: seed "${bad}" does not start with ${prefix}: the trainer reads only the training games (VEX-001); test rows are never read by it (VAL-005)`
+        : `${where}: seed "${bad}" does not start with ${prefix}: the predictive gate scores only the test rows, the games of the second R3 gate (VAL-004 test split, VEX-002)`,
     );
   }
   const f = raw['features'];
@@ -159,4 +167,50 @@ export function readTrainingRows(paths: readonly string[]): TrainingData {
     files.push({ path, sha256: createHash('sha256').update(bytes).digest('hex'), rows: list.length, games: games.size });
   }
   return { rows, dataHash: hash.digest('hex'), files, games: gameFile.size };
+}
+
+export interface TestData {
+  rows: Row[];
+  file: RowsFileInfo;
+  /** Distinct game ids. */
+  games: number;
+  /** Distinct (scenario, baseSeed) clusters. */
+  clusters: number;
+}
+
+/**
+ * Reads the test rows of the predictive gate (VEX-002): one rows file of the extractor over the second R3 gate's records. Refuses
+ * (naming the row or file) what `readTrainingRows` refuses, except that every row's seed and baseSeed must start with `gate` (the
+ * test split of VAL-004) instead of `r4trn`.
+ */
+export function readTestRows(path: string): TestData {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (e) {
+    throw new ValueTrainInputError(`${path}: cannot be read (${(e as Error).message})`);
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(bytes.toString('utf8'));
+  } catch (e) {
+    throw new ValueTrainInputError(`${path}: not valid JSON (${(e as Error).message})`);
+  }
+  if (!isObject(doc)) throw new ValueTrainInputError(`${path}: a rows file is an object { featureNames, rows, ... }`);
+  checkFeatureNames(doc['featureNames'], path);
+  const list = doc['rows'];
+  if (!Array.isArray(list) || list.length === 0) throw new ValueTrainInputError(`${path}: the file has no rows`);
+  const seen = new Set<string>();
+  const games = new Set<string>();
+  const clusters = new Set<string>();
+  const rows = list.map((raw, i) => {
+    const row = checkRow(raw, i, path, TEST_SEED_PREFIX);
+    const key = `${row.game}\u0000${row.turn}`;
+    if (seen.has(key)) throw new ValueTrainInputError(`${path}: duplicate row (game ${row.game}, turn ${row.turn})`);
+    seen.add(key);
+    games.add(row.game);
+    clusters.add(`${row.scenario}\u0000${row.baseSeed}`);
+    return row;
+  });
+  return { rows, file: { path, sha256: createHash('sha256').update(bytes).digest('hex'), rows: rows.length, games: games.size }, games: games.size, clusters: clusters.size };
 }
