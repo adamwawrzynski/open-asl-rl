@@ -5,8 +5,9 @@ The bots package SHALL provide `valueFeatures(view, side, engine)` returning a v
 (`VALUE_FEATURE_NAMES`). Features SHALL be taken from the point of view of the **attacker** of the scenario, whatever `side` is
 (`side` only fixes which seat is the attacker when the view has none). The vector SHALL contain at least: the three terms `P`, `M`, `A` of EVL-001
 for the attacker (the bots package exposes them as `evaluationTerms`); the six per-side quantities `p`, `l`, `a` of EVL-001 for the
-attacker and for the defender (exposed as `sideQuantities`); the turn divided by the scenario's last turn (in [0, 1], 0 when the scenario has no turn limit); the remaining squad
-equivalents of each side divided by that side's initial squad equivalents; and a one-hot group of the scenario among the 14
+attacker and for the defender (exposed as `sideQuantities`); the turn divided by the scenario's last turn (in [0, 1], 0 when the scenario has no turn limit); the attacker's share of the remaining squad
+equivalents (attacker's remaining divided by the sum of both sides' remaining, 0.5 when the sum is 0; the per-side remaining fraction is
+1 - `l`, so it is not repeated); and a one-hot group of the scenario among the 14
 `SEARCH_SCENARIOS` (all zeros for any other scenario). Computing the features SHALL NOT mutate the view and SHALL NOT use random
 numbers or a clock.
 
