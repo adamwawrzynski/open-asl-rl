@@ -85,6 +85,11 @@ function protocolSection(v: ValueValidationFile): string[] {
   return out;
 }
 
+function integrityLine(v: ValueValidationFile): string {
+  const i = v.integrity;
+  return `Swallowed errors over all games of all arms: ${i.total} (searchStats of the search seats: ${i.searchStats}; engine diagnostics: dispatchErrors ${i.dispatchErrors}, outcomeThrows ${i.outcomeThrows}, read from \`diagnostics.jsonl\`).`;
+}
+
 function failureSection(v: ValueValidationFile): string[] {
   if (v.failures.length === 0) return [];
   const out: string[] = [];
@@ -115,7 +120,8 @@ function renderSelect(v: ValueValidationFile): string {
   } else if (choice.kind === 'none') {
     out.push('No configuration chosen: no candidate has a win rate within 0.03 of A0\'s with complete games. The change stops here after reporting (VEX-004): no acceptance game is played and nothing is written into the config.');
   } else {
-    out.push('The result is open: there are games without a record, or games that A0 left capped. Nothing is chosen from such data: run the same command again with the same --out.');
+    const open = choice.table.filter((r) => r.failedGames > 0 || r.cappedGames > 0 && r.config === null);
+    out.push(`The result is open: there are games without a record (failed, crashed or timed out) in an arm, or games that A0 left capped. Nothing is chosen from such data, and nothing is written into the config: run the same command again with the same --out.${open.length > 0 ? ` Arms with incomplete games: ${open.map((r) => `${r.arm} (${r.failedGames} failed, ${r.cappedGames} capped)`).join('; ')}.` : ''}`);
   }
   out.push('');
   out.push(...headerSection(v));
@@ -138,7 +144,9 @@ function renderSelect(v: ValueValidationFile): string {
     ),
   );
   out.push('');
-  out.push(`Core-seconds of all arms: ${coreTotals(v)}. Swallowed errors by arm: ${v.arms.map((a) => `${a.arm} ${a.swallowedErrors}`).join(', ')}.`);
+  out.push(`Core-seconds of all arms: ${coreTotals(v)}. Swallowed errors by arm (searchStats plus engine diagnostics): ${v.arms.map((a) => `${a.arm} ${a.swallowedErrors}`).join(', ')}.`);
+  out.push('');
+  out.push(integrityLine(v));
   out.push('');
   out.push(...failureSection(v));
   out.push(...protocolSection(v));
@@ -217,7 +225,9 @@ function renderAccept(v: ValueValidationFile): string {
   out.push('');
   out.push(...table(['Scenario', 'Games', 'Candidate wins', 'Default H2 wins', 'Fewer wins', 'Verdict'], d.vc4.rows.map((r) => [r.scenario, r.games, r.candWins, r.defWins, r.loss, mark(r.verdict)])));
   out.push('');
-  out.push(`Failed games: ${d.vc6.failedGames}; capped games: ${d.vc6.cappedGames}; swallowed errors (the \`searchStats\` of the candidate and of A0 over all their games): ${d.vc6.swallowedErrors}.`);
+  out.push(`Failed games: ${d.vc6.failedGames}; capped games: ${d.vc6.cappedGames}; swallowed errors: ${d.vc6.swallowedErrors}.`);
+  out.push('');
+  out.push(integrityLine(v));
   out.push('');
   out.push(...failureSection(v));
   out.push(...protocolSection(v));

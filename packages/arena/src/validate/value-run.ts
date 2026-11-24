@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadavg as osLoadavg } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,13 +11,14 @@ import { toRunRef, writeManifest, type RunManifest } from '../provenance';
 import { forEachRecord, gameFiles, type RecordMode } from '../record';
 import { MIN_TIMEOUT_MS } from '../search/calibrateRun';
 import { assertValuePhasePrefix, type ValuePhase } from '../seedPrefixes';
+import { DIAGNOSTICS_FILE, readStoredDiagnostics, type Diag } from '../tune/evaluate';
 import { writeAtomic } from '../tune/run';
 import { readValueConfig } from '../value/trainRun';
 import type { GamesCount } from './run';
 import { SEARCH_SCENARIOS, searchCanaries, uniqueSorted } from './search-plan';
 import { CANARY_SOURCE, type SearchConfig } from './search-run';
 import { INSUFFICIENT_MESSAGE, armRow, type ArmRow, type SearchGame } from './search-verdicts';
-import { MAX_WIN_RATE_DROP, NO_CONFIGURATION_MESSAGE, candidateLabel, chooseConfiguration, valueGrid, type ArmSummary, type ChoiceResult, type ValueCandidate } from './value-choice';
+import { MAX_WIN_RATE_DROP, NO_CONFIGURATION_MESSAGE, type ChoiceRow, candidateLabel, chooseConfiguration, valueGrid, type ArmSummary, type ChoiceResult, type ValueCandidate } from './value-choice';
 import { VALUE_SEEDS, buildValuePlan, estimateValueCoreSeconds, type ValueArm, type ValueGroupId, type ValueSeeds } from './value-plan';
 import { renderValueReport } from './value-report';
 import { VALUE_THRESHOLDS, decideValue, type ValueDecision, type ValueEvidence } from './value-verdicts';
@@ -63,6 +64,9 @@ export interface LoadValueConfigOptions {
   /** The engine as it is now: when given, it must be the pin, clean (as `checkValueEngine`). */
   engine?: { commit: string | null; dirty: boolean };
 }
+
+/** A refusal before any game is played or anything is written: the CLI reports it as a usage error (exit 2). */
+export class ValueRefusal extends Error {}
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
@@ -176,7 +180,7 @@ export interface ValueArmRow extends ArmRow {
   label: string;
   spec: string;
   kind: ValueArm['kind'];
-  /** Errors swallowed in the games of the arm (its `searchStats`; none for the default H2). */
+  /** Errors swallowed in the games of the arm: its `searchStats` plus the engine diagnostics of its games. */
   swallowedErrors: number;
 }
 
@@ -188,6 +192,16 @@ export interface ValueSeatStats {
   fallbacks: number;
   swallowedErrors: number;
   truncatedRollouts: number;
+}
+
+/** The swallowed errors over ALL games of ALL arms (VC6), split by where they were counted. */
+export interface ValueIntegrity {
+  /** `searchStats.swallowedErrors` of the search seats (the candidate's and A0's games). */
+  searchStats: number;
+  /** The engine's diagnostics of any game (`dispatchErrors`, `outcomeThrows`), as R3 collects them through `onRecord` into `diagnostics.jsonl`. */
+  dispatchErrors: number;
+  outcomeThrows: number;
+  total: number;
 }
 
 export interface ValueCandidateReport {
@@ -233,6 +247,7 @@ export interface ValueValidationFile {
   plan: { totalGames: number; perGroup: Partial<Record<ValueGroupId, number>>; perArm: Record<string, number>; estCoreSeconds: number | null; uncalibratedArms: number };
   canaries: { source: string; scenarios: string[] };
   loadAverage: { before: number[]; after: number[] };
+  integrity: ValueIntegrity;
   /** Every arm in every group it plays: win rate with median and p90 core-seconds per game. */
   arms: ValueArmRow[];
   /** Select phase: the choice with the table of why each arm qualifies or not; null in the accept phase. */
@@ -313,33 +328,44 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
   const now = deps.now ?? (() => new Date());
   const { config } = opts;
 
-  assertValuePhasePrefix(opts.prefix, opts.phase);
-  if (opts.taskTimeoutMs <= MIN_TIMEOUT_MS) {
-    throw new Error(`--timeout-ms ${opts.taskTimeoutMs} is not above ${MIN_TIMEOUT_MS} ms (the 300 core-second line of the calibration): a watchdog at or below it would censor a slow game`);
-  }
-  if (config.enginePin !== opts.r3.enginePin) throw new Error(`the enginePin ${config.enginePin} of ${config.file} is not the engine pin ${opts.r3.enginePin} of ${opts.r3.file} (VEX-001)`);
-  checkValueEngine(deps.engine, config.enginePin);
-  if (opts.phase === 'select' && config.chosenPresent && opts.force !== true) {
-    throw new Error(`${config.file} already has a chosen configuration (the select phase froze it before the acceptance): pass --force to choose again`);
-  }
-  if (opts.phase === 'accept' && config.chosen === null) throw new Error(`${config.file} has no chosen configuration: run the select phase first (VEX-004)`);
-  const previous = checkValueOutDir(opts.outDir, { phase: opts.phase, engineCommit: deps.engine.commit, maxSteps: opts.maxSteps, record: opts.record });
+  // every refusal below is a ValueRefusal (exit 2 in the CLI): nothing has been played or written yet
+  const preflight = (): { previous: ReturnType<typeof checkValueOutDir>; plan: ReturnType<typeof buildValuePlan>; fingerprints: Record<string, string>; a0: ValueArm } => {
+    assertValuePhasePrefix(opts.prefix, opts.phase);
+    if (opts.taskTimeoutMs <= MIN_TIMEOUT_MS) {
+      throw new Error(`--timeout-ms ${opts.taskTimeoutMs} is not above ${MIN_TIMEOUT_MS} ms (the 300 core-second line of the calibration): a watchdog at or below it would censor a slow game`);
+    }
+    if (config.enginePin !== opts.r3.enginePin) throw new Error(`the enginePin ${config.enginePin} of ${config.file} is not the engine pin ${opts.r3.enginePin} of ${opts.r3.file} (VEX-001)`);
+    checkValueEngine(deps.engine, config.enginePin);
+    if (opts.phase === 'select' && config.chosenPresent && opts.force !== true) {
+      throw new Error(`${config.file} already has a chosen configuration (the select phase froze it before the acceptance): pass --force to choose again`);
+    }
+    if (opts.phase === 'accept' && config.chosen === null) throw new Error(`${config.file} has no chosen configuration: run the select phase first (VEX-004)`);
+    const previous = checkValueOutDir(opts.outDir, { phase: opts.phase, engineCommit: deps.engine.commit, maxSteps: opts.maxSteps, record: opts.record });
 
-  const plan = buildValuePlan({
-    phase: opts.phase,
-    prefix: opts.prefix,
-    primaryBudget: opts.r3.primaryBudget,
-    modelPath: config.modelFile,
-    ...(opts.phase === 'accept' ? { chosen: config.chosen! } : {}),
-    ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}),
-  });
-  const fingerprints: Record<string, string> = {};
-  for (const t of plan.games) for (const spec of Object.values(t.bots)) fingerprints[spec] ??= fingerprint(spec);
-  const a0 = plan.arms.find((a) => a.kind === 'a0')!;
-  for (const arm of plan.arms.filter((a) => a.kind === 'candidate')) {
-    if (fingerprints[arm.spec] === fingerprints['heuristic2']) throw new Error(`${arm.label}: its spec resolves to the default parameters of heuristic2 (the engine does not build the bot the spec names)`);
-    if (fingerprints[arm.spec] === fingerprints[a0.spec]) throw new Error(`${arm.label}: its spec resolves to the same bot as A0 (the engine does not use the model the spec names)`);
+    const plan = buildValuePlan({
+      phase: opts.phase,
+      prefix: opts.prefix,
+      primaryBudget: opts.r3.primaryBudget,
+      modelPath: config.modelFile,
+      ...(opts.phase === 'accept' ? { chosen: config.chosen! } : {}),
+      ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}),
+    });
+    const fingerprints: Record<string, string> = {};
+    for (const t of plan.games) for (const spec of Object.values(t.bots)) fingerprints[spec] ??= fingerprint(spec);
+    const a0 = plan.arms.find((a) => a.kind === 'a0')!;
+    for (const arm of plan.arms.filter((a) => a.kind === 'candidate')) {
+      if (fingerprints[arm.spec] === fingerprints['heuristic2']) throw new Error(`${arm.label}: its spec resolves to the default parameters of heuristic2 (the engine does not build the bot the spec names)`);
+      if (fingerprints[arm.spec] === fingerprints[a0.spec]) throw new Error(`${arm.label}: its spec resolves to the same bot as A0 (the engine does not use the model the spec names)`);
+    }
+    return { previous, plan, fingerprints, a0 };
+  };
+  let pre: ReturnType<typeof preflight>;
+  try {
+    pre = preflight();
+  } catch (e) {
+    throw e instanceof ValueRefusal ? e : new ValueRefusal(e instanceof Error ? e.message : String(e));
   }
+  const { previous, plan, fingerprints, a0 } = pre;
   const candidateArm = plan.arms.find((a) => a.id === 'candidate');
   const candidateFingerprint = candidateArm === undefined ? null : fingerprints[candidateArm.spec]!;
 
@@ -367,6 +393,8 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
   };
   const wantedKeys = new Set(plan.games.map(keyOf));
   const played = new Map<string, Played>();
+  const diagnosticsPath = join(opts.outDir, DIAGNOSTICS_FILE);
+  const diag = new Map<string, Diag>();
   const failedNow = new Map<string, { reason: ValueFailure['reason']; error: string }>();
 
   const readRecords = (): void => {
@@ -384,6 +412,7 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
         played.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped, ms: rec.ms, stats });
       });
     }
+    for (const [key, d] of readStoredDiagnostics(diagnosticsPath)) if (wantedKeys.has(key) && !diag.has(key)) diag.set(key, d);
   };
 
   readRecords();
@@ -399,6 +428,13 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
     done: new Set([...wantedKeys].filter((k) => played.has(k))),
     onProgress: (done, total) => {
       if (done === total || done % 50 === 0) log(`${opts.phase}: ${done} of ${total} games settled`);
+    },
+    onRecord: (rec, info) => {
+      const { dispatchErrors, outcomeThrows } = info.diagnostics;
+      if (dispatchErrors > 0 || outcomeThrows > 0) {
+        diag.set(rec.key, { dispatchErrors, outcomeThrows });
+        appendFileSync(diagnosticsPath, JSON.stringify({ key: rec.key, dispatchErrors, outcomeThrows }) + '\n');
+      }
     },
   });
   for (const f of result.failed) failedNow.set(f.key, { reason: f.reason, error: f.error });
@@ -416,7 +452,15 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
   };
   const gamesOf = (arm: string, group: ValueGroupId): SearchGame[] => plan.armTasks(arm, group).map(gameOf);
   const uniqueKeys = (tasks: readonly GauntletTask[]): string[] => [...new Set(tasks.map(keyOf))];
-  const swallowedOfArm = (arm: string): number => uniqueKeys(plan.gamesOfArm(arm)).reduce((s, k) => s + (played.get(k)?.stats?.swallowedErrors ?? 0), 0);
+  const swallowedOfKey = (k: string): number => (played.get(k)?.stats?.swallowedErrors ?? 0) + (diag.get(k)?.dispatchErrors ?? 0) + (diag.get(k)?.outcomeThrows ?? 0);
+  const swallowedOfArm = (arm: string): number => uniqueKeys(plan.gamesOfArm(arm)).reduce((s, k) => s + swallowedOfKey(k), 0);
+  const allKeys = uniqueKeys(plan.games);
+  const integrity: ValueIntegrity = {
+    searchStats: allKeys.reduce((s, k) => s + (played.get(k)?.stats?.swallowedErrors ?? 0), 0),
+    dispatchErrors: allKeys.reduce((s, k) => s + (diag.get(k)?.dispatchErrors ?? 0), 0),
+    outcomeThrows: allKeys.reduce((s, k) => s + (diag.get(k)?.outcomeThrows ?? 0), 0),
+    total: allKeys.reduce((s, k) => s + swallowedOfKey(k), 0),
+  };
   const countOf = (arm: string): GamesCount => {
     const keys = uniqueKeys(plan.gamesOfArm(arm));
     return { planned: keys.length, failed: keys.filter((k) => !played.has(k)).length, capped: keys.filter((k) => played.get(k)?.capped === true).length, swallowedErrors: swallowedOfArm(arm) };
@@ -457,7 +501,18 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
       const r = armRow(gamesOf(arm.id, 'select'));
       return { ...(arm.config !== null ? { config: arm.config } : {}), games: r.games, wins: r.wins, failedGames: r.failed, cappedGames: r.capped, medianCoreSeconds: medianOrNull(r.median) };
     };
-    choice = chooseConfiguration(summaryOf(a0), plan.arms.filter((a) => a.kind === 'candidate').map(summaryOf));
+    const decided = chooseConfiguration(summaryOf(a0), plan.arms.filter((a) => a.kind === 'candidate').map(summaryOf));
+    // a game without a record in ANY arm (a worker crash, a timeout) leaves the choice open: the pure rule would exclude a failed
+    // candidate and let a pricier arm win while the cheapest lost a game, and a rerun would then be refused without --force
+    const failedArms = plan.arms.filter((a) => armRow(gamesOf(a.id, 'select')).failed > 0);
+    if (failedArms.length > 0 && decided.kind !== 'insufficient data') {
+      const table: ChoiceRow[] = decided.table.map((r) => {
+        const arm = plan.arms.find((a) => (r.config === null ? a.kind === 'a0' : a.config?.sims === r.config.sims && a.config.opponentTurns === r.config.opponentTurns))!;
+        const n = armRow(gamesOf(arm.id, 'select')).failed;
+        return n === 0 ? { ...r, ...(r.qualifies === true ? { qualifies: false, reason: `not decided: ${r.reason}; the choice is open because another arm has failed games` } : {}) } : { ...r, qualifies: r.config === null ? null : false, reason: `${n} failed game(s) (no record): the choice is open, rerun the same --out` };
+      });
+      choice = { kind: 'insufficient data', message: INSUFFICIENT_MESSAGE, table };
+    } else choice = decided;
     outcome = choice.kind;
     if (choice.kind === 'chosen') {
       const c = choice.chosen;
@@ -466,13 +521,12 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
       summary = `chosen: ${candidateLabel(c)} (win rate ${choice.winRate.toFixed(4)}, median ${choice.medianCoreSeconds} core-seconds)`;
     } else summary = choice.kind === 'none' ? NO_CONFIGURATION_MESSAGE : INSUFFICIENT_MESSAGE;
   } else {
-    const candidateAll = uniqueSorted([plan.gamesOfArm('candidate'), plan.gamesOfArm('a0')]);
     const evidence: ValueEvidence = {
       sv1: { candidate: gamesOf('candidate', 'sv1'), a0: gamesOf('a0', 'sv1'), h2: gamesOf('h2', 'sv1') },
       pass: { candidate: gamesOf('candidate', 'pass'), h2: gamesOf('h2', 'pass') },
       defender: { candidate: gamesOf('candidate', 'def'), h2: gamesOf('h2', 'def') },
       canaries: searchCanaries(),
-      swallowedErrors: uniqueKeys(candidateAll).reduce((s, k) => s + (played.get(k)?.stats?.swallowedErrors ?? 0), 0),
+      swallowedErrors: integrity.total,
     };
     decision = decideValue(evidence, { seed: `${opts.prefix}|value`, resamples: opts.resamples });
     outcome = decision.verdict === 'accepted' ? 'accepted' : decision.verdict === 'rejected' ? 'rejected' : 'insufficient data';
@@ -516,6 +570,7 @@ export async function runValueValidation(opts: ValueValidateOptions, deps: Value
     plan: { totalGames: plan.games.length, perGroup: plan.perGroup, perArm: Object.fromEntries(plan.arms.map((a) => [a.id, plan.gamesOfArm(a.id).length])), estCoreSeconds: estimate.coreSeconds, uncalibratedArms: estimate.uncalibrated },
     canaries: { source: CANARY_SOURCE, scenarios: searchCanaries() },
     loadAverage: { before: loadBefore, after: round2(loadavg()) },
+    integrity,
     arms,
     choice,
     ...(chosen !== undefined ? { chosen } : {}),

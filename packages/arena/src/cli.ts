@@ -43,7 +43,7 @@ import { SEARCH_SEED_PREFIX, buildSearchPlan, formatSearchPlan } from './validat
 import { renderSearchReport } from './validate/search-report';
 import { checkSearchEngine, loadSearchConfig, runSearchValidation, type SearchValidationFile } from './validate/search-run';
 import { VALUE_PHASE_PREFIX, buildValuePlan, formatValuePlan } from './validate/value-plan';
-import { checkValueEngine, checkValueOutDir, loadValueConfig, runValueValidation } from './validate/value-run';
+import { ValueRefusal, checkValueEngine, checkValueOutDir, loadValueConfig, runValueValidation } from './validate/value-run';
 import { renderValidationReport } from './validate/report';
 import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
 import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
@@ -1405,10 +1405,17 @@ async function cmdValidateValue(v: Values, argv: string[], io: CliIo): Promise<n
     diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
   };
   const run = io.hooks?.runValueValidation ?? runValueValidation;
-  const result = await run(
-    { phase, outDir, prefix, workers, maxSteps: VALUE_MAX_STEPS, taskTimeoutMs, record: VALUE_RECORD, resamples: VALUE_RESAMPLES, r3, config, reportPath, force },
-    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
-  );
+  let result: Awaited<ReturnType<typeof runValueValidation>>;
+  try {
+    result = await run(
+      { phase, outDir, prefix, workers, maxSteps: VALUE_MAX_STEPS, taskTimeoutMs, record: VALUE_RECORD, resamples: VALUE_RESAMPLES, r3, config, reportPath, force },
+      { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
+    );
+  } catch (e) {
+    // a refusal of the run (before any game: e.g. a candidate whose spec resolves like A0) is a usage error like the others
+    if (e instanceof ValueRefusal) throw new UsageError(e.message);
+    throw e;
+  }
   for (const a of result.arms) io.stdout.write(`${a.group} ${a.arm}: ${a.games} games, win rate ${a.winRate.toFixed(4)}, core-seconds median ${a.median.toFixed(1)}, p90 ${a.p90.toFixed(1)}\n`);
   io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
   if (result.chosen !== undefined) io.stdout.write(`wrote chosen into ${configPath}\n`);

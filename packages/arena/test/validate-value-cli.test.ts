@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main, USAGE, type CliIo } from '../src/cli';
+import { runValueValidation } from '../src/validate/value-run';
+import { stubPool } from './fixtures/search-world';
 import type { ValueValidateDeps, ValueValidateOptions, ValueValidationFile } from '../src/validate/value-run';
 import { writeModel } from './fixtures/value-validate';
 
@@ -308,6 +310,24 @@ describe('arena validate --mode value: the run is handed over with the options',
     };
     expect(await main(base('select', c), d)).toBe(1);
     expect(d.err).toContain('boom');
+  });
+});
+
+describe('arena validate --mode value: a refusal raised inside the run is exit 2 too', () => {
+  it('[VEX-001] a candidate whose spec resolves like A0, or like the default heuristic2, exits 2 before any pool (the real run function with a stub pool)', async () => {
+    const c = configs();
+    for (const [name, fp, pattern] of [
+      ['like A0', (s: string) => (s.startsWith('mcts2+') ? 'mcts2@1#same' : s), /A0/],
+      ['like the default', (s: string) => (s === 'heuristic2' ? 'heuristic2@2.1#default' : s === 'mcts2+eyJzaW1zIjozMn0' ? 'mcts2@1#a0' : s.startsWith('mcts2+') ? 'heuristic2@2.1#default' : s), /default/],
+    ] as const) {
+      const pool = stubPool(() => ({ winner: 'attacker' }));
+      const d = io();
+      d.hooks!.runValueValidation = (opts, deps) => runValueValidation(opts, { ...deps, runTasks: pool, fingerprint: fp });
+      expect(await main(base('select', c), d), name).toBe(2);
+      expect(d.err, name).toMatch(pattern);
+      expect(pool.log.calls, name).toHaveLength(0);
+      expect(existsSync(OUT()), name).toBe(false);
+    }
   });
 });
 

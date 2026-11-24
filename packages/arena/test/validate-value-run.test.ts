@@ -172,6 +172,7 @@ const SELECT_RATES: Rates = {
   ms: (spec) => (!isValue(spec) ? (spec.startsWith('mcts2+') ? 40_000 : 1000) : ({ '32-1': 30_000, '32-0': 25_000, '16-1': 20_000, '16-0': 10_000, '8-1': 21_000, '8-0': 22_000 } as Record<string, number>)[`${cfgOf(spec).sims}-${cfgOf(spec).opponentTurns}`]!),
 };
 
+const chosen = { sims: 16, opponentTurns: 1 };
 const selectPaths = (): { validation: string; report: string } => ({ validation: join(outDir, 'validation.json'), report: join(root, 'reports', 'select.md') });
 const readConfig = (w: World): Record<string, unknown> => JSON.parse(readFileSync(w.configPath, 'utf8')) as Record<string, unknown>;
 
@@ -290,6 +291,75 @@ describe('the select phase (VEX-004)', () => {
   });
 });
 
+describe('fix round 1: incomplete select data and the engine diagnostics', () => {
+  const isCand = (g: Game, sims: number, ot: number): boolean => isValue(g.attacker) && cfgOf(g.attacker).sims === sims && cfgOf(g.attacker).opponentTurns === ot;
+
+  it('[VEX-004] a failed game of a CANDIDATE (the cheapest one) is "insufficient data": nothing is chosen, the config is untouched, the report names the arm; the rerun plays only that game and chooses the cheapest', async () => {
+    const w = world();
+    const before = readFileSync(w.configPath, 'utf8');
+    const flaky = (on: boolean): Script => script(SELECT_RATES, (g) => (on && isCand(g, 16, 1) && g.scenario === 'sk-s7' && g.seed === 'r4sel-0' && !g.mirror ? { fail: 'crash' } : undefined));
+    const first = await runValueValidation(optionsOf(w, 'select'), depsOf(stubPool(flaky(true))));
+    expect(first.outcome).toBe('insufficient data');
+    expect(first.summary).toBe('insufficient data (rerun the same --out)');
+    expect(first.choice!.kind).toBe('insufficient data');
+    expect(first.chosen).toBeUndefined();
+    expect(readFileSync(w.configPath, 'utf8')).toBe(before);
+    expect(first.failures).toEqual([expect.objectContaining({ arm: 's16o1', group: 'select', reason: 'crash' })]);
+    const text = readFileSync(selectPaths().report, 'utf8');
+    expect(text).toMatch(/insufficient data \(rerun the same --out\)/);
+    expect(text).toMatch(/sims 16, opponentTurns 1[^\n]*1 failed game/);
+    expect(text).not.toMatch(/Chosen configuration/);
+    const pool2 = stubPool(flaky(false));
+    const again = await runValueValidation(optionsOf(w, 'select'), depsOf(pool2, { manifest: { ...manifest, id: 'run-val-2' } }));
+    expect(pool2.log.played).toHaveLength(1);
+    expect(again.outcome).toBe('chosen');
+    expect(again.chosen).toMatchObject({ sims: 16, opponentTurns: 1 });
+    expect(readConfig(w)['chosen']).toMatchObject({ sims: 16, opponentTurns: 1 });
+  });
+
+  it('[VEX-004] a CAPPED game of a candidate stays an exclusion with a reason (deterministic): the next cheapest qualifier is chosen', async () => {
+    const w = world();
+    const file = await runValueValidation(optionsOf(w, 'select'), depsOf(stubPool(script(SELECT_RATES, (g) => (isCand(g, 16, 1) && g.scenario === 'sk-s7' && g.seed === 'r4sel-0' && !g.mirror ? { capped: true } : undefined)))));
+    expect(file.outcome).toBe('chosen');
+    expect(file.chosen).toMatchObject({ sims: 8, opponentTurns: 1 });
+    expect(file.choice!.table.find((r) => r.arm === 'sims 16, opponentTurns 1')!.reason).toMatch(/capped/);
+  });
+
+  it('[VEX-005] the engine diagnostics (dispatchErrors, outcomeThrows) of ANY game of ANY arm are swallowed errors: they are persisted in diagnostics.jsonl, feed VC6, are split from the searchStats in validation.json and the report, and reject', async () => {
+    const w = world({ chosen });
+    const diag = (on: boolean): Script => script(SAME, (g) => (on && g.attacker === 'heuristic2' && g.defender === 'pass' && g.scenario === 'sk-s7' && g.seed === 'r4acc-1' && !g.mirror ? { diag: { dispatchErrors: 2, outcomeThrows: 1 } } : undefined));
+    const file = await runValueValidation(optionsOf(w, 'accept'), depsOf(stubPool(diag(true))));
+    expect(file.decision!.vc6.swallowedErrors).toBe(3);
+    expect(file.decision!.vc6.verdict).toBe('fail');
+    expect(file.outcome).toBe('rejected');
+    expect(file.integrity).toEqual({ searchStats: 0, dispatchErrors: 2, outcomeThrows: 1, total: 3 });
+    const lines = readFileSync(join(outDir, 'diagnostics.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines).toEqual([{ key: expect.any(String), dispatchErrors: 2, outcomeThrows: 1 }]);
+    const text = readFileSync(join(root, 'reports', 'accept.md'), 'utf8');
+    expect(text).toMatch(/searchStats[^\n]*0[^\n]*dispatch[^\n]*2[^\n]*outcome[^\n]*1/i);
+    // a rerun reads them back from the file (the game is not played again)
+    const pool2 = stubPool(diag(false));
+    const again = await runValueValidation(optionsOf(w, 'accept'), depsOf(pool2));
+    expect(pool2.log.played).toHaveLength(0);
+    expect(again.integrity.total).toBe(3);
+    expect(again.outcome).toBe('rejected');
+  });
+
+  it('[VEX-005] searchStats and engine diagnostics add up in the total, and the select phase reports them too', async () => {
+    const w = world({ chosen });
+    const file = await runValueValidation(optionsOf(w, 'accept'), depsOf(stubPool(script(SAME, (g) => (g.scenario === 'lma-8' && g.attacker.startsWith('mcts2+') && !isValue(g.attacker) ? { stats: { swallowedErrors: 1 }, diag: { dispatchErrors: 1, outcomeThrows: 0 } } : undefined)))));
+    expect(file.integrity).toEqual({ searchStats: 20, dispatchErrors: 20, outcomeThrows: 0, total: 40 });
+    expect(file.decision!.vc6.swallowedErrors).toBe(40);
+    rmSync(root, { recursive: true, force: true });
+    root = mkdtempSync(join(tmpdir(), 'value-run-'));
+    outDir = join(root, 'out');
+    const sel = await runValueValidation(optionsOf(world(), 'select'), depsOf(stubPool(script(SELECT_RATES, (g) => (g.scenario === 'sk-s7' && g.seed === 'r4sel-0' ? { diag: { dispatchErrors: 0, outcomeThrows: 1 } } : undefined)))));
+    expect(sel.integrity.outcomeThrows).toBeGreaterThan(0);
+    expect(sel.integrity.total).toBe(sel.integrity.outcomeThrows);
+    expect(readFileSync(selectPaths().report, 'utf8')).toMatch(/outcomeThrows|outcome throws/i);
+  });
+});
+
 describe('refusals before any game (the run function)', () => {
   const attempts: [string, (w: World) => { o?: Partial<ValueValidateOptions>; d?: Partial<ValueValidateDeps> }, RegExp][] = [
     ['select with r4acc', () => ({ o: { prefix: 'r4acc' } }), /accept phase/],
@@ -341,7 +411,6 @@ describe('refusals before any game (the run function)', () => {
 });
 
 describe('the accept phase (VEX-005, VEX-006)', () => {
-  const chosen = { sims: 16, opponentTurns: 1 };
   const accept = (rates: Rates, over: (g: Game) => Play | undefined = () => undefined, options: Partial<ValueValidateOptions> = {}): Promise<{ file: ValueValidationFile; pool: ReturnType<typeof stubPool>; w: World }> => {
     const w = world({ chosen });
     const pool = stubPool(script(rates, over));
