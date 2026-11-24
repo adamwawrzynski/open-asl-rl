@@ -119,8 +119,8 @@ log-loss and the AUC on train and validation per scenario.
 - **THEN** the choice is the one with the lowest validation log-loss, and a test split that is not provided does not change the result
 
 ### Requirement: VAL-006 — `mcts2` value option
-`Mcts2Config` SHALL accept an optional `value` (a model, or a model hash resolved by the host); the arena spec `mcts2+<base64url JSON>`
-SHALL accept the model path or hash. When `value` is absent play SHALL be bit-identical to the `mcts2` of R3 (same decisions, same
+`Mcts2Config` SHALL accept an optional `value` (a loaded model); the arena spec `mcts2+<base64url JSON>`
+SHALL accept the path of a model JSON file as `value` (the model hash is part of the bot's description and of its parameter hash). When `value` is absent play SHALL be bit-identical to the `mcts2` of R3 (same decisions, same
 search statistics). When present, every rollout SHALL be valued by `evaluateLearned` for the bot's seat in place of `evaluate`;
 `opponentTurns` SHALL then be allowed to be 0 for a search of one own Player Turn (`depthTurns` 1; the rollout ends at the end of the own
 segment; 0 with `depthTurns` 2 is rejected at construction, as a second level needs an opponent turn between the segments); without `value` the validation of
@@ -152,13 +152,13 @@ R3's requirements are not yet canonical (change `search-bots-r3` is pending), so
 exactly which clauses it amends, and at its archive these amendments SHALL be applied as MODIFIED requirements against the canonical R3
 specs (R3 is archived first). The amendments are: (a) SRC-005: the rollout value is `evaluate` of EVL-001 unless the configuration has a
 `value`, in which case it is `evaluateLearned` (VAL-002); (b) SEA-001 and SRC-008: `value` is a known key of the `mcts2` configuration (a
-model path or a model hash), absent by default, and every other key is still rejected as unknown; (c) SRC-007: `describe()` of an
+model file path in an arena spec, a loaded model in the bot's configuration), absent by default, and every other key is still rejected as unknown; (c) SRC-007: `describe()` of an
 `mcts2` with a `value` SHALL list the model hash and schema, and the parameter hash of that bot SHALL include the model hash; a bot
 without `value` has the same `describe()` and parameter hash as in R3; (d) SRC-005: `opponentTurns` 0 is allowed when `value` is set
 (VAL-006). Nothing else of R3's requirements is changed.
 
 #### Scenario: Spec with a value key
-- **WHEN** a spec `mcts2+<base64url {"value": "<model hash or path>"}>` is resolved
+- **WHEN** a spec `mcts2+<base64url {"value": "<model file path>"}>` is resolved
 - **THEN** it resolves to an `mcts2` with that model, while a spec with any other unknown key is still rejected naming the key
 
 #### Scenario: Hashes without value
