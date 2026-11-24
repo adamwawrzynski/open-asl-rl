@@ -1,7 +1,7 @@
 import type { RunRef } from './provenance';
 import { DEFAULT_BOOTSTRAP_SEED, DEFAULT_RIDGE, bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
 import type { BotSpec, LosMode, RecordSummary } from './record';
-import { MIN_ROLE_SCENARIOS, groupKey, relativeToPass, roleKey, roleRatings, roleStatistic, type PlayedFn } from './roleRating';
+import { MIN_ROLE_SCENARIOS, NO_PASS_BASELINE, groupKey, relativeToPass, roleKey, roleRatings, roleStatistic, type PlayedFn } from './roleRating';
 import { R1_SCENARIOS } from './tasks';
 
 /** Head-to-head result of one (scenario, bot A on side A, bot B on side B) pairing; A is the alphabetically first bot key. */
@@ -908,6 +908,21 @@ function relativeGroupTable(d: LeaderboardData): Block {
   };
 }
 
+/** The anchor sentence of the role setup: what is relative to pass depends on whether the leaderboards were built and on which groups have a pass rating. */
+function anchorSetupText(d: LeaderboardData): string {
+  const anchor = `Anchor: ${d.anchor ?? DASH}; `;
+  if (!d.roles.built) {
+    return `${anchor}no pass baseline exists, so no role leaderboards were built (the reason is given above) and the per-(scenario, side) table keeps raw ratings.`;
+  }
+  if (d.relativeGroups.some((g) => g.note === NO_PASS_BASELINE)) {
+    return (
+      `${anchor}the role leaderboards and the relative table are relative to pass, which is 1000 in both leaderboards and in every group where it is rated; ` +
+      `groups without a pass rating keep raw ratings (marked ${NO_PASS_BASELINE}).`
+    );
+  }
+  return `${anchor}the role leaderboards and the relative table are relative to pass, which is 1000 in every group and in both leaderboards.`;
+}
+
 /** The attack and defence leaderboards, the relative-to-pass table and the setup lines; directly after the per-(scenario, side) table. */
 function roleBlocks(d: LeaderboardData): Block[] {
   const out: Block[] = [];
@@ -924,7 +939,7 @@ function roleBlocks(d: LeaderboardData): Block[] {
   const { minScenarios, attackerDefinition } = d.roles;
   out.push(
     { kind: 'heading', text: 'Role leaderboards setup' },
-    { kind: 'para', text: `Anchor: ${d.anchor ?? DASH}; the role leaderboards and the relative table are relative to pass, which is 1000 in every group and in both leaderboards.` },
+    { kind: 'para', text: anchorSetupText(d) },
     { kind: 'para', text: `Role definition: the attacker of a scenario is the side returned by attackerOfScenario. ${attackerDefinition}` },
     {
       kind: 'para',

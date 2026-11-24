@@ -35,6 +35,13 @@ function mdTable(md: string, title: string): { head: string[]; rows: string[][] 
   return { head: cells(table[0] as string), rows: table.slice(2).map(cells) };
 }
 
+/** The part of a rendered report from the heading of the role setup section on (Markdown or HTML). */
+function setupOf(out: string): string {
+  const at = Math.max(out.indexOf('## Role leaderboards setup'), out.indexOf('<h2>Role leaderboards setup</h2>'));
+  expect(at, 'setup heading').toBeGreaterThanOrEqual(0);
+  return out.slice(at);
+}
+
 const ROLE_HEAD = ['Bot', 'Name', 'Elo vs pass', 'Elo 95% CI', 'Elo range, prior x0.25 to x4', 'Scenarios', 'Note'];
 const REL_HEAD = ['Scenario', 'Bot', 'Side', 'Elo vs pass', 'Elo 95% CI', 'Note'];
 const DASH = '—';
@@ -47,8 +54,7 @@ describe('role leaderboards in the report', () => {
     expect(mdTable(md, 'Defence leaderboard').head).toEqual(ROLE_HEAD);
     expect(mdTable(md, 'Per-(scenario, side) ratings relative to pass').head).toEqual(REL_HEAD);
     expect(md).toContain('## Role leaderboards setup');
-    expect(md).toContain('Anchor');
-    expect(md).toContain('pass');
+    expect(setupOf(md)).toContain('Anchor: pass; the role leaderboards and the relative table are relative to pass');
     expect(md).toContain('attackerOfScenario');
     expect(md).toContain('first victory condition that names a side');
     expect(md).toMatch(/at least 3 scenarios/);
@@ -71,6 +77,7 @@ describe('role leaderboards in the report', () => {
     for (const h of ['Attack leaderboard', 'Defence leaderboard', 'Per-(scenario, side) ratings relative to pass', 'Role leaderboards setup']) {
       expect(html).toContain(`<h2>${h}</h2>`);
     }
+    expect(setupOf(html)).toContain('<p>Anchor: pass; the role leaderboards and the relative table are relative to pass');
     expect(html).toContain('<th>Elo vs pass</th>');
     expect(html).toContain('<th>Elo range, prior x0.25 to x4</th>');
     expect(html).toContain('attackerOfScenario');
@@ -205,5 +212,30 @@ describe('role leaderboards in the report', () => {
     expect(md).toContain('## Role leaderboards setup');
     expect(md).toContain('attackerOfScenario');
     expect(md.split('\n')).toContain(d.roles.reason);
+  });
+
+  it('RBL-002 RBL-003 the setup says pass is 1000 in every group and both leaderboards only when that is true', () => {
+    const built = build(records());
+    const partial = build([...records(), ...roundRobin('sk-d', ['random', 'mid', 'top'])]);
+    const none = build(['sk-a', 'sk-b', 'sk-c'].flatMap((c) => roundRobin(c, ['random', 'mid', 'top'])));
+    expect(built.roles.built && built.relativeGroups.every((g) => g.note === null)).toBe(true);
+    expect(partial.roles.built && partial.relativeGroups.some((g) => g.note === 'no pass baseline')).toBe(true);
+    expect(none.roles.built).toBe(false);
+    const EVERY = 'which is 1000 in every group and in both leaderboards';
+    for (const render of [renderMarkdown, renderHtml]) {
+      const full = setupOf(render(built));
+      expect(full).toContain(`relative to pass, ${EVERY}.`);
+      expect(full).not.toContain('raw ratings');
+
+      const some = setupOf(render(partial));
+      expect(some).toContain('which is 1000 in both leaderboards and in every group where it is rated');
+      expect(some).toContain('groups without a pass rating keep raw ratings (marked no pass baseline)');
+      expect(some).not.toContain(EVERY);
+
+      const unbuilt = setupOf(render(none));
+      expect(unbuilt).toContain('Anchor: random; no pass baseline exists, so no role leaderboards were built (the reason is given above)');
+      expect(unbuilt).toContain('keeps raw ratings');
+      expect(unbuilt).not.toContain('which is 1000');
+    }
   });
 });
