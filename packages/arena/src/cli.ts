@@ -583,6 +583,12 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
     'allow-mixed': { type: 'boolean' },
     mlflow: { type: 'boolean' },
   });
+  // First of all, so that nothing a bad invocation names (a bot spec that loads a model file) is touched before the refusal.
+  try {
+    assertPrefixOwnedBy(optional(v, 'seed-prefix') ?? DEFAULTS.seedPrefix, 'run'); // r4trn is this command's; r4sel and r4acc belong to the value validation (VEX-001)
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
   const bots = resolveBots(required(v, 'bots'));
   const scenarioSpec = required(v, 'scenarios');
   const scenarios = resolveScenarios(scenarioSpec);
@@ -594,11 +600,6 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   const maxSteps = positiveInt(v, 'max-steps', DEFAULTS.maxSteps);
   const seedPrefix = optional(v, 'seed-prefix') ?? DEFAULTS.seedPrefix;
   if (seedPrefix.length === 0) throw new UsageError('--seed-prefix must not be empty');
-  try {
-    assertPrefixOwnedBy(seedPrefix, 'run'); // r4trn is this command's; r4sel and r4acc belong to the value validation (VEX-001)
-  } catch (e) {
-    throw new UsageError((e as Error).message);
-  }
   const anchor = optional(v, 'anchor');
   const allowMixed = v['allow-mixed'] === true;
   const envUri = env['MLFLOW_TRACKING_URI'];
@@ -893,6 +894,11 @@ async function cmdTuneCalibrate(argv: string[], io: CliIo): Promise<number> {
   const repeats = positiveInt(v, 'repeats', 5);
   const seedTag = optional(v, 'seed-tag') ?? 'cal';
   if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(seedTag)) throw new UsageError(`--seed-tag must be letters, digits and underscores, starting with a letter, got "${seedTag}"`);
+  try {
+    assertPrefixOwnedBy(seedTag, 'tune-calibrate'); // the seeds are <tag><k>-g...: the R4 prefixes belong to other commands (VEX-001)
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
   const workers = optional(v, 'workers') === undefined ? undefined : positiveInt(v, 'workers', 1);
   const gamesArg = optional(v, 'games');
   const games = gamesArg === undefined ? undefined : gamesArg.split(',').map((g) => {

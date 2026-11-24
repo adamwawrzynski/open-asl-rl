@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { main, type CliIo } from '../src/cli';
 import { PREFIX_COMMANDS, R4_PREFIX_OWNERS, assertPrefixOwnedBy, type PrefixCommand } from '../src/seedPrefixes';
-import { loadConfig } from '../src/tune/config';
+import { runCalibration } from '../src/tune/calibrateRun';
+import { defaultEvalConfig, loadConfig } from '../src/tune/config';
+import { loadSpace } from '../src/tune/space';
 import { assertSeedPrefix } from '../src/validate/plan';
 import { assertFixesSeedPrefix } from '../src/validate/fixes-plan';
 import { assertSearchSeedPrefix } from '../src/validate/search-plan';
@@ -102,17 +104,56 @@ describe('the guards of the existing commands', () => {
   });
 });
 
+describe('the calibration runner (tune-calibrate) builds its seeds from the tag', () => {
+  const space = loadSpace({ genes: [{ name: 'wPathExposure', lo: 0, hi: 2, scale: 'linear' }], fixed: {} });
+  const RUN = { id: 'run-1', command: 'pnpm arena tune-calibrate', startedAt: '2026-01-01T00:00:00.000Z', git: { commit: 'abc', branch: 'b', dirty: false, diffHash: null }, engineCommit: 'def' };
+
+  it('[VEX-001] runCalibration refuses an R4 tag before it evaluates or writes anything (a stub evaluator: no game is played)', async () => {
+    for (const seedTag of R4) {
+      const calls: string[] = [];
+      const out = join(dir, `cal-${seedTag}`);
+      const evaluate = async (_o: unknown, gen: number, cfg: ReturnType<typeof defaultEvalConfig>): Promise<never> => {
+        calls.push(cfg.seedPrefix(gen));
+        throw new Error('the stub evaluator must not be reached');
+      };
+      await expect(
+        runCalibration({ space, config: { ...defaultEvalConfig(), train: ['sk-s7'] }, outDir: out, repeats: 1, seedTag }, { evaluate, coreSeconds: () => 1, now: () => 0, run: RUN }),
+        seedTag,
+      ).rejects.toThrow(/reserved/);
+      expect(calls, seedTag).toEqual([]);
+      expect(existsSync(out), seedTag).toBe(false);
+    }
+  });
+});
+
 describe('the command line: refused with a usage error before any game, any pool and any write', () => {
   const runArgs = (prefix: string): string[] => ['run', '--bots', 'pass,heuristic2', '--scenarios', 'sk-s7', '--games', '2', '--out', join(dir, 'out'), '--seed-prefix', prefix];
 
-  it('[VEX-001] arena run refuses r4sel and r4acc (exit 2, nothing written)', async () => {
+  it('[VEX-001] arena run refuses r4sel and r4acc (exit 2, nothing written); the bots are a missing model, so that a missing guard fails on another message and can never reach the task expansion', async () => {
+    const spec = `mcts2+${Buffer.from(JSON.stringify({ value: join(dir, 'missing-model.json') }), 'utf8').toString('base64url')}`;
     for (const prefix of ['r4sel', 'r4acc', 'r4sel2']) {
       const c = io();
-      expect(await main(runArgs(prefix), c), prefix).toBe(2);
-      expect(c.err, prefix).toMatch(new RegExp(prefix.slice(0, 5)));
-      expect(c.err, prefix).toMatch(/validate --mode value|reserved|belongs/);
+      const args = ['run', '--bots', `pass,${spec}`, '--scenarios', 'sk-s7', '--games', '2', '--out', join(dir, 'out'), '--seed-prefix', prefix];
+      expect(await main(args, c), prefix).toBe(2);
+      expect(c.err, prefix).toMatch(/reserved/);
+      expect(c.err, prefix).toContain(prefix);
+      expect(c.err, prefix).not.toContain('missing-model');
       expect(existsSync(join(dir, 'out')), prefix).toBe(false);
     }
+  });
+
+  it('[VEX-001] arena tune-calibrate refuses an R4 --seed-tag (exit 2, nothing written); the inputs do not exist, so that a missing guard fails on another message and nothing can be played', async () => {
+    for (const tag of [...R4, 'r4sel2']) {
+      const c = io();
+      const args = ['tune-calibrate', '--space', join(dir, 'no-space.json'), '--config', join(dir, 'no-config.json'), '--out', join(dir, 'cal-out'), '--seed-tag', tag];
+      expect(await main(args, c), tag).toBe(2);
+      expect(c.err, tag).toMatch(/reserved/);
+      expect(c.err, tag).toContain(tag);
+      expect(existsSync(join(dir, 'cal-out')), tag).toBe(false);
+    }
+    const c = io();
+    expect(await main(['tune-calibrate', '--space', join(dir, 'no-space.json'), '--config', join(dir, 'no-config.json'), '--out', join(dir, 'cal-out'), '--seed-tag', 'cal'], c)).toBe(2);
+    expect(c.err).not.toMatch(/reserved/); // the ordinary tag passes the guard and fails on the missing inputs
   });
 
   it('[VEX-001] arena run accepts r4trn: the guard lets it through (the run then stops at a bad model path, still before any pool)', async () => {
