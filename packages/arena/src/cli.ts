@@ -483,6 +483,12 @@ function warnDamaged(io: CliIo, damaged: DirRecords['damaged']): void {
   for (const d of damaged) io.stderr.write(`warning: ${d.file} has ${d.members} damaged part(s); the intact records were read\n`);
 }
 
+/** The attacking side of an engine scenario, as `matrix-report` reads it; undefined for a scenario the engine cannot load. */
+function engineAttackerOf(scenarioId: string): string | undefined {
+  const sc = scenarioById(scenarioId);
+  return sc ? attackerOfScenario(sc) : undefined;
+}
+
 function writeLeaderboard(records: RecordSummary[], outDir: string, opts: LeaderboardOptions): LeaderboardData {
   const data = buildLeaderboard(records, opts);
   mkdirSync(outDir, { recursive: true });
@@ -717,7 +723,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   warnDamaged(io, damaged);
   let data: LeaderboardData | null = null;
   try {
-    const opts: LeaderboardOptions = {};
+    const opts: LeaderboardOptions = { attackerOf: engineAttackerOf };
     if (anchor !== undefined) opts.anchor = anchor;
     if (allowMixed) opts.allowMixed = true;
     data = writeLeaderboard(records, outDir, opts);
@@ -1252,7 +1258,7 @@ async function cmdReport(argv: string[], io: CliIo): Promise<number> {
   });
   const inDir = resolve(required(v, 'in'));
   const outDir = resolve(optional(v, 'out') ?? inDir);
-  const opts: LeaderboardOptions = {};
+  const opts: LeaderboardOptions = { attackerOf: engineAttackerOf };
   if (v['allow-mixed'] === true) opts.allowMixed = true;
   const anchor = optional(v, 'anchor');
   if (anchor !== undefined) opts.anchor = anchor;
@@ -1536,7 +1542,7 @@ function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo, served?:
   const { records, damaged } = readDir(dir);
   warnDamaged(io, damaged);
   if (records.length === 0) throw new Error(`no records in ${dir}`);
-  const opts: LeaderboardOptions = {};
+  const opts: LeaderboardOptions = { attackerOf: engineAttackerOf };
   if (v['allow-mixed'] === true) opts.allowMixed = true;
   const anchor = optional(v, 'anchor');
   if (anchor !== undefined) opts.anchor = anchor;
