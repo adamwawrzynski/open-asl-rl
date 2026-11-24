@@ -42,6 +42,8 @@ import { runFixesValidation, type FixesValidationFile } from './validate/fixes-r
 import { SEARCH_SEED_PREFIX, buildSearchPlan, formatSearchPlan } from './validate/search-plan';
 import { renderSearchReport } from './validate/search-report';
 import { checkSearchEngine, loadSearchConfig, runSearchValidation, type SearchValidationFile } from './validate/search-run';
+import { VALUE_PHASE_PREFIX, buildValuePlan, formatValuePlan } from './validate/value-plan';
+import { checkValueEngine, checkValueOutDir, loadValueConfig, runValueValidation } from './validate/value-run';
 import { renderValidationReport } from './validate/report';
 import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
 import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
@@ -60,6 +62,8 @@ export interface CliIo {
    */
   hooks?: {
     runSearchValidation?: typeof runSearchValidation;
+    /** The same for `arena validate --mode value`. */
+    runValueValidation?: typeof runValueValidation;
     engine?: () => { commit: string | null; dirty: boolean };
   };
 }
@@ -357,6 +361,35 @@ Commands:
       report default <out>/exploratory-curve.md). Writes <out>/validation.json, the game records, run.json, diffs/ and the
       markdown report (--report, default /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r3-validation.md).
       Running again with the same --out plays only the missing games.
+
+  arena validate --mode value --phase select|accept --out <dir> [--config experiments/r4-value.json] [--r3-config experiments/r3-search.json]
+             [--workers 5] [--timeout-ms 1800000] [--seed-prefix r4sel|r4acc] [--report <file>] [--force]
+  arena validate --mode value --phase <select|accept> --plan-only --out <dir> ...   prints the plan (arms with their specs, games per arm and group, the estimated core-seconds from the R3 calibration p90, "not calibrated" for an arm the calibration does not cover); plays nothing and writes nothing
+      The validation of the learned state value (VEX-001, VEX-004, VEX-005, VEX-006): mcts2 with the trained model against R3's
+      mcts2 (A0) and the default heuristic2, in two phases that share nothing. The primary budget P (4, 8, 16 or 32) and the
+      engine pin come from --r3-config (R3's committed experiment config; a missing, partial or "search not affordable" one is
+      refused); --config is R4's experiments/r4-value.json with modelPath (relative to the RL repo root), modelHash (the model must
+      load and have that hash) and enginePin (it must equal R3's pin and the engine checkout, which must be clean: engine pin
+      mismatch is refused, there is no override). Every game is played in the grid LOS mode with --max-steps 3000 and a per-game
+      watchdog --timeout-ms (a limit of 300000 or less is refused; default 1800000), on the same seeds for every arm.
+      --phase select (seeds r4sel-0 .. 7, plain and mirrored): A0 and every candidate of the grid (sims in P, P/2, P/4 with at
+      least 4, opponentTurns 1 and 0) as attacker vs the default H2 defender in the 14 search scenarios, 224 games per arm. The
+      cheapest candidate (lowest median core-seconds) whose win rate is not more than 0.03 below A0's is chosen: it is written as
+      "chosen" into --config after the report (an existing "chosen" is refused unless --force), exit code 0.
+      "no configuration chosen" (the change stops) and "insufficient data (rerun the same --out)" are exit code 1. Report default
+      /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r4-selection.md.
+      --phase accept (seeds r4acc-0 .. 21, needs "chosen" in --config, else run the select phase first): SV1 attacker vs the
+      default H2 defender (44 games per scenario, 616 per arm: the candidate, A0 and the default H2 attacker), PASS attacker vs
+      pass (28 per scenario, 392: the candidate and the default H2 attacker), DEF defender vs the default H2 attacker (392: the
+      candidate and the default H2 defender). Checks VC1 to VC6 of VEX-005 with paired intervals bootstrapped over (scenario, seed)
+      clusters; the report states the verdict first (accepted: the full spec, the model hash and the parameter hash; otherwise "no
+      accepted improvement" with the numbers) and the gain over the default H2 attacker for the delivery rule (VEX-006). Exit
+      code 0 for accepted, 1 for "no accepted improvement" and for "insufficient data (rerun the same --out)". Report default
+      /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r4-validation.md.
+      Seed prefixes: select accepts r4sel* only and accept r4acc* only (every other prefix, the other phase's included, is
+      refused, and the other modes refuse both); an --out that holds the other phase's results is refused. Writes
+      <out>/validation.json, the game records, run.json, diffs/ and the markdown report. Running again with the same --out plays
+      only the missing games. Every refusal is exit code 2 before any game is played and before anything is written.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -1017,11 +1050,18 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     config: { type: 'string' },
     'plan-only': { type: 'boolean' },
     'exploratory-only': { type: 'boolean' },
+    phase: { type: 'string' },
+    'r3-config': { type: 'string' },
+    force: { type: 'boolean' },
   });
-  const mode = oneOf(v, 'mode', ['attacker', 'fixes', 'search'], 'attacker');
+  const mode = oneOf(v, 'mode', ['attacker', 'fixes', 'search', 'value'], 'attacker');
+  if (mode === 'value') return cmdValidateValue(v, argv, io);
+  for (const name of ['phase', 'r3-config', 'force']) {
+    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode value (the validation of the learned state value, VEX-001)`);
+  }
   if (mode === 'search') return cmdValidateSearch(v, argv, io);
   for (const name of ['config', 'plan-only', 'exploratory-only']) {
-    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode search (the validation of the search bot, SEA-004)`);
+    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode search (the validation of the search bot, SEA-004) and --mode value`);
   }
   if (mode === 'fixes') return cmdValidateFixes(v, argv, io);
   if (optional(v, 'engine-pin') !== undefined) throw new UsageError('--engine-pin belongs to --mode fixes (the Stage A validation is pinned by the campaign run.json)');
@@ -1287,6 +1327,93 @@ async function cmdValidateSearch(v: Values, argv: string[], io: CliIo): Promise<
   io.stdout.write(`${result.summary}\nwrote ${join(outDir, exploratoryOnly ? 'validation-exploratory.json' : 'validation.json')} and ${reportPath}\n`);
   // "insufficient data" is an open result, not a verdict: exit 1 so that a script reruns the same --out; every verdict is exit 0
   return result.decision?.outcome === 'insufficient data' ? 1 : 0;
+}
+
+/** Where the reports of the value validation go by default: the controller's experiments directory (the `open-asl` repository next to this one). */
+const VALUE_REPORT_DEFAULTS = {
+  select: '/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r4-selection.md',
+  accept: '/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r4-validation.md',
+} as const;
+/** The play settings of the value validation (VEX-001): not options. */
+const VALUE_MAX_STEPS = 3000;
+const VALUE_RECORD: RecordMode = 'actions';
+const VALUE_RESAMPLES = 2000;
+
+/**
+ * `arena validate --mode value` (VEX-001, VEX-004, VEX-005, VEX-006): the select phase (the configuration choice on `r4sel`
+ * seeds) and the accept phase (the acceptance on `r4acc` seeds) of the learned state value. `v` holds the parsed options of
+ * `arena validate`; the options of the other validations do not apply. Every refusal (phase, configs, model hash, engine pin,
+ * seed prefix, watchdog, `chosen`, the output directory of the other phase) is a usage error raised before the run is handed
+ * over, so no pool starts and nothing is written.
+ */
+async function cmdValidateValue(v: Values, argv: string[], io: CliIo): Promise<number> {
+  for (const name of ['candidates', 'space', 'canaries', 'canary-from', 'canary-mirrored', 'campaign-run', 'top', 'engine-pin', 'plan', 'record', 'max-steps', 'resamples', 'exploratory-only', 'report-only']) {
+    if (v[name] !== undefined) throw new UsageError(`--${name} does not apply to --mode value: the engine pin is the recorded one of experiments/r4-value.json (equal to R3's), the games are played with --max-steps ${VALUE_MAX_STEPS} and the ${VALUE_RECORD} records, and there are no campaign vectors`);
+  }
+  if (v['phase'] === undefined) throw new UsageError('--phase is required: select or accept');
+  const phase = oneOf(v, 'phase', ['select', 'accept'], 'select');
+  const outDir = resolve(required(v, 'out'));
+  const workers = positiveInt(v, 'workers', 5);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 1_800_000);
+  if (taskTimeoutMs <= MIN_TIMEOUT_MS) throw new UsageError(`--timeout-ms ${taskTimeoutMs} must be above ${MIN_TIMEOUT_MS}: a watchdog at or below the 300 core-second line of the calibration would censor a slow game (a limit of 300000 or less is refused)`);
+  const prefix = optional(v, 'seed-prefix') ?? VALUE_PHASE_PREFIX[phase];
+  const reportPath = resolve(optional(v, 'report') ?? VALUE_REPORT_DEFAULTS[phase]);
+  const planOnly = v['plan-only'] === true;
+  const force = v['force'] === true;
+  const configPath = resolve(optional(v, 'config') ?? VALUE_DEFAULT_CONFIG);
+  const r3Path = resolve(optional(v, 'r3-config') ?? SEARCH_CONFIG_DEFAULT);
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+
+  let r3: ReturnType<typeof loadSearchConfig>;
+  let config: ReturnType<typeof loadValueConfig>;
+  let plan: ReturnType<typeof buildValuePlan>;
+  try {
+    r3 = loadSearchConfig(r3Path);
+    config = loadValueConfig(configPath, { r3, phase });
+    plan = buildValuePlan({ phase, prefix, primaryBudget: r3.primaryBudget, modelPath: config.modelFile, ...(phase === 'accept' ? { chosen: config.chosen! } : {}) });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const planText = formatValuePlan(plan, workers, r3.p90CoreSecondsPerGame);
+  if (planOnly) {
+    io.stdout.write(planText);
+    return 0;
+  }
+  if (phase === 'select' && config.chosenPresent && !force) {
+    throw new UsageError(`${configPath} already has a chosen configuration (the select phase froze it before the acceptance): pass --force to choose again`);
+  }
+  io.stderr.write(planText);
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
+  try {
+    checkValueEngine({ commit: engineGit.commit, dirty: engineGit.dirty }, config.enginePin);
+    checkValueOutDir(outDir, { phase, engineCommit: engineGit.commit, maxSteps: VALUE_MAX_STEPS, record: VALUE_RECORD });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { mode: 'value', phase, seedPrefix: prefix, record: VALUE_RECORD, maxSteps: VALUE_MAX_STEPS, taskTimeoutMs, workers, primaryBudget: r3.primaryBudget, config: configPath, r3Config: r3Path },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const run = io.hooks?.runValueValidation ?? runValueValidation;
+  const result = await run(
+    { phase, outDir, prefix, workers, maxSteps: VALUE_MAX_STEPS, taskTimeoutMs, record: VALUE_RECORD, resamples: VALUE_RESAMPLES, r3, config, reportPath, force },
+    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
+  );
+  for (const a of result.arms) io.stdout.write(`${a.group} ${a.arm}: ${a.games} games, win rate ${a.winRate.toFixed(4)}, core-seconds median ${a.median.toFixed(1)}, p90 ${a.p90.toFixed(1)}\n`);
+  io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
+  if (result.chosen !== undefined) io.stdout.write(`wrote chosen into ${configPath}\n`);
+  // a choice and an acceptance are exit 0; no configuration, no accepted improvement and insufficient data are exit 1 (the change stops, or a script reruns the same --out)
+  return result.outcome === 'chosen' || result.outcome === 'accepted' ? 0 : 1;
 }
 
 async function cmdReport(argv: string[], io: CliIo): Promise<number> {
