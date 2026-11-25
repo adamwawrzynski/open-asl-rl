@@ -245,3 +245,7 @@ def test_IMP001_normalization_is_applied_to_the_raw_inputs():
     m2 = make_model()
     m2.load_state_dict({k: v for k, v in m.state_dict().items() if "norm" not in k}, strict=False)
     assert torch.allclose(m2(((context - mean_c) / std_c), types, ((numeric - mean_k) / std_k), mask)[mask], shifted[mask], atol=1e-6)
+
+
+def test_IMP001_the_dataclass_defaults_equal_the_defaults_of_from_dict():
+    assert Config() == Config.from_dict({})

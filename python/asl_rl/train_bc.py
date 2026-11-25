@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import platform
 import random
 import subprocess
@@ -41,6 +42,10 @@ from asl_rl.model import MAX_WEIGHTS, STD_FLOOR, CandidateScorer, Config, Config
 STD_FLOOR_F32: np.float32 = np.float32(STD_FLOOR)
 if float(STD_FLOOR_F32) < STD_FLOOR:
     STD_FLOOR_F32 = np.nextafter(STD_FLOOR_F32, np.float32(np.inf))
+
+
+# Equal logits are ordered by candidate index (`stable` argsort), as the bot breaks ties (the lowest index of the legal list): the gate of IME-002 must use the same convention
+TIE_BREAK = "lowest candidate index"
 
 
 class Refused(Exception):
@@ -189,7 +194,15 @@ def fit(model: CandidateScorer, train: Data, val: Data, config: Config) -> dict[
             opt.step()
             total += float(loss.detach()) * chosen.shape[0]
         train_curve.append(total / len(train))
+        if not math.isfinite(train_curve[-1]):
+            raise Refused(
+                f"training diverged: the train loss is {train_curve[-1]} in epoch {epoch} (lr {config.lr}, seed {config.seed}); lower the learning rate"
+            )
         v = float(validation_loss(model, val))
+        if not math.isfinite(v):
+            raise Refused(
+                f"training diverged: the validation loss is {v} in epoch {epoch} (lr {config.lr}, seed {config.seed}); lower the learning rate"
+            )
         val_curve.append(v)
         if v < best_loss:
             best_loss, best_epoch = v, epoch
@@ -300,7 +313,7 @@ def trainer_commit() -> str:
 
 
 def libraries() -> dict[str, str]:
-    return {"python": platform.python_version(), "torch": torch.__version__, "numpy": np.__version__}
+    return {"python": platform.python_version(), "torch": str(torch.__version__), "numpy": np.__version__}
 
 
 def _canonical(x: Any) -> str:
@@ -369,6 +382,7 @@ def train(dataset_dir: str | Path, raw_config: dict[str, Any], out_dir: str | Pa
             "trainerCommit": provenance["trainerCommit"],
             "weightCount": weight_count,
             "testSplitRead": False,
+            "tieBreak": TIE_BREAK,
             "bestEpoch": curves["bestEpoch"],
             "epochsRun": curves["epochsRun"],
             "stoppedEarly": curves["stoppedEarly"],
@@ -380,7 +394,7 @@ def train(dataset_dir: str | Path, raw_config: dict[str, Any], out_dir: str | Pa
         if config.use_context:
             _dump(out / "model.json", export_model(model, manifest, provenance))
         else:
-            torch.save({"config": provenance["config"], "state_dict": model.state_dict()}, out / "baseline.pt")
+            torch.save({"config": provenance["config"], "state_dict": model.state_dict(), "provenance": provenance}, out / "baseline.pt")
         _dump(out / "report.json", report)
         _dump(out / "config.json", provenance["config"], indent=2)
         return report

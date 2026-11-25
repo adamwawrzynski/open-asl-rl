@@ -20,6 +20,15 @@ context-free baseline of IME-002: no `model.json` (it is never a bot model), the
 Configuration keys (all optional; unknown keys are refused): `contextHidden` [64, 32], `candidateHidden` [64, 32], `headHidden` [64] (may be `[]`),
 `embeddingDim` 8, `lr` 0.001, `batchSize` 64, `maxEpochs` 50, `patience` 5, `weightDecay` 0.0 (AdamW), `seed` 0, `useContext` true.
 
+Ties: equal logits are ordered by the LOWEST candidate index (the bot breaks ties the same way, the lowest index of the legal list), so a model with constant
+logits scores top-1 = the share of decisions whose chosen index is 0. `report.json` states it (`"tieBreak": "lowest candidate index"`); the gate (IME-002, task
+6.3) must use the same convention for the model and for every baseline. A run whose train or validation loss becomes non-finite is refused (`training diverged
+... in epoch N`, exit 2) and writes nothing. `baseline.pt` holds `config`, `state_dict` and `provenance` (dataset hash, trainer commit, libraries) and loads with
+`torch.load(..., weights_only=True)`.
+
+GPU: `torch.use_deterministic_algorithms(True)` on CUDA also needs the environment variable `CUBLAS_WORKSPACE_CONFIG=:4096:8` (or `:16:8`) set before the run;
+the trainer does not set it and only the CPU path is tested.
+
 The Node check of the export (`tests/test_train_bc.py`, the real `loadImitationModel` of the fork through its `tsx`) runs when the fork checkout is found
 (default: the sibling `open-asl` worktree, or `ASL_FORK_DIR`) and is skipped otherwise; the Python re-implementation of the loader rules always runs.
 

@@ -550,3 +550,312 @@ def test_IMP005_the_boundary_is_at_exactly_200000_weights(planted, monkeypatch, 
         assert "200001" in str(e.value)
     else:
         assert train_bc.check_size(Config.from_dict(cfg()), manifest) == count
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 1: wiring of the training loop
+
+
+def fresh_model(config: Config, ds_dir: Path, seed: int = 0):
+    """A model with the initial weights `train` would start from (seed, then build, then the TRAIN normalisation) and the TRAIN / VALIDATION `Data`."""
+    manifest = dataset.load_manifest(ds_dir)
+    train_ds, val_ds = dataset.load(ds_dir, ("train",)), dataset.load(ds_dir, ("validation",))
+    train_bc._seed_everything(seed)
+    model = train_bc.build_model(config, manifest)
+    model.set_normalization(*(torch.from_numpy(a) for a in train_bc.compute_normalization(train_ds)))
+    return model, train_ds, val_ds
+
+
+def with_padding(ds: dataset.Dataset, width: int, junk: bool) -> dataset.Dataset:
+    """The same decisions padded to `width` candidates; the padded slots hold zero or, with `junk`, a random type and numeric values of the scale of real ones."""
+    n, m = ds.types.shape
+    types = np.zeros((n, width), np.int64)
+    numeric = np.zeros((n, width, ds.numeric.shape[2]), np.float32)
+    mask = np.zeros((n, width), np.bool_)
+    types[:, :m], numeric[:, :m], mask[:, :m] = ds.types, ds.numeric, ds.mask
+    if junk:
+        g = np.random.default_rng(123)  # candidates of the same scale as real ones: a leak into the softmax is visible, not underflowed
+        types[~mask] = g.integers(0, 4, size=int((~mask).sum()))
+        numeric[~mask] = g.normal(scale=2.0, size=(int((~mask).sum()), numeric.shape[2]))
+    return dataclasses.replace(ds, types=types, numeric=numeric, mask=mask)
+
+
+def state_bytes(model) -> bytes:
+    return b"".join(v.numpy().tobytes() for v in model.state_dict().values())
+
+
+@pytest.mark.parametrize("width", [9, 14])
+def test_IMP001_training_ignores_padded_slots_whatever_they_hold_and_however_wide_the_padding(planted, width):
+    config = Config.from_dict(cfg(maxEpochs=3, patience=10, batchSize=64))
+    results = []
+    for pad_width, junk in ((None, False), (width, True)):
+        model, tr, va = fresh_model(config, planted)
+        if pad_width is not None:
+            tr, va = with_padding(tr, pad_width, junk), with_padding(va, pad_width, junk)
+        curves = train_bc.fit(model, train_bc.to_data(tr), train_bc.to_data(va), config)
+        results.append((curves, state_bytes(model)))
+    (c0, w0), (c1, w1) = results
+    assert c0["train"] == c1["train"] and c0["validation"] == c1["validation"]  # bit-identical loss curves
+    assert w0 == w1  # and bit-identical final weights
+
+
+def test_IMP001_the_junk_padding_does_matter_when_it_is_not_masked(planted):
+    """Control of the test above: with the all-true mask the junk reaches the softmax, so the two runs differ (the comparison can fail)."""
+    config = Config.from_dict(cfg(maxEpochs=1))
+    plain, tr, _ = fresh_model(config, planted)
+    junky, _, _ = fresh_model(config, planted)
+    junk_tr = with_padding(tr, 9, True)
+    for model, d in ((plain, tr), (junky, junk_tr)):
+        data = train_bc.to_data(d)
+        ctx, ty, nu, mk, ch = data.batch(torch.arange(64))
+        assert torch.isfinite(model.loss(ctx, ty, nu, mk, ch))
+    ctx, ty, nu, mk, ch = train_bc.to_data(junk_tr).batch(torch.arange(64))
+    assert abs(float(junky.loss(ctx, ty, nu, torch.ones_like(mk), ch).detach()) - float(junky.loss(ctx, ty, nu, mk, ch).detach())) > 1e-3
+
+
+def test_IMP001_epochs_are_selected_on_the_validation_split(planted, tmp_path, monkeypatch):
+    seen = []
+    val = dataset.load(planted, ("validation",))
+
+    def scripted(model, data):
+        seen.append(
+            (len(data), torch.equal(data.chosen, torch.from_numpy(val.chosen)), torch.equal(data.context, torch.from_numpy(val.context)))
+        )
+        return [3.0, 2.0, 2.5, 2.6, 2.7, 2.8][len(seen) - 1]
+
+    monkeypatch.setattr(train_bc, "validation_loss", scripted)
+    report = run(planted, tmp_path / "out", patience=3, maxEpochs=10)
+    assert seen == [(200, True, True)] * 5  # always the 200 validation decisions, never the 600 train ones
+    assert report["bestEpoch"] == 2
+    # the train loss keeps falling while the (scripted) validation loss rises, so selecting by the train loss would pick the last epoch
+    assert report["epochs"]["train"][-1] < report["epochs"]["train"][1]
+
+
+class BatchSpy:
+    """Records the row indices of every TRAIN batch (`Data.batch` called on the given object)."""
+
+    def __init__(self, monkeypatch, train):
+        self.batches: list[list[int]] = []
+        real = train_bc.Data.batch
+
+        def spy(data, idx):
+            if data is train:
+                self.batches.append(idx.tolist())
+            return real(data, idx)
+
+        monkeypatch.setattr(train_bc.Data, "batch", spy)
+
+    def epoch_orders(self, per_epoch: int) -> list[list[int]]:
+        flat = [i for b in self.batches for i in b]
+        n = len(flat) // per_epoch
+        return [flat[e * n : (e + 1) * n] for e in range(per_epoch)]
+
+
+def run_fit_recording(planted, monkeypatch, epochs=2, **over):
+    config = Config.from_dict(cfg(maxEpochs=epochs, patience=50, **over))
+    model, tr, va = fresh_model(config, planted, seed=config.seed)
+    train = train_bc.to_data(tr)
+    spy = BatchSpy(monkeypatch, train)
+    train_bc.fit(model, train, train_bc.to_data(va), config)
+    return spy
+
+
+def test_IMP001_the_data_order_is_shuffled_per_epoch_and_depends_on_the_seed(planted, monkeypatch):
+    a = run_fit_recording(planted, monkeypatch, seed=0)
+    a2 = run_fit_recording(planted, monkeypatch, seed=0)
+    b = run_fit_recording(planted, monkeypatch, seed=1)
+    (a_e1, a_e2), (a2_e1, a2_e2), (b_e1, b_e2) = (s.epoch_orders(2) for s in (a, a2, b))
+    n = 600
+    assert sorted(a_e1) == sorted(a_e2) == list(range(n))  # every decision once per epoch (the last partial batch included)
+    assert a_e1 != list(range(n)) and a_e2 != list(range(n))  # shuffled, not file order
+    assert a_e1 != a_e2  # a new order every epoch
+    assert (a_e1, a_e2) == (a2_e1, a2_e2)  # the same seed gives the same order
+    assert b_e1 != a_e1 and b_e2 != a_e2  # another seed another order
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 1: hyperparameters
+
+
+def exported_weights_after(planted, tmp_path, name, losses=None, monkeypatch=None, **over):
+    out = tmp_path / name
+    if losses is not None:
+        monkeypatch.setattr(train_bc, "validation_loss", Scripted(losses))
+    run(planted, out, **over)
+    return {k: np.array(v["data"], np.float32) for k, v in json.loads((out / "model.json").read_text())["weights"].items()}
+
+
+def initial_weights(planted, **over) -> dict:
+    config = Config.from_dict(cfg(**over))
+    model, _, _ = fresh_model(config, planted, seed=config.seed)
+    doc = train_bc.export_model(model, dataset.load_manifest(planted), {})
+    return {k: np.array(v["data"], np.float32) for k, v in doc["weights"].items()}
+
+
+def distance(a: dict, b: dict) -> float:
+    return max(float(np.abs(a[k] - b[k]).max()) for k in a)
+
+
+def test_IMP001_the_learning_rate_sets_how_far_the_weights_move(planted, tmp_path, monkeypatch):
+    init = initial_weights(planted)
+    tiny = exported_weights_after(planted, tmp_path, "tiny", [3, 2, 1], monkeypatch, lr=1e-9, maxEpochs=3)
+    assert distance(init, tiny) < 1e-6  # a vanishing step size leaves the initial model (and the seed gives the same initial weights)
+    big = exported_weights_after(planted, tmp_path, "big", [3, 2, 1], monkeypatch, lr=0.01, maxEpochs=3)
+    assert distance(init, big) > 1e-2
+
+
+def test_IMP001_weight_decay_shrinks_the_weights(planted, tmp_path, monkeypatch):
+    losses = [9, 8, 7, 6, 5, 4]  # decreasing: the last epoch is exported in both runs
+    plain = exported_weights_after(planted, tmp_path, "wd0", losses, monkeypatch, maxEpochs=6, weightDecay=0.0)
+    decayed = exported_weights_after(planted, tmp_path, "wd5", losses, monkeypatch, maxEpochs=6, weightDecay=5.0)
+    norm = lambda w: float(np.sqrt(sum((x.astype(np.float64) ** 2).sum() for x in w.values())))
+    assert norm(decayed) < 0.8 * norm(plain)
+
+
+def test_IMP001_the_batch_size_sets_the_number_of_steps_per_epoch(planted, monkeypatch):
+    for size, steps in ((32, 19), (100, 6), (600, 1)):  # ceil(600 / size)
+        spy = run_fit_recording(planted, monkeypatch, epochs=1, batchSize=size)
+        assert len(spy.batches) == steps
+        assert all(len(b) <= size for b in spy.batches) and sum(len(b) for b in spy.batches) == 600
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 1: a diverged run
+
+
+def test_IMP001_a_diverged_run_is_refused_naming_the_epoch_and_writes_nothing(planted, tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(train_bc.Refused) as e:
+        run(planted, out, lr=1e30, maxEpochs=3)
+    assert "diverged" in str(e.value) and "epoch 1" in str(e.value)
+    assert not out.exists()
+
+
+def test_IMP001_cli_exits_2_for_a_diverged_run(planted, tmp_path, capsys):
+    conf = tmp_path / "c.json"
+    conf.write_text(json.dumps(cfg(lr=1e30)))
+    assert train_bc.main(["--dataset", str(planted), "--config", str(conf), "--out", str(tmp_path / "o")]) == 2
+    assert "diverged" in capsys.readouterr().err
+
+
+def test_IMP001_a_run_that_diverges_in_a_later_epoch_names_that_epoch(planted, tmp_path, monkeypatch):
+    monkeypatch.setattr(train_bc, "validation_loss", Scripted([3.0, 2.0, float("nan")]))
+    with pytest.raises(train_bc.Refused) as e:
+        run(planted, tmp_path / "out", maxEpochs=5)
+    assert "epoch 3" in str(e.value)
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 1: per scenario and per action type
+
+
+def test_IMP001_per_scenario_and_per_action_type_agreement_group_by_the_teachers_candidate(tmp_path):
+    from synthetic import craft
+
+    d = tmp_path / "ds"
+    d.mkdir()
+    # (types, feature 0, chosen, scenario): the scorer below gives logit = feature 0, so the top-1 is the largest feature 0
+    rows = [
+        ([0, 1, 2], [3, 1, 2], 0, 0),  # predicts candidate 0 (type 0) = chosen
+        ([1, 2, 3], [1, 3, 2], 0, 0),  # predicts candidate 1 (type 2), chosen type 1 is the 3rd best
+        ([2, 0], [5, 4], 0, 0),  # predicts the chosen type 2
+        ([3, 1, 0], [1, 2, 3], 1, 1),  # predicts candidate 2 (type 0); chosen type 1 is 2nd best
+        ([1, 3], [2, 1], 0, 1),  # predicts the chosen type 1
+        ([1, 1, 1, 1], [1, 4, 3, 2], 0, 2),  # chosen type 1 is the 4th best: not even top-3
+    ]
+    samples = [
+        {
+            "context": [0.0] * 5,
+            "cands": [(t, [f, 0.0, 0.0]) for t, f in zip(types, feats, strict=True)],
+            "chosen": chosen,
+            "scenario": scenario,
+            "split": 0,
+        }
+        for types, feats, chosen, scenario in rows
+    ]
+    manifest = craft(d, samples, c=5, k=3, n_types=4, n_scenarios=3)
+    config = Config.from_dict({"contextHidden": [1], "candidateHidden": [1], "embeddingDim": 1, "headHidden": []})
+    model = train_bc.build_model(config, manifest)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.zero_()
+        model.candidate_encoder[0].weight[0, 0] = 1.0  # relu(feature 0), all features are positive
+        model.head[0].weight[0, 2] = 1.0  # the head reads [ctx, embedding, candidate encoding]: only the last
+    got = train_bc.metrics(model, train_bc.to_data(dataset.load(d, ("train",))), manifest)
+    types, scen = manifest["actionTypes"], manifest["scenarios"]
+    assert got["samples"] == 6 and got["top1"] == pytest.approx(3 / 6) and got["top3"] == pytest.approx(5 / 6)
+    # per TEACHER's chosen type: type 0 {row 3}: chosen type 0? no -> rows by chosen candidate type: r0 t0, r1 t1, r2 t2, r3 t1, r4 t1, r5 t1
+    assert got["perActionType"] == {
+        types[0]: {"samples": 1, "top1": 1.0, "top3": 1.0},
+        types[1]: {"samples": 4, "top1": 0.25, "top3": 0.75},
+        types[2]: {"samples": 1, "top1": 1.0, "top3": 1.0},
+    }
+    assert got["perScenario"] == {
+        scen[0]: {"samples": 3, "top1": pytest.approx(2 / 3), "top3": 1.0},
+        scen[1]: {"samples": 2, "top1": 0.5, "top3": 1.0},
+        scen[2]: {"samples": 1, "top1": 0.0, "top3": 0.0},
+    }
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 1: limit, baseline, ties
+
+
+def find_config(manifest: dict, target: int, use_context: bool) -> dict:
+    """A real configuration with exactly `target` weights (contextHidden [a], candidateHidden [b], embeddingDim 4, headHidden [h])."""
+    from asl_rl.model import count_weights
+
+    for a in range(1, 120):
+        for b in range(1, 300):
+            base = {"contextHidden": [a], "candidateHidden": [b], "embeddingDim": 4, "useContext": use_context}
+            c1 = count_weights(Config.from_dict({**base, "headHidden": [1]}), 5, 3, 4)
+            c2 = count_weights(Config.from_dict({**base, "headHidden": [2]}), 5, 3, 4)
+            step = c2 - c1
+            if step > 0 and (target - c1) % step == 0 and (target - c1) // step >= 0:
+                h = 1 + (target - c1) // step
+                cfgd = {**base, "headHidden": [h]}
+                if count_weights(Config.from_dict(cfgd), 5, 3, 4) == target:
+                    return cfgd
+    raise AssertionError(f"no configuration with {target} weights")
+
+
+@pytest.mark.parametrize("use_context", [True, False])
+def test_IMP005_real_configurations_at_exactly_200000_are_accepted_and_at_200001_refused(planted, use_context):
+    manifest = dataset.load_manifest(planted)
+    ok = Config.from_dict(find_config(manifest, 200000, use_context))
+    assert train_bc.check_size(ok, manifest) == 200000
+    over = Config.from_dict(find_config(manifest, 200001, use_context))
+    with pytest.raises(train_bc.Refused) as e:
+        train_bc.check_size(over, manifest)
+    assert "200001" in str(e.value)
+    # the count is the number of parameters of the model that is built, so the limit and the formula are tested together
+    assert sum(p.numel() for p in train_bc.build_model(ok, manifest).parameters()) == 200000
+
+
+def test_IMP001_baseline_pt_is_written_for_use_context_false_and_loads_with_weights_only(planted, tmp_path):
+    out = tmp_path / "out"
+    report = run(planted, out, useContext=False, maxEpochs=2)
+    saved = torch.load(out / "baseline.pt", weights_only=True)
+    assert set(saved) == {"config", "state_dict", "provenance"}
+    assert saved["config"]["useContext"] is False and saved["config"] == report["config"]
+    assert (
+        saved["provenance"]["datasetHash"] == report["datasetHash"] == hashlib.sha256((planted / "manifest.json").read_bytes()).hexdigest()
+    )
+    assert saved["provenance"]["trainerCommit"] == report["trainerCommit"] and "torch" in saved["provenance"]["libraries"]
+    assert any(k.endswith("weight") for k in saved["state_dict"]) and not any(k.startswith("context_encoder") for k in saved["state_dict"])
+
+
+def test_IMP001_the_report_states_the_tie_convention_and_the_agreement_follows_it(trained, planted):
+    assert trained[1]["tieBreak"] == "lowest candidate index"
+    # a model with constant logits ties every candidate: top-1 is then the share of decisions whose chosen index is 0
+    manifest = dataset.load_manifest(planted)
+    model = train_bc.build_model(Config.from_dict(cfg()), manifest)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.zero_()
+    data = train_bc.to_data(dataset.load(planted, ("validation",)))
+    got = train_bc.metrics(model, data, manifest)
+    assert got["top1"] == pytest.approx(float((data.chosen == 0).double().mean()))
+    assert got["top3"] == pytest.approx(float((data.chosen < 3).double().mean()))
+
+
+def test_IMP001_a_non_finite_train_loss_is_refused_even_when_the_validation_loss_looks_fine(planted, tmp_path, monkeypatch):
+    monkeypatch.setattr(train_bc, "validation_loss", Scripted([3.0, 2.0, 1.0]))
+    with pytest.raises(train_bc.Refused) as e:
+        run(planted, tmp_path / "out", lr=1e30, maxEpochs=3)
+    assert "train loss" in str(e.value) and "epoch 1" in str(e.value)
