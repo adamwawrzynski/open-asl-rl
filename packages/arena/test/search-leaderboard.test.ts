@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { wilson } from '../src/rating';
-import { summarize, type GameRecord } from '../src/record';
+import { DEFAULT_PARAMS2 } from '@asl/bots';
+import { SummaryIntern, summarize, type GameRecord } from '../src/record';
 import { buildLeaderboard, renderHtml, renderMarkdown, type LeaderboardData } from '../src/report';
 import { searchBotLabel } from '../src/searchRows';
 import { fakeRecord } from './fixtures';
@@ -28,9 +29,9 @@ const PLAYERS: Record<string, Player> = {
 const SCENARIOS = ['sk-s7', 'sk-s8'];
 const GAMES = 10;
 
-const specOf = (p: Player): { params: Record<string, unknown>; paramsHash: string } =>
+const specOf = (p: Player): { name?: string; params: Record<string, unknown>; paramsHash: string } =>
   p.id === 'mcts2'
-    ? { params: { sims: p.sims, depthTurns: 1 }, paramsHash: `${p.sims}-mcts2-hash` }
+    ? { name: 'Heuristic 2 with turn-level search', params: { sims: p.sims, depthTurns: 1 }, paramsHash: `${p.sims}-mcts2-hash` }
     : p.id === 'greedy2'
       ? { params: { k: 3, base: {} }, paramsHash: 'greedy2-hash' }
       : { params: {}, paramsHash: `hash-${p.id}` };
@@ -322,6 +323,81 @@ describe('rating versus compute', () => {
     const out = renderMarkdown(build([...base, ...twin]));
     expect(out).toMatch(/\| mcts2 \(sims 16\) #16-mcts2 \|/);
     expect(out).toMatch(/\| mcts2 \(sims 16\) #other-ha \|/);
+  });
+});
+
+describe('rating versus compute: seats, default heuristic2, layout', () => {
+  const s8 = PLAYERS.s8 as Player;
+  const h2 = PLAYERS.heuristic2 as Player;
+  const random = PLAYERS.random as Player;
+  // heuristic2 plays itself (4 s) and random (1 s); mcts2 plays itself (90 s, a search seat on both sides: never counted).
+  const recs = (): GameRecord[] => [
+    game({ scenarioId: 'sk-s7', a: h2, b: h2, winner: 'a', ms: 4000 }),
+    game({ scenarioId: 'sk-s7', a: h2, b: random, winner: 'a', ms: 1000 }),
+    game({ scenarioId: 'sk-s7', a: s8, b: h2, winner: 'a', ms: 2000 }),
+    game({ scenarioId: 'sk-s7', a: s8, b: s8, winner: 'b', ms: 90000 }),
+  ];
+  const cost = (summaries: ReturnType<typeof summarize>[], label: string) => buildLeaderboard(summaries, { resamples: 2 }).searchCompute?.find((r) => r.label === label)?.coreSeconds;
+
+  it('SEA-005 counts a self-play game of a non-search bot once and never a search self-play, whichever way the records were read', () => {
+    const plain = recs().map((r) => summarize(r));
+    const intern = new SummaryIntern();
+    const interned = recs().map((r) => intern.summarize(r));
+    // Interning shares one spec object between the two seats of a self-play game.
+    expect(interned[0]?.bots.a).toBe(interned[0]?.bots.b);
+    for (const summaries of [plain, interned]) {
+      // heuristic2: self-play 4 s (once), against random 1 s; the game against mcts2 does not count.
+      expect(cost(summaries, 'heuristic2')).toEqual({ mean: 2.5, p90: 4, games: 2 });
+      // random: the game against heuristic2 only.
+      expect(cost(summaries, 'random')).toEqual({ mean: 1, p90: 1, games: 1 });
+      // mcts2: the game against heuristic2 only (2 s); self-play never counts.
+      expect(cost(summaries, 'mcts2 (sims 8)')).toEqual({ mean: 2, p90: 2, games: 1 });
+    }
+  });
+
+  it('SEA-005 takes the default heuristic2 to be the variant with the default parameters, not the first listed', () => {
+    const spec = (hash: string, params: Record<string, unknown>) => ({ params, paramsHash: hash });
+    const [firstKey, firstValue] = Object.entries(DEFAULT_PARAMS2)[0] as [string, number];
+    const aa = spec('aa-tuned', { ...DEFAULT_PARAMS2, [firstKey]: firstValue + 1 });
+    const zz = spec('zz-default', { ...DEFAULT_PARAMS2 });
+    const mk = (opponent: typeof aa, i: number, win: boolean): GameRecord => {
+      const rec = fakeRecord({ scenarioId: 'sk-s7', bots: { a: 'mcts2', b: 'heuristic2' }, winner: win ? 'a' : 'b', specs: { a: specOf(s8), b: opponent } });
+      rec.ms = 1000 + i;
+      return rec;
+    };
+    // Against the tuned variant mcts2 wins 4 of 4; against the default variant it wins 1 of 2.
+    const records = [
+      ...[0, 1, 2, 3].map((i) => mk(aa, i, true)),
+      mk(zz, 0, true),
+      mk(zz, 1, false),
+    ];
+    const d = buildLeaderboard(records, { resamples: 2 });
+    expect(d.bots.filter((b) => b.id === 'heuristic2').map((b) => b.key).sort()[0]).toMatch(/#aa-tuned$/);
+    const row = d.searchCompute?.find((r) => r.label === 'mcts2 (sims 8)');
+    expect(row?.winRate).toMatchObject({ wins: 1, games: 2 });
+  });
+
+  it('SEA-005 puts the compute table after the rating tables and before the head-to-head tables', () => {
+    const d = build(syntheticRecords());
+    const md = renderMarkdown(d);
+    const at = (h: string): number => md.indexOf(`\n## ${h}\n`);
+    expect(at('Rating by scenario and side')).toBeGreaterThan(0);
+    expect(at('Rating versus compute')).toBeGreaterThan(at('Rating by scenario and side'));
+    expect(at('Head to head')).toBeGreaterThan(at('Rating versus compute'));
+    const html = renderHtml(d);
+    expect(html.indexOf('<h2>Rating versus compute</h2>')).toBeLessThan(html.indexOf('<h2>Head to head</h2>'));
+    expect(html.indexOf('<h2>Rating versus compute</h2>')).toBeGreaterThan(html.indexOf('<h2>Rating by scenario and side</h2>'));
+  });
+
+  it('SEA-005 shows the budget in the Name column of the rating table too, and says that core-seconds are wall time', () => {
+    const md = renderMarkdown(build(syntheticRecords()));
+    const rows = section(md, 'Rating').slice(1);
+    const s16 = rows.find((r) => r[0] === 'mcts2 (sims 16)') as string[];
+    expect(s16[1]).toBe('Heuristic 2 with turn-level search (sims 16)');
+    expect(rows.find((r) => r[0] === 'greedy2')?.[1]).toBe('greedy2');
+    expect(md).toMatch(/wall time of a game in one worker/);
+    expect(md).toMatch(/CPU time only when the games ran one per core/);
+    expect(renderMarkdown(build(syntheticRecords().filter((r) => r.bots.a?.id !== 'mcts2' && r.bots.b?.id !== 'mcts2')))).toMatch(/wall time of a game in one worker/);
   });
 });
 

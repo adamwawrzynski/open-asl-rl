@@ -86,11 +86,17 @@ export function searchComputeRows(d: LeaderboardData, records: readonly RecordSu
   const costs = new Map<string, number[]>();
   for (const rec of records) {
     if (typeof rec.ms !== 'number' || !Number.isFinite(rec.ms)) continue;
-    const specs = Object.values(rec.bots);
-    for (const spec of specs) {
-      const others = specs.filter((s) => s !== spec);
-      if (others.length !== 1 || isSearchId((others[0] as BotSpec).id)) continue;
+    // Seats are told apart by side id, never by object identity (`SummaryIntern` shares one spec between both seats of a
+    // self-play game). The game of a bot against itself counts once for it: one `ms` covers both seats, and the other seat is not a search bot.
+    const seats = Object.entries(rec.bots);
+    if (seats.length !== 2) continue;
+    const counted = new Set<string>();
+    for (const [side, spec] of seats) {
+      const other = seats.find(([s]) => s !== side)?.[1] as BotSpec;
+      if (isSearchId(other.id)) continue;
       const key = keyOf(spec);
+      if (counted.has(key)) continue;
+      counted.add(key);
       const list = costs.get(key) ?? [];
       list.push(rec.ms / 1000);
       costs.set(key, list);
@@ -156,12 +162,14 @@ function computeBlocks(d: LeaderboardData, rows: ComputeRow[]): Block[] {
     },
   ];
   const levels = d.bots.filter((b) => b.id === 'mcts2').map((b) => botLabels(d.bots).get(b.key) ?? b.key);
-  if (levels.length > 0) {
-    out.push({
-      kind: 'para',
-      text: `The ratings of the mcts2 budgets (${levels.join(', ')}) are candidate difficulty levels; fixing the levels themselves is not part of this change.`,
-    });
-  }
+  out.push({
+    kind: 'para',
+    text:
+      (levels.length > 0
+        ? `The ratings of the mcts2 budgets (${levels.join(', ')}) are candidate difficulty levels; fixing the levels themselves is not part of this change. `
+        : '') +
+      'Core-seconds here are the wall time of a game in one worker (CPU time only when the games ran one per core, without oversubscription).',
+  });
   return out;
 }
 
@@ -187,11 +195,20 @@ export function searchBlocks(d: LeaderboardData, blocks: Block[]): Block[] {
   const mapped = blocks.map((b): Block => {
     if (b.kind === 'para') return { ...b, text: keyText(b.text) };
     if (b.kind !== 'table') return b;
+    const nameCol = b.head.indexOf('Name');
+    const botCol = b.head.indexOf('Bot');
     const cols = b.head.map((h, i) => (LABEL_COLUMNS.has(h) ? 'label' : LABEL_SIDE_COLUMNS.has(h) ? 'side' : null) ?? i);
     return {
       ...b,
       rows: b.rows.map((row) =>
         row.map((cell, i) => {
+          // The Name column of the rating table carries the budget of a search bot: "<name> (sims N)".
+          if (i === nameCol && botCol >= 0) {
+            const key = row[botCol] as string;
+            const to = byKey.get(key);
+            const id = d.bots.find((x) => x.key === key)?.id;
+            return to !== undefined && id !== undefined && to.startsWith(id) ? cell + to.slice(id.length) : cell;
+          }
           const kind = cols[i];
           if (kind === 'label') return byKey.get(cell) ?? cell;
           if (kind === 'side') {
