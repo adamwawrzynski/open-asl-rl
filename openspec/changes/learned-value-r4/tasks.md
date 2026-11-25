@@ -33,7 +33,7 @@
 - [x] 5.1 Write failing tests for the AUC difference with a cluster bootstrap interval and the decision (pass, interval touching 0, lower AUC), and that `evaluate` reproduces 0.656 on the gate rows [VEX-002]
 - [x] 5.2 Implement `arena value-gate` and run it; write `experiments/M1-r4-gate.md` (untracked); if the result is "learned value not better" stop and report
 - [x] 5.3 Write failing tests for the cost measurement report (same positions for both values, calls per scenario) [VEX-003]
-- [ ] 5.4 Implement and run the single-worker cost measurement (after the R3 calibration)
+- [x] 5.4 Implement and run the single-worker cost measurement (after the R3 calibration)
 
 ## 6. Selection and acceptance (VEX-004, VEX-005)
 
