@@ -1,10 +1,23 @@
 {
   "schema": 1,
-  "lambdas": [0.1, 1, 10, 100, 1000, 10000],
+  "lambdas": [
+    0.1,
+    1,
+    10,
+    100,
+    1000,
+    10000
+  ],
   "validationModulo": 5,
   "chosenLambda": 10,
   "modelPath": "experiments/r4-value-model.json",
   "modelHash": "ed4bce830c9e55c7613a3041144be480d0310ccd75813f1b33b9f54aa59c4c10",
   "dataHash": "cbbd434e8af19f0c7b491d0da0113d978c1925f2bfac48561beedbd2781a2573",
-  "enginePin": "35a3629bded1a30fdbb9aa8d4762215d2952f5e7"
+  "enginePin": "35a3629bded1a30fdbb9aa8d4762215d2952f5e7",
+  "chosen": {
+    "sims": 4,
+    "opponentTurns": 0,
+    "spec": "mcts2+eyJvcHBvbmVudFR1cm5zIjowLCJzaW1zIjo0LCJ2YWx1ZSI6Ii9Vc2Vycy9hZGFtLndhd3J6eW5za2kvUHJ5d2F0bmUvb3Blbi1hc2wtYWktZW5naW5lL29wZW4tYXNsLXJsLy5zdXBlcnBvd2Vycy93dC9yNC12YWx1ZS9leHBlcmltZW50cy9yNC12YWx1ZS1tb2RlbC5qc29uIn0",
+    "decidedAt": "2026-11-25T16:42:29.256Z"
+  }
 }
