@@ -1,0 +1,30 @@
+{
+  "primaryBudget": 16,
+  "grid": [
+    8,
+    16,
+    128
+  ],
+  "p90CoreSecondsPerGame": {
+    "4": 73.53287200000044,
+    "8": 164.08683199999948,
+    "16": 281.4716753750006,
+    "32": 485.330366041,
+    "128": 1963.394388292
+  },
+  "maxP90CoreSeconds": 300,
+  "enginePin": "35a3629bded1a30fdbb9aa8d4762215d2952f5e7",
+  "seedPrefix": "scal",
+  "gamesPerCell": 10,
+  "scenarios": [
+    "sk-s7",
+    "sk-s28",
+    "lma-6",
+    "lma-8",
+    "demo-crossroads"
+  ],
+  "partial": false,
+  "derivedFrom": "experiments/r3-search.json of branch feat/r3-search (commit 131ec1e); only enginePin differs",
+  "r3EnginePin": "078a6ff674d93cf7109f9d547703fc45845ba19d",
+  "pinNote": "R4 runs at the fork commit that adds the optional mcts2 value; the default mcts2 path is unchanged there (value absent: same parameter hash, same rollouts; checked by reading the diff 078a6ff..35a3629 of search/{mcts,sim,eval}.ts)"
+}
