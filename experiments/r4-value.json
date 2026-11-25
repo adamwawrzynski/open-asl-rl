@@ -1,5 +1,10 @@
 {
   "schema": 1,
   "lambdas": [0.1, 1, 10, 100, 1000, 10000],
-  "validationModulo": 5
+  "validationModulo": 5,
+  "chosenLambda": 10,
+  "modelPath": "experiments/r4-value-model.json",
+  "modelHash": "ed4bce830c9e55c7613a3041144be480d0310ccd75813f1b33b9f54aa59c4c10",
+  "dataHash": "cbbd434e8af19f0c7b491d0da0113d978c1925f2bfac48561beedbd2781a2573",
+  "enginePin": "35a3629bded1a30fdbb9aa8d4762215d2952f5e7"
 }
