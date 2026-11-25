@@ -1,37 +1,37 @@
 ## 1. Workspace and tooling
 
-- [ ] 1.1 RL worktree `feat/r5-imitation` (done: off `feat/r4-value` 317651b); create the fork worktree and branch off `feat/rl-r4-value` (`feat/rl-r5-imitation`), install offline (`git submodule update --init` from the local fork, `pnpm install --offline --frozen-lockfile`); record the pinned engine commit
-- [ ] 1.2 Reserve the seed prefixes `r5trn` and `r5acc` in the arena's prefix guard, each accepted only by its own command, and refuse `sval-*`, `r4trn`, `r4sel`, `r4acc` in the imitation commands (write the failing tests first) [IME-001]
-- [ ] 1.3 Python scaffold: verify `uv`, Python 3.13 and torch wheels are available offline (report, do not download silently); write the failing toolchain test (`uv run pytest` collects, `import torch` works, one seeded op is reproducible), then add `python/pyproject.toml`, `uv.lock`, package `asl_rl` and a `README` with the two commands [IMP-001]
+- [x] 1.1 RL worktree `feat/r5-imitation` (done: off `feat/r4-value` 317651b); create the fork worktree and branch off `feat/rl-r4-value` (`feat/rl-r5-imitation`), install offline (`git submodule update --init` from the local fork, `pnpm install --offline --frozen-lockfile`); record the pinned engine commit
+- [x] 1.2 Reserve the seed prefixes `r5trn` and `r5acc` in the arena's prefix guard, each accepted only by its own command, and refuse `sval-*`, `r4trn`, `r4sel`, `r4acc` in the imitation commands (write the failing tests first) [IME-001]
+- [x] 1.3 Python scaffold: verify `uv`, Python 3.13 and torch wheels are available offline (report, do not download silently); write the failing toolchain test (`uv run pytest` collects, `import torch` works, one seeded op is reproducible), then add `python/pyproject.toml`, `uv.lock`, package `asl_rl` and a `README` with the two commands [IMP-001]
 
 ## 2. Action key and features (fork, `packages/bots/src/imitation/`)
 
-- [ ] 2.1 Write failing tests `action-key.test.ts`: stable key across `decisionId`/`side`, key distinguishes actions, legal list from the true state with a hidden piece, collision reported [IMD-001]
-- [ ] 2.2 Implement `actionKey` and `decisionSample`
-- [ ] 2.3 Write failing tests `features.test.ts`: fixed shape and finiteness over 30 positions of two scenarios, unknown type maps to 0, acting side swaps the roles, progress +1/-1, hidden piece gives `unknownPiece`, purity [IMD-002]
-- [ ] 2.4 Implement `ACTION_TYPES`, `FEATURE_SCHEMA`, `CANDIDATE_FEATURE_NAMES`, `CONTEXT_FEATURE_NAMES`, `candidateFeatures`, `contextFeatures`
+- [x] 2.1 Write failing tests `action-key.test.ts`: stable key across `decisionId`/`side`, key distinguishes actions, legal list from the true state with a hidden piece, collision reported [IMD-001]
+- [x] 2.2 Implement `actionKey` and `decisionSample`
+- [x] 2.3 Write failing tests `features.test.ts`: fixed shape and finiteness over 30 positions of two scenarios, unknown type maps to 0, acting side swaps the roles, progress +1/-1, hidden piece gives `unknownPiece`, purity [IMD-002]
+- [x] 2.4 Implement `ACTION_TYPES`, `FEATURE_SCHEMA`, `CANDIDATE_FEATURE_NAMES`, `CONTEXT_FEATURE_NAMES`, `candidateFeatures`, `contextFeatures`
 
 ## 3. Extractor and dataset (fork extractor, RL repo `packages/arena/src/imitation/`, Python reader)
 
-- [ ] 3.1 Write failing tests for the decision extractor on synthetic and recorded games: one sample per non-forced teacher decision, only the teacher seat, chosen-not-legal excluded and counted, exclusion reasons counted, byte-identical reruns [IMD-003]
-- [ ] 3.2 Implement the extractor (`eval/decision-extract.ts`, reusing the R4 `replayVerified` and the checkpoint checks)
-- [ ] 3.3 Write failing tests for the dataset writer and reader: round trip, cluster split with both mirrors in one split and manifest counts equal to the shard counts, tamper detection by sha256 [IMD-004]
-- [ ] 3.4 Implement the TypeScript writer and reader and the split
-- [ ] 3.5 Write failing Python test: the Python reader decodes a TypeScript-written fixture dataset to the same counts, checksum and chosen indices; implement `asl_rl.dataset` [IMD-004]
+- [x] 3.1 Write failing tests for the decision extractor on synthetic and recorded games: one sample per non-forced teacher decision, only the teacher seat, chosen-not-legal excluded and counted, exclusion reasons counted, byte-identical reruns [IMD-003]
+- [x] 3.2 Implement the extractor (`eval/decision-extract.ts`, reusing the R4 `replayVerified` and the checkpoint checks)
+- [x] 3.3 Write failing tests for the dataset writer and reader: round trip, cluster split with both mirrors in one split and manifest counts equal to the shard counts, tamper detection by sha256 [IMD-004]
+- [x] 3.4 Implement the TypeScript writer and reader and the split
+- [x] 3.5 Write failing Python test: the Python reader decodes a TypeScript-written fixture dataset to the same counts, checksum and chosen indices; implement `asl_rl.dataset` [IMD-004]
 
 ## 4. Model, forward pass and trainer
 
-- [ ] 4.1 Write failing tests for `loadImitationModel`: vocabulary mismatch, shape or non-finite mismatch, stable hash with reordered keys [IMP-002]
-- [ ] 4.2 Implement the model loader and `scoreCandidates` (plain forward pass) with tests for permutation order and purity [IMP-002, IMP-003]
-- [ ] 4.3 Write failing Python tests for the trainer: permutation invariance, planted rule above 0.95 validation top-1, byte-identical reruns, test split not opened before the model is written, early stopping picks the lowest validation loss, size limit refusal [IMP-001, IMP-005]
-- [ ] 4.4 Implement `asl_rl.model`, `asl_rl.train_bc` (config JSON, report, JSON export with provenance)
-- [ ] 4.5 Generate the parity fixture (at least 200 decisions and their Python logits, committed under the fork tests) and write the TypeScript parity test; make it pass [IMP-003]
+- [x] 4.1 Write failing tests for `loadImitationModel`: vocabulary mismatch, shape or non-finite mismatch, stable hash with reordered keys [IMP-002]
+- [x] 4.2 Implement the model loader and `scoreCandidates` (plain forward pass) with tests for permutation order and purity [IMP-002, IMP-003]
+- [x] 4.3 Write failing Python tests for the trainer: permutation invariance, planted rule above 0.95 validation top-1, byte-identical reruns, test split not opened before the model is written, early stopping picks the lowest validation loss, size limit refusal [IMP-001, IMP-005]
+- [x] 4.4 Implement `asl_rl.model`, `asl_rl.train_bc` (config JSON, report, JSON export with provenance)
+- [x] 4.5 Generate the parity fixture (at least 200 decisions and their Python logits, committed under the fork tests) and write the TypeScript parity test; make it pass [IMP-003]
 
 ## 5. The `imit` bot (fork) and its arena spec (RL repo)
 
-- [ ] 5.1 Write failing tests: legal answer over 200 decisions, forced decision without scoring, fall-back outside the 14 scenarios, greedy tie-break and determinism, error becomes Heuristic 2 with counters [IMP-004]
-- [ ] 5.2 Implement `makeImitationBot` with `describe()` and parameter hash including the model hash and the search-statistics fields
-- [ ] 5.3 Write failing tests for the arena spec `imit+<base64url>` (resolution, unknown key rejected, missing model fails before any pool); implement it in `variant.ts` [IMP-004]
+- [x] 5.1 Write failing tests: legal answer over 200 decisions, forced decision without scoring, fall-back outside the 14 scenarios, greedy tie-break and determinism, error becomes Heuristic 2 with counters [IMP-004]
+- [x] 5.2 Implement `makeImitationBot` with `describe()` and parameter hash including the model hash and the search-statistics fields
+- [x] 5.3 Write failing tests for the arena spec `imit+<base64url>` (resolution, unknown key rejected, missing model fails before any pool); implement it in `variant.ts` [IMP-004]
 
 ## 6. Data play, gate and cost tooling
 
