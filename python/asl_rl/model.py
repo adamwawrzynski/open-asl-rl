@@ -21,7 +21,8 @@ import torch
 from torch import nn
 
 MAX_WEIGHTS = 200000  # IMP-005; the same limit as MAX_IMITATION_WEIGHTS of the loader
-STD_FLOOR = 1e-6  # (x - mean) / max(std, STD_FLOOR), as the loader and the forward pass of the bots package
+STD_FLOOR = 1e-6  # (x - mean) / max(std, STD_FLOOR), as the loader and the forward pass of the bots package: the FORMAT floor; the trainer stores max(std, stdFloor)
+MAX_STD_FLOOR = 3.0e38  # a stdFloor must be a finite float32
 
 
 class ConfigError(ValueError):
@@ -41,6 +42,7 @@ _KEYS: tuple[tuple[str, str, Any], ...] = (
     ("weightDecay", "weight_decay", 0.0),
     ("seed", "seed", 0),
     ("useContext", "use_context", True),
+    ("stdFloor", "std_floor", 1e-2),
 )
 
 
@@ -53,6 +55,8 @@ class Config:
     - `headHidden`: widths of the hidden layers of the scoring head (may be empty: one linear layer), followed by the 1-logit layer
     - `lr`, `weightDecay` (AdamW), `batchSize`, `maxEpochs`, `patience` (epochs without a strictly lower validation loss before stopping), `seed`
     - `useContext` (default true): false omits the context encoder (the context-free baseline of IME-002, never exported)
+    - `stdFloor` (default 0.01, at least the format floor 1e-6, finite): the trainer stores `max(std, stdFloor)` as the std of every feature (context and candidate), so a
+      feature that is (nearly) constant in the training data is not divided by ~1e-6 when it varies at play time; the means are never floored
     """
 
     context_hidden: tuple[int, ...] = (64, 32)
@@ -66,6 +70,7 @@ class Config:
     weight_decay: float = 0.0
     seed: int = 0
     use_context: bool = True
+    std_floor: float = 1e-2
 
     @staticmethod
     def from_dict(raw: dict[str, Any]) -> Config:
@@ -97,6 +102,10 @@ class Config:
             elif key == "weightDecay":
                 if not _is_num(v) or v < 0:
                     raise ConfigError(f"weightDecay must be a non-negative number, got {v!r}")
+                v = float(v)
+            elif key == "stdFloor":
+                if not _is_num(v) or not STD_FLOOR <= v <= MAX_STD_FLOOR:
+                    raise ConfigError(f"stdFloor must be a finite number from {STD_FLOOR} (the format floor) to {MAX_STD_FLOOR}, got {v!r}")
                 v = float(v)
             elif key == "useContext" and not isinstance(v, bool):
                 raise ConfigError(f"useContext must be true or false, got {v!r}")

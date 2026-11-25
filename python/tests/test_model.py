@@ -52,7 +52,9 @@ def test_IMP001_config_defaults_and_roundtrip():
         "weightDecay",
         "seed",
         "useContext",
+        "stdFloor",
     }
+    assert c.std_floor == 1e-2
 
 
 def test_IMP001_unknown_config_keys_are_rejected_naming_them():
@@ -79,6 +81,14 @@ def test_IMP001_unknown_config_keys_are_rejected_naming_them():
         {"seed": True},
         {"seed": -1},
         {"useContext": 1},
+        {"stdFloor": 1e-7},
+        {"stdFloor": 0},
+        {"stdFloor": -1.0},
+        {"stdFloor": float("nan")},
+        {"stdFloor": float("inf")},
+        {"stdFloor": 1e39},
+        {"stdFloor": "0.01"},
+        {"stdFloor": True},
     ],
 )
 def test_IMP001_invalid_config_values_are_refused_naming_the_key(bad):
@@ -249,3 +259,9 @@ def test_IMP001_normalization_is_applied_to_the_raw_inputs():
 
 def test_IMP001_the_dataclass_defaults_equal_the_defaults_of_from_dict():
     assert Config() == Config.from_dict({})
+
+
+def test_IMP002_the_std_floor_key_accepts_the_format_floor_and_anything_above_it():
+    assert Config.from_dict({"stdFloor": 1e-6}).std_floor == 1e-6
+    assert Config.from_dict({"stdFloor": 1}).std_floor == 1.0 and isinstance(Config.from_dict({"stdFloor": 1}).std_floor, float)
+    assert Config.from_dict({}).std_floor == 0.01

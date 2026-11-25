@@ -95,7 +95,9 @@ class Network:
             raise ParityError(f"the model document is incomplete or malformed ({type(e).__name__}: {e})") from e
         want_head_in = self.ctx_layers[-1][0].shape[0] + dim + self.cand_layers[-1][0].shape[0]
         if self.head_layers[0][0].shape[1] != want_head_in:
-            raise ParityError(f"head.0 takes {self.head_layers[0][0].shape[1]} inputs, expected {want_head_in} (context + embedding + candidate)")
+            raise ParityError(
+                f"head.0 takes {self.head_layers[0][0].shape[1]} inputs, expected {want_head_in} (context + embedding + candidate)"
+            )
         self.ctx_out = self.ctx_layers[-1][0].shape[0]
         self.emb_dim = dim
 
@@ -103,7 +105,9 @@ class Network:
     def _tensor(doc: dict[str, Any], name: str, shape: list[int]) -> np.ndarray:
         t = doc["weights"].get(name)
         if not isinstance(t, dict) or t.get("shape") != shape:
-            raise ParityError(f"tensor {name} is missing or has shape {None if not isinstance(t, dict) else t.get('shape')}, expected {shape}")
+            raise ParityError(
+                f"tensor {name} is missing or has shape {None if not isinstance(t, dict) else t.get('shape')}, expected {shape}"
+            )
         data = t.get("data")
         n = int(np.prod(shape))
         if not isinstance(data, list) or len(data) != n:

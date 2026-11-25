@@ -317,15 +317,106 @@ def test_IMP002_constant_features_get_the_std_floor_in_float32(tmp_path):
     d = tmp_path / "ds"
     write_planted(d, n_train=30, n_val=10, n_test=5, c=2, k=3)
     # a constant context feature: rewrite is not needed, the planted context is noise, so check the clamp on the function directly
-    ctx_mean, ctx_std, _, cand_std = train_bc.compute_normalization(dataset.load(d, ("train",)))
+    ctx_mean, ctx_std, _, cand_std = train_bc.compute_normalization(dataset.load(d, ("train",)), 1e-6)
     assert (ctx_std >= 1e-6).all() and ctx_std.dtype == np.float32
     const = dataset.load(d, ("train",))
     const = dataclasses.replace(const, context=np.zeros_like(const.context))
-    _, std, _, _ = train_bc.compute_normalization(const)
+    _, std, _, _ = train_bc.compute_normalization(const, 1e-6)
     assert (std == train_bc.STD_FLOOR_F32).all() and float(train_bc.STD_FLOOR_F32) >= 1e-6 > float(
         np.nextafter(train_bc.STD_FLOOR_F32, np.float32(0))
     )
     assert ctx_mean.dtype == np.float32 and cand_std.dtype == np.float32
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 1 of F2: the stored std floor `stdFloor`
+
+
+def constant_train(tmp_path, ctx_value: float, cand_value: float):
+    """A train split whose context features are all `ctx_value` and whose candidate numeric features are all `cand_value`."""
+    d = tmp_path / "ds"
+    write_planted(d, n_train=30, n_val=10, n_test=5, c=2, k=3)
+    ds = dataset.load(d, ("train",))
+    return dataclasses.replace(
+        ds,
+        context=np.full_like(ds.context, ctx_value),
+        numeric=np.where(ds.mask[..., None], np.float32(cand_value), ds.numeric).astype(np.float32),
+    )
+
+
+@pytest.mark.parametrize("floor", [0.5, 1e-6, 0.01, 1.0])
+def test_IMP002_a_feature_that_is_constant_in_train_is_stored_with_the_std_floor_for_context_and_candidates(tmp_path, floor):
+    ds = constant_train(tmp_path, -3.0, 2.0)
+    cm, cs, km, ks = train_bc.compute_normalization(ds, floor)
+    want = np.float32(floor)
+    if float(want) < floor:
+        want = np.nextafter(want, np.float32(np.inf))  # the stored std is never below the floor
+    assert (cs == want).all() and (ks == want).all() and cs.dtype == ks.dtype == np.float32
+    assert float(want) >= floor and (cs.shape, ks.shape) == ((2,), (3,))
+    assert (cm == np.float32(-3.0)).all() and (km == np.float32(2.0)).all()  # the floor is for the std, never for the mean
+
+
+def test_IMP002_a_feature_with_a_std_above_the_floor_is_stored_unchanged(tmp_path):
+    d = tmp_path / "ds"
+    write_planted(d, n_train=60, n_val=10, n_test=5, c=2, k=3)
+    ds = dataset.load(d, ("train",))
+    cand = ds.numeric[ds.mask].astype(np.float64)
+    true_c, true_k = ds.context.astype(np.float64).std(0).astype(np.float32), cand.std(0).astype(np.float32)
+    assert (true_c > 0.5).all() and (true_k > 0.5).all()
+    for floor in (1e-6, 0.01, 0.25):
+        _, cs, _, ks = train_bc.compute_normalization(ds, floor)
+        assert (cs == true_c).all() and (ks == true_k).all()
+    _, cs, _, ks = train_bc.compute_normalization(ds, float(true_c.max()) * 2)  # a floor above the std wins
+    assert (cs == np.float32(float(true_c.max()) * 2)).all() and (ks == np.float32(float(true_c.max()) * 2)).all()
+
+
+def test_IMP002_the_floor_applies_per_feature_and_the_std_of_the_other_features_is_kept(tmp_path):
+    d = tmp_path / "ds"
+    write_planted(d, n_train=60, n_val=10, n_test=5, c=3, k=3)
+    ds = dataset.load(d, ("train",))
+    ctx = ds.context.copy()
+    ctx[:, 1] = 7.0
+    num = ds.numeric.copy()
+    num[..., 2] = np.where(ds.mask, np.float32(-1.0), num[..., 2])
+    ds = dataclasses.replace(ds, context=ctx, numeric=num)
+    _, cs, _, ks = train_bc.compute_normalization(ds, 0.25)
+    assert cs[1] == np.float32(0.25) and cs[0] > 0.5 and cs[2] > 0.5
+    assert ks[2] == np.float32(0.25) and ks[0] > 0.5 and ks[1] > 0.5
+
+
+def test_IMP002_the_exported_json_carries_the_stored_std_and_a_held_out_value_of_a_constant_feature_is_divided_by_the_floor(tmp_path):
+    out = tmp_path / "out"
+    floor = 0.5
+    run(FIXTURE, out, maxEpochs=2, batchSize=16, stdFloor=floor)
+    doc = json.loads((out / "model.json").read_text())
+    tr = dataset.load(FIXTURE, ("train",))
+    cm, cs, km, ks = train_bc.compute_normalization(tr, floor)
+    nc, nk = doc["normalization"]["context"], doc["normalization"]["candidate"]
+    assert np.array_equal(np.array(nc["std"], np.float32), cs) and np.array_equal(np.array(nk["std"], np.float32), ks)
+    assert np.array_equal(np.array(nc["mean"], np.float32), cm) and np.array_equal(np.array(nk["mean"], np.float32), km)
+    assert min(nc["std"]) >= floor and min(nk["std"]) >= floor
+    const = np.flatnonzero(tr.context.astype(np.float64).std(0) < 1e-6)
+    assert len(const) > 0, "the fixture has context features that are constant in train"
+    for i in const:
+        held = float(nc["mean"][i]) + 1.0  # a value the training data never showed
+        z = (held - nc["mean"][i]) / max(nc["std"][i], 1e-6)  # the normalisation of the loader and of the forward pass of the fork
+        assert z == pytest.approx(1.0 / floor) and abs(z) < 3
+    assert json.loads((out / "config.json").read_text())["stdFloor"] == floor
+    assert json.loads((out / "report.json").read_text())["config"]["stdFloor"] == floor
+    assert doc["provenance"]["config"]["stdFloor"] == floor
+
+
+def test_IMP002_the_default_floor_is_one_hundredth_and_is_echoed_in_the_config_and_the_report(trained):
+    out, report, doc, _ = trained
+    assert report["config"]["stdFloor"] == 0.01 and doc["provenance"]["config"]["stdFloor"] == 0.01
+    assert json.loads((out / "config.json").read_text())["stdFloor"] == 0.01
+    assert min(doc["normalization"]["context"]["std"]) >= 0.01 and min(doc["normalization"]["candidate"]["std"]) >= 0.01
+
+
+@pytest.mark.parametrize("bad", [1e-7, 0, float("nan"), float("inf"), "0.1"])
+def test_IMP002_an_invalid_std_floor_refuses_the_run_naming_the_key_and_writes_nothing(planted, tmp_path, bad):
+    with pytest.raises(Exception) as e:
+        run(planted, tmp_path / "out", stdFloor=bad)
+    assert "stdFloor" in str(e.value) and not (tmp_path / "out").exists()
 
 
 def test_IMP002_provenance_holds_dataset_hash_config_seed_libraries_and_trainer_commit(trained, planted):
@@ -562,7 +653,7 @@ def fresh_model(config: Config, ds_dir: Path, seed: int = 0):
     train_ds, val_ds = dataset.load(ds_dir, ("train",)), dataset.load(ds_dir, ("validation",))
     train_bc._seed_everything(seed)
     model = train_bc.build_model(config, manifest)
-    model.set_normalization(*(torch.from_numpy(a) for a in train_bc.compute_normalization(train_ds)))
+    model.set_normalization(*(torch.from_numpy(a) for a in train_bc.compute_normalization(train_ds, config.std_floor)))
     return model, train_ds, val_ds
 
 

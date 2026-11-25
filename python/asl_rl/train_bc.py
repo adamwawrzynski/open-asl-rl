@@ -101,17 +101,25 @@ def build_model(config: Config, manifest: dict[str, Any]) -> CandidateScorer:
     )
 
 
-def compute_normalization(train: Dataset) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def floor_f32(floor: float) -> np.float32:
+    """The smallest float32 that is >= `floor` (so the stored std is never below the configured floor, and never below the format floor 1e-6)."""
+    f = np.float32(floor)
+    return f if float(f) >= floor else np.nextafter(f, np.float32(np.inf))
+
+
+def compute_normalization(train: Dataset, std_floor: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """(context mean, context std, candidate mean, candidate std) as float32, over the given (TRAIN) split only.
 
-    The context statistics are over the decisions, the candidate statistics over the real candidates (padding excluded); the std is the population std, floored
-    at `STD_FLOOR_F32`.
+    The context statistics are over the decisions, the candidate statistics over the real candidates (padding excluded); the std is the population std,
+    floored at `std_floor` (the `stdFloor` of the configuration, itself at least the format floor 1e-6; see `floor_f32`) for context and candidates alike. The
+    means are not floored. The format floor `max(std, 1e-6)` of the loader stays as a second line of defence; this floor decides what the model STORES.
     """
+    floor = floor_f32(max(std_floor, STD_FLOOR))
     ctx = train.context.astype(np.float64)
     cand = train.numeric[train.mask].astype(np.float64)
 
     def stats(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        std = np.maximum(x.std(axis=0).astype(np.float32), STD_FLOOR_F32)
+        std = np.maximum(x.std(axis=0).astype(np.float32), floor)
         return x.mean(axis=0).astype(np.float32), std
 
     cm, cs = stats(ctx)
@@ -368,7 +376,7 @@ def train(dataset_dir: str | Path, raw_config: dict[str, Any], out_dir: str | Pa
         if len(train_ds) == 0 or len(val_ds) == 0:
             raise Refused(f"the dataset has {len(train_ds)} train and {len(val_ds)} validation samples: both splits are needed")
         model = build_model(config, manifest)
-        model.set_normalization(*(torch.from_numpy(a) for a in compute_normalization(train_ds)))
+        model.set_normalization(*(torch.from_numpy(a) for a in compute_normalization(train_ds, config.std_floor)))
         train_data, val_data = to_data(train_ds), to_data(val_ds)
         curves = fit(model, train_data, val_data, config)
         report = {

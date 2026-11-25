@@ -19,7 +19,12 @@ than 200000 weights, a non-empty `--out`, a corrupt dataset) prints `train_bc: r
 context-free baseline of IME-002: no `model.json` (it is never a bot model), the weights go to `baseline.pt` and the report says `"baseline": true`.
 
 Configuration keys (all optional; unknown keys are refused): `contextHidden` [64, 32], `candidateHidden` [64, 32], `headHidden` [64] (may be `[]`),
-`embeddingDim` 8, `lr` 0.001, `batchSize` 64, `maxEpochs` 50, `patience` 5, `weightDecay` 0.0 (AdamW), `seed` 0, `useContext` true.
+`embeddingDim` 8, `lr` 0.001, `batchSize` 64, `maxEpochs` 50, `patience` 5, `weightDecay` 0.0 (AdamW), `seed` 0, `useContext` true, `stdFloor` 0.01.
+
+`stdFloor` (finite, at least the format floor 1e-6): the std stored for every context and candidate feature is `max(std of the TRAIN split, stdFloor)` (float32, never below
+the floor; the means are not floored). The model format floor `max(std, 1e-6)` of the loader and the forward pass stays, but the trainer decides what is stored: a
+feature that is constant (or nearly) in the training data would otherwise be divided by 1e-6 when it varies at play time and the bot would decide on garbage. It is echoed
+in `config.json`, `report.json` and the model provenance.
 
 Ties: equal logits are ordered by the LOWEST candidate index (the bot breaks ties the same way, the lowest index of the legal list), so a model with constant
 logits scores top-1 = the share of decisions whose chosen index is 0. `report.json` states it (`"tieBreak": "lowest candidate index"`); the gate (IME-002, task
@@ -56,8 +61,8 @@ uv run python -m asl_rl.parity --model <fork>/.../model.json --decisions <fork>/
 ```
 
 `tests/test_parity.py` (when the fork checkout is found, see above) fails when the committed `logits.json` differs from what step 3 produces from the committed
-`model.json` and `decisions.json`. Note: the model is trained on 60 samples, so some context features have the floored std and the logits are large (-90 to
--1950): float32 resolves such a logit to ~1e-4 only, which is why the TypeScript comparison uses the float64-computed, float32-rounded logits of this generator.
+`model.json` and `decisions.json`. The committed model is trained on 60 samples with `stdFloor` 0.01 (in `config.json`); the tests of both repos check that the fixture is not degenerate (max |normalised
+input| and max |logit| below 1e3; measured 262 and 6.4).
 
 ## Toolchain notes
 

@@ -22,7 +22,16 @@ REPO = PYDIR.parent
 FIXTURE = REPO / "packages" / "arena" / "test" / "fixtures" / "imitation-fixture"
 FORK = Path(os.environ.get("ASL_FORK_DIR", REPO.parents[3] / "open-asl" / ".superpowers" / "wt" / "r5-imitation"))
 COMMITTED = FORK / "packages" / "bots" / "test" / "fixtures" / "imitation-parity"
-CONFIG = {"contextHidden": [16], "candidateHidden": [16], "embeddingDim": 4, "headHidden": [16], "lr": 0.01, "batchSize": 16, "maxEpochs": 3, "seed": 0}
+CONFIG = {
+    "contextHidden": [16],
+    "candidateHidden": [16],
+    "embeddingDim": 4,
+    "headHidden": [16],
+    "lr": 0.01,
+    "batchSize": 16,
+    "maxEpochs": 3,
+    "seed": 0,
+}
 
 
 def f32(x: float) -> float:
@@ -123,7 +132,17 @@ def test_IMP003_the_generator_needs_only_numpy_the_network_is_rebuilt_from_the_j
 def test_IMP003_the_command_line_entry_point_works(trained):
     d, _ = trained
     res = subprocess.run(
-        [sys.executable, "-m", "asl_rl.parity", "--model", str(d / "out" / "model.json"), "--decisions", str(d / "decisions.json"), "--out", str(d / "m.json")],
+        [
+            sys.executable,
+            "-m",
+            "asl_rl.parity",
+            "--model",
+            str(d / "out" / "model.json"),
+            "--decisions",
+            str(d / "decisions.json"),
+            "--out",
+            str(d / "m.json"),
+        ],
         capture_output=True,
         text=True,
         cwd=PYDIR,
@@ -215,7 +234,9 @@ def test_IMP003_a_model_whose_tensor_does_not_fit_its_architecture_is_refused(tr
 # ---------------------------------------------------------------------------------------------------- the committed fixture
 
 
-needs_fork = pytest.mark.skipif(not (COMMITTED / "logits.json").is_file(), reason="the fork checkout with the parity fixture is not available (set ASL_FORK_DIR)")
+needs_fork = pytest.mark.skipif(
+    not (COMMITTED / "logits.json").is_file(), reason="the fork checkout with the parity fixture is not available (set ASL_FORK_DIR)"
+)
 
 
 @needs_fork
@@ -227,18 +248,39 @@ def test_IMP003_the_committed_logits_equal_what_the_generator_produces_from_the_
 
 
 @needs_fork
+def test_IMP003_the_committed_fixture_is_not_degenerate_every_normalised_input_and_every_logit_is_below_1e3():
+    """Guards the fixture itself: a model whose training data left features at the floored std divides play-time values by ~1e-6 (inputs ~1e6, logits ~1e3), where float32 cannot resolve a 1e-4 parity."""
+    doc = json.loads((COMMITTED / "model.json").read_text())
+    decisions = json.loads((COMMITTED / "decisions.json").read_text())["decisions"]
+    logits = json.loads((COMMITTED / "logits.json").read_text())["logits"]
+    n = doc["normalization"]
+
+    def z(rows, which):
+        mean, std = np.array(n[which]["mean"]), np.maximum(np.array(n[which]["std"]), 1e-6)
+        return float(np.abs((np.array(rows) - mean) / std).max())
+
+    max_z = max(z([d["context"] for d in decisions], "context"), z([c["numeric"] for d in decisions for c in d["candidates"]], "candidate"))
+    max_logit = max(abs(x) for row in logits for x in row)
+    print(f"fixture scale: max |normalised input| = {max_z:.2f}, max |logit| = {max_logit:.3f}")
+    assert max_z < 1e3, max_z
+    assert max_logit < 1e3, max_logit
+    assert min(n["context"]["std"]) >= 0.01 and min(n["candidate"]["std"]) >= 0.01  # the trainer's stdFloor
+
+
+@needs_fork
 def test_IMP003_the_committed_logits_are_those_of_the_torch_forward_of_the_committed_model():
-    """The committed model is trained on 60 samples, so some context features have the floored std (1e-6) and the normalised inputs reach ~1e6: the logits are
-    -90 .. -1950, where a float32 forward carries errors of ~1e-3 absolute (relative ~1e-6) and a float32 logit is only exact to 1e-4. The torch forward is
-    therefore compared twice: in float64 (the same module and weights, so only the rounding of the committed float32 logits remains: at most 1 ulp) and in
-    float32 (the relative 1e-5 that float32 arithmetic can deliver at this magnitude)."""
+    """torch float32 forward (the trained model as it runs) within 2e-6 absolute of the committed logits (measured: 1.4e-6, float32 accumulation over inputs of
+    up to ~260 sigma; the logits are of order 1, so the committed float32 rounding is ~2e-7), and the float64 forward of the same module within one float32 ulp."""
     doc = json.loads((COMMITTED / "model.json").read_text())
     decisions = json.loads((COMMITTED / "decisions.json").read_text())["decisions"]
     got = json.loads((COMMITTED / "logits.json").read_text())["logits"]
     assert len(got) == len(decisions) >= 200
     f64 = torch_logits(doc, decisions, torch.float64)
     f32_ = torch_logits(doc, decisions, torch.float32)
+    worst32 = 0.0
     for gs, a, b in zip(got, f64, f32_):
         for g, x, y in zip(gs, a, b):
             assert abs(x - g) <= abs(float(np.spacing(np.float32(g)))), (g, x)
-            assert abs(y - g) <= 1e-5 * max(1.0, abs(g)), (g, y)
+            worst32 = max(worst32, abs(y - g))
+    print(f"torch float32 vs committed logits: max abs diff {worst32:.3e}")
+    assert worst32 < 2e-6, worst32
