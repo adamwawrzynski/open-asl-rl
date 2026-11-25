@@ -32,7 +32,7 @@ returning a vector in the fixed order of `CONTEXT_FEATURE_NAMES`. The context ve
 (`valueFeatures`, UNCHANGED: they stay from the point of view of the scenario attacker and do not depend on `side`, exactly as VAL-001 requires), a
 `sideIsScenarioAttacker` flag (1 when the acting `side` is the scenario attacker, so the network learns the role from this flag and not from a
 re-expressed vector), a one-hot of the game phase (RPh, PFPh, MPh, DFPh, AFPh, RtPh, APh, CCPh, setup, other), a one-hot
-of the kind of the current decision (the 12 decision kinds that the engine's rules register for the phases of the 14 search scenarios, chosen by a static count over the engine's rule registry, never by counting
+of the kind of the current decision (the decision kinds that the engine's rules register for the 14 search scenarios, found by a static walk over the engine's rule registry: 10 at the engine pin of this change, so 11 entries with "other", never by counting
 recorded games and never from the `r3-gate2` records or any test-split sample, and "other"; the list and how it was derived are written into the code and into `FEATURE_SCHEMA` by task 2.4 and printed in the dataset manifest). The turn fraction is already an entry of `valueFeatures` and is not repeated.
 The candidate numeric vector SHALL contain at least: the number of units and of support weapons named by the action; whether the action is
 `endPhase`; the hex distance from the action's target hex (or end hex of a step) to the nearest target hex of the acting side's victory
