@@ -404,9 +404,17 @@ def test_IMD004_crafted_shard_pins_turn_seat_mirror_scenario_and_split_bits(tmp_
 # ---------------------------------------------------------------------------------------------------- the checksum is a sequential sum
 
 
-def test_IMD004_value_checksum_is_a_sequential_left_to_right_float64_sum(tmp_path):
-    # 1e30, -1e30, 1.0 then zeros: added left to right the sum is 1.0; any pairwise or reordered sum (np.sum, 16 values = 2 lanes of 8) gives 0.0
-    ctx = [1e30, -1e30, 1.0] + [0.0] * 13
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        [1e30, -1e30, 1.0] + [0.0] * 13,
+        [1e30, 1.0, -1e30, 1.0] + [0.0] * 12,
+    ],
+)
+def test_IMD004_value_checksum_is_a_sequential_left_to_right_float64_sum(tmp_path, ctx):
+    # The requirement: ONE float64 accumulator added to one value at a time, left to right, exactly as TypeScript does (acc += v), starting from 0 and
+    # ending with the integer type-index sum. Sequentially both contexts give 1.0 (1e30 + 1.0 absorbs the 1.0 in the second one, then -1e30 cancels, then
+    # +1.0). Any pairwise or regrouped sum differs: `np.sum(values)` gives 0.0 for the first context, `values[0] + np.sum(values[1:])` for the second.
     craft(tmp_path, [{"context": ctx, "cands": [(0, [0.0])]}], c=16, k=1, n_types=1, n_scenarios=1)
     got = dataset.checksums(tmp_path)
     assert got["valueChecksum"] == "1.0000000000000000"
@@ -454,6 +462,7 @@ def test_IMD004_a_shard_changed_after_verification_is_refused_at_decode_time(cop
         (1e16, "10000000000000000"),
         (9007199254740994.0, "9007199254740994.0"),
         (1e-6, "9.9999999999999995e-7"),
+        (1.5e-6, "0.0000015000000000000000"),
         (1e-7, "9.9999999999999995e-8"),
         (-1e-7, "-9.9999999999999995e-8"),
         (-3e-9, "-3.0000000000000000e-9"),
