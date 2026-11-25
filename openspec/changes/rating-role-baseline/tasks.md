@@ -20,8 +20,8 @@
 - [x] 5.2 Implement the tables in `report.ts` (`renderMarkdown`, `renderHtml`)
 
 ## 6. Acceptance on real data (controller step, light on the machine: it only re-renders records)
-- [ ] 6.1 Re-render `runs/leaderboard-h2-all` and the R3 leaderboard run (task 9.2 of `search-bots-r3`, when it exists) with the new default; confirm `pass` is 1000 in both role leaderboards, the ordering of the global table equals the `random`-anchored one, and read the ridge ranges; write the result into the final summary
+- [x] 6.1 Re-render `runs/leaderboard-h2-all` and the R3 leaderboard run (task 9.2 of `search-bots-r3`, when it exists) with the new default; confirm `pass` is 1000 in both role leaderboards, the ordering of the global table equals the `random`-anchored one, and read the ridge ranges; write the result into the final summary
 
 ## 7. Verify
-- [ ] 7.1 `pnpm --filter @asl/arena test` (when the machine is quiet) and `pnpm typecheck`; coverage script extended to the `RBL` prefix; every RBL-001..004 appears in a test title
-- [ ] 7.2 Local commit with explicit `git add`; no push
+- [x] 7.1 `pnpm --filter @asl/arena test` (when the machine is quiet) and `pnpm typecheck`; coverage script extended to the `RBL` prefix; every RBL-001..004 appears in a test title
+- [x] 7.2 Local commit with explicit `git add`; no push
