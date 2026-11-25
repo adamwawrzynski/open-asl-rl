@@ -10,6 +10,7 @@ Layout: `asl_rl/` (package, imported from this directory, not installed), `tests
 ```
 uv run pytest
 uv run python -m asl_rl.train_bc --dataset <dir> --config <json> --out <dir>
+uv run python -m asl_rl.parity --model <model.json> --decisions <decisions.json> --out <logits.json>
 ```
 
 `train_bc` trains `asl_rl.model.CandidateScorer` on the train split, keeps the epoch with the lowest validation loss and writes `model.json` (the model of
@@ -31,6 +32,32 @@ the trainer does not set it and only the CPU path is tested.
 
 The Node check of the export (`tests/test_train_bc.py`, the real `loadImitationModel` of the fork through its `tsx`) runs when the fork checkout is found
 (default: the sibling `open-asl` worktree, or `ASL_FORK_DIR`) and is skipped otherwise; the Python re-implementation of the loader rules always runs.
+
+## Parity fixture (IMP-003)
+
+`asl_rl.parity` writes the Python logits of the parity fixture. It rebuilds the network from the exported `model.json` ONLY (numpy, float64 arithmetic on the
+float32 values, no torch, the way the TypeScript forward pass does it), scores every decision of a decisions file
+(`{"schema": 1, "decisions": [{"context": [C], "candidates": [{"type": <index>, "numeric": [K]}, ...]}, ...]}`) and writes `{schema, count, modelSha256,
+decisionsSha256, logits}` with every logit rounded to float32 and printed so that it round-trips; the same inputs give the same bytes. A decisions file whose
+widths do not fit the model, with a type index outside `[0, vocab)` or with a number that is not a finite float32-exact value is refused (exit 2, nothing
+written). `tests/test_parity.py` checks the generator against the torch `CandidateScorer` forward of the trained model.
+
+The committed fixture lives in the fork, `packages/bots/test/fixtures/imitation-parity/` (`model.json`, `config.json`, `decisions.json`, `logits.json`); the
+TypeScript test is `packages/bots/test/imitation-parity.test.ts`. Regeneration, in this order (only when the features, the model format or the trainer change):
+
+```
+# 1. the model: a real run of the trainer on the RL fixture dataset (60 samples), with the committed config
+uv run python -m asl_rl.train_bc --dataset ../packages/arena/test/fixtures/imitation-fixture --config <fork>/packages/bots/test/fixtures/imitation-parity/config.json --out <empty dir>
+cp <empty dir>/model.json <fork>/packages/bots/test/fixtures/imitation-parity/model.json
+# 2. the decisions, featurised by the fork's own features on seeded games (in the fork, packages/bots)
+UPDATE_PARITY=1 npx vitest run test/imitation-parity.test.ts
+# 3. the Python logits
+uv run python -m asl_rl.parity --model <fork>/.../model.json --decisions <fork>/.../decisions.json --out <fork>/.../logits.json
+```
+
+`tests/test_parity.py` (when the fork checkout is found, see above) fails when the committed `logits.json` differs from what step 3 produces from the committed
+`model.json` and `decisions.json`. Note: the model is trained on 60 samples, so some context features have the floored std and the logits are large (-90 to
+-1950): float32 resolves such a logit to ~1e-4 only, which is why the TypeScript comparison uses the float64-computed, float32-rounded logits of this generator.
 
 ## Toolchain notes
 
