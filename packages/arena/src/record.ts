@@ -292,11 +292,13 @@ export interface RecordSummary {
   result: GameResult | null;
   capped: boolean;
   steps: number;
+  /** The record's wall time in ms (its cost, SEA-005); absent on a summary built without it. */
+  ms?: number;
   progress: Record<SideId, ProgressItem[]>;
 }
 
 /** The fields of `RecordSummary`, in the order of the interface (a test checks that a summary has no others). */
-export const SUMMARY_FIELDS = ['key', 'run', 'rulesVersion', 'los', 'scenarioId', 'balance', 'bots', 'searchStats', 'result', 'capped', 'steps', 'progress'] as const;
+export const SUMMARY_FIELDS = ['key', 'run', 'rulesVersion', 'los', 'scenarioId', 'balance', 'bots', 'searchStats', 'result', 'capped', 'steps', 'ms', 'progress'] as const;
 
 /** Copies the summary fields of a record; the original (and its heavy fields) can then be dropped. */
 export function summarize(rec: GameRecord): RecordSummary {
@@ -314,6 +316,7 @@ export function summarize(rec: GameRecord): RecordSummary {
   };
   if (rec.balance !== undefined) s.balance = rec.balance;
   if (rec.searchStats !== undefined) s.searchStats = rec.searchStats;
+  if (typeof rec.ms === 'number') s.ms = rec.ms;
   return s;
 }
 

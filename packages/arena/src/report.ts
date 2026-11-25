@@ -1,6 +1,7 @@
 import type { RunRef } from './provenance';
 import { DEFAULT_RIDGE, bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
 import type { BotSpec, LosMode, RecordSummary } from './record';
+import { searchBlocks, searchComputeRows, type ComputeRow } from './searchRows';
 import { R1_SCENARIOS } from './tasks';
 
 /** Head-to-head result of one (scenario, bot A on side A, bot B on side B) pairing; A is the alphabetically first bot key. */
@@ -136,6 +137,8 @@ export interface LeaderboardData {
   /** Why R1 was skipped although a heuristic bot exists (several variants without `opts.r1Bot`); else null. */
   r1Note: string | null;
   r1: R1Verdict | null;
+  /** Rating versus core-seconds per game of every bot (SEA-005); absent when no search bot occurs. */
+  searchCompute?: ComputeRow[];
 }
 
 export interface LeaderboardOptions {
@@ -621,7 +624,7 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
   const hasRandom = botList.some((b) => b.id === RANDOM);
   const r1 = r1Bot !== null && hasRandom ? r1Verdict(records, r1Bot, keyOf) : null;
 
-  return {
+  const data: LeaderboardData = {
     runs: [...runs.values()],
     rulesVersions: sortedUnique(records.map((r) => r.rulesVersion)),
     los: sortedUnique(records.map((r) => r.los)) as LosMode[],
@@ -642,12 +645,15 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
     r1Note,
     r1,
   };
+  const searchCompute = searchComputeRows(data, records, keyOf);
+  if (searchCompute !== null) data.searchCompute = searchCompute;
+  return data;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Rendering: one neutral document model, two serialisers.
 
-type Block =
+export type Block =
   | { kind: 'title'; text: string }
   | { kind: 'heading'; text: string }
   | { kind: 'subheading'; text: string }
@@ -893,7 +899,7 @@ function blocks(d: LeaderboardData): Block[] {
   if (self) out.push({ kind: 'subheading', text: 'Self-play side balance' }, self);
   out.push({ kind: 'heading', text: 'Scenarios' }, scenarioTable(d), { kind: 'subheading', text: 'Scenario flags' }, flagTable(d));
   out.push(...r1Blocks(d));
-  return out;
+  return searchBlocks(d, out);
 }
 
 const escMd = (s: string): string => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
