@@ -221,7 +221,7 @@ def test_IMP001_loss_is_the_masked_softmax_cross_entropy_of_the_chosen_index_and
     for i, n in enumerate([1, 3, 6]):
         want += float(-torch.log_softmax(logits[i, :n].detach().double(), 0)[chosen[i]])
     loss = m.loss(context, types, numeric, mask, chosen)
-    assert abs(float(loss) - want / 3) < 1e-5  # the mean over the decisions
+    assert abs(float(loss.detach()) - want / 3) < 1e-5  # the mean over the decisions
     loss.backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in m.parameters())
 
@@ -229,7 +229,7 @@ def test_IMP001_loss_is_the_masked_softmax_cross_entropy_of_the_chosen_index_and
 def test_IMP001_a_forced_decision_with_one_candidate_has_zero_loss():
     m = make_model()
     context, types, numeric, mask, chosen = make_batch([1], 3)
-    assert abs(float(m.loss(context, types, numeric, mask, chosen))) < 1e-7
+    assert abs(float(m.loss(context, types, numeric, mask, chosen).detach())) < 1e-7
 
 
 def test_IMP001_normalization_is_applied_to_the_raw_inputs():

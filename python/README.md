@@ -12,8 +12,16 @@ uv run pytest
 uv run python -m asl_rl.train_bc --dataset <dir> --config <json> --out <dir>
 ```
 
-The second command is NOT implemented yet: `asl_rl.train_bc` comes with the trainer unit (IMP-001). Only the toolchain test and the dataset
-reader (`asl_rl.dataset`) exist so far.
+`train_bc` trains `asl_rl.model.CandidateScorer` on the train split, keeps the epoch with the lowest validation loss and writes `model.json` (the model of
+IMP-002), `report.json` and `config.json` into `--out` (which must be empty or absent). It never reads the test split. Every refusal (unknown config key, more
+than 200000 weights, a non-empty `--out`, a corrupt dataset) prints `train_bc: refused: ...` and exits with code 2. With `"useContext": false` it trains the
+context-free baseline of IME-002: no `model.json` (it is never a bot model), the weights go to `baseline.pt` and the report says `"baseline": true`.
+
+Configuration keys (all optional; unknown keys are refused): `contextHidden` [64, 32], `candidateHidden` [64, 32], `headHidden` [64] (may be `[]`),
+`embeddingDim` 8, `lr` 0.001, `batchSize` 64, `maxEpochs` 50, `patience` 5, `weightDecay` 0.0 (AdamW), `seed` 0, `useContext` true.
+
+The Node check of the export (`tests/test_train_bc.py`, the real `loadImitationModel` of the fork through its `tsx`) runs when the fork checkout is found
+(default: the sibling `open-asl` worktree, or `ASL_FORK_DIR`) and is skipped otherwise; the Python re-implementation of the loader rules always runs.
 
 ## Toolchain notes
 
