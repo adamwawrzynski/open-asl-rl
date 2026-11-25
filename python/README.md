@@ -47,6 +47,9 @@ decisionsSha256, logits}` with every logit rounded to float32 and printed so tha
 widths do not fit the model, with a type index outside `[0, vocab)` or with a number that is not a finite float32-exact value is refused (exit 2, nothing
 written). `tests/test_parity.py` checks the generator against the torch `CandidateScorer` forward of the trained model.
 
+IMP-003 says the fixture decisions are stored in a dataset shard; the fork has no IMD-004 reader, so they are a JSON of the featurised decisions (the same inputs; deviation
+described in the fixture's own `README.md` and amended in the spec at archive).
+
 The committed fixture lives in the fork, `packages/bots/test/fixtures/imitation-parity/` (`model.json`, `config.json`, `decisions.json`, `logits.json`); the
 TypeScript test is `packages/bots/test/imitation-parity.test.ts`. Regeneration, in this order (only when the features, the model format or the trainer change):
 

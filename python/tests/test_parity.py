@@ -267,20 +267,75 @@ def test_IMP003_the_committed_fixture_is_not_degenerate_every_normalised_input_a
     assert min(n["context"]["std"]) >= 0.01 and min(n["candidate"]["std"]) >= 0.01  # the trainer's stdFloor
 
 
+# torch float32 forward vs the committed logits: measured 1.43e-6 on the development machine (float32 accumulation over inputs of up to ~260 sigma); 1e-5 leaves
+# a margin of about 7x for another CPU / BLAS build and is still 1e4 times below the smallest effect of any forward-pass mutation seen (>= 0.05)
+F32_TOL = 1e-5
+
+
+def assert_logits_close(got: list[list[float]], want: list[list[float]], atol: float) -> float:
+    """Asserts every logit of `want` is within `atol` (absolute) of `got`; returns the largest difference."""
+    assert [len(g) for g in got] == [len(w) for w in want]
+    worst = 0.0
+    for gs, ws in zip(got, want):
+        for g, w in zip(gs, ws):
+            assert abs(g - w) <= atol, (g, w)
+            worst = max(worst, abs(g - w))
+    return worst
+
+
+def test_IMP003_the_float32_tolerance_is_pinned_one_perturbed_logit_of_2e5_fails_it():
+    got = [[0.5, -1.25, 3.0], [2.0, 2.5]]
+    assert assert_logits_close(got, got, F32_TOL) == 0.0
+    assert assert_logits_close(got, [[0.5 + 4e-6, -1.25, 3.0], [2.0, 2.5]], F32_TOL) == pytest.approx(4e-6)  # float32-scale noise passes
+    for r, c in ((0, 1), (1, 0)):
+        bad = [list(row) for row in got]
+        bad[r][c] += 2e-5
+        with pytest.raises(AssertionError):
+            assert_logits_close(got, bad, F32_TOL)
+
+
 @needs_fork
 def test_IMP003_the_committed_logits_are_those_of_the_torch_forward_of_the_committed_model():
-    """torch float32 forward (the trained model as it runs) within 2e-6 absolute of the committed logits (measured: 1.4e-6, float32 accumulation over inputs of
-    up to ~260 sigma; the logits are of order 1, so the committed float32 rounding is ~2e-7), and the float64 forward of the same module within one float32 ulp."""
+    """torch float32 forward (the trained model as it runs) within `F32_TOL` of the committed logits, and the float64 forward of the same module within one float32
+    ulp (the committed logits are float64 arithmetic rounded to float32)."""
     doc = json.loads((COMMITTED / "model.json").read_text())
     decisions = json.loads((COMMITTED / "decisions.json").read_text())["decisions"]
     got = json.loads((COMMITTED / "logits.json").read_text())["logits"]
     assert len(got) == len(decisions) >= 200
     f64 = torch_logits(doc, decisions, torch.float64)
-    f32_ = torch_logits(doc, decisions, torch.float32)
-    worst32 = 0.0
-    for gs, a, b in zip(got, f64, f32_):
-        for g, x, y in zip(gs, a, b):
+    for gs, a in zip(got, f64):
+        for g, x in zip(gs, a):
             assert abs(x - g) <= abs(float(np.spacing(np.float32(g)))), (g, x)
-            worst32 = max(worst32, abs(y - g))
+    worst32 = assert_logits_close(got, torch_logits(doc, decisions, torch.float32), F32_TOL)
     print(f"torch float32 vs committed logits: max abs diff {worst32:.3e}")
-    assert worst32 < 2e-6, worst32
+
+
+@needs_fork
+def test_IMP003_config_json_is_the_configuration_the_model_was_trained_with():
+    doc = json.loads((COMMITTED / "model.json").read_text())
+    assert json.loads((COMMITTED / "config.json").read_text()) == doc["provenance"]["config"]
+
+
+# ---------------------------------------------------------------------------------------------------- the format floor of the normalisation
+
+
+def test_IMP003_the_normalisation_divides_by_max_std_and_the_format_floor_1e6():
+    x, mean = np.array([1.0, 1.0, 1.0, 5.0]), np.array([0.0, 0.0, 0.0, 2.0])
+    z = parity.normalise(x, mean, np.array([0.0, 1e-9, 1e-6, 0.5]))
+    assert z[0] == pytest.approx(1e6, rel=1e-12) and z[1] == pytest.approx(1e6, rel=1e-12)  # a std below the format floor is floored
+    assert z[2] == pytest.approx(1e6, rel=1e-12) and z[3] == pytest.approx(6.0)  # at the floor, and above it, unchanged
+    assert parity.STD_FLOOR == 1e-6
+
+
+def test_IMP003_a_stored_std_below_the_format_floor_scores_as_the_floor_end_to_end(trained):
+    """A hand-built model (only float32-exactness is checked here) with std 0 / 1e-9 gives the logits of std 1e-6."""
+    d, doc = trained
+    dec = json.loads((d / "decisions.json").read_text())["decisions"][:5]
+
+    def logits(std_ctx: float, std_cand: float):
+        m = json.loads(json.dumps(doc))
+        m["normalization"]["context"]["std"][0] = std_ctx
+        m["normalization"]["candidate"]["std"][0] = std_cand
+        return parity.score_decisions(parity.Network(m), {"decisions": dec})
+
+    assert logits(0.0, f32(1e-9)) == logits(f32(1e-6), f32(1e-6)) and logits(0.0, 0.0) == logits(f32(1e-6), f32(1e-6))

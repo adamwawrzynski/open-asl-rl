@@ -29,6 +29,11 @@ import numpy as np
 STD_FLOOR = 1e-6  # (x - mean) / max(std, STD_FLOOR), as the loader and the forward pass of the fork
 
 
+def normalise(x: np.ndarray, mean: np.ndarray, std: np.ndarray) -> np.ndarray:
+    """`(x - mean) / max(std, STD_FLOOR)`: the standardisation of the loader and of the forward pass of the fork (the format floor, whatever the trainer stored)."""
+    return (x - mean) / np.maximum(std, STD_FLOOR)
+
+
 class ParityError(Exception):
     """An input that cannot be scored: refused, never repaired."""
 
@@ -124,10 +129,10 @@ class Network:
 
     def logits(self, context: np.ndarray, types: list[int], numeric: np.ndarray) -> list[float]:
         """One logit per candidate: `head(concat(ctx, embedding[type], candidate encoding))`, ctx the same for every candidate."""
-        c = (context - self.norm_ctx[0]) / np.maximum(self.norm_ctx[1], STD_FLOOR)
+        c = normalise(context, *self.norm_ctx)
         for w, b in self.ctx_layers:
             c = np.maximum(c @ w.T + b, 0.0)
-        x = (numeric - self.norm_cand[0]) / np.maximum(self.norm_cand[1], STD_FLOOR)
+        x = normalise(numeric, *self.norm_cand)
         for w, b in self.cand_layers:
             x = np.maximum(x @ w.T + b, 0.0)
         h = np.concatenate([np.broadcast_to(c, (len(types), c.shape[0])), self.embedding[types], x], axis=1)
