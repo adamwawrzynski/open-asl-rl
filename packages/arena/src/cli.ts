@@ -97,8 +97,9 @@ Commands:
       --los <grid|pixel>   line-of-sight mode (default ${DEFAULTS.los})
       --record <mode>      trajectory | events | actions (default ${DEFAULTS.record})
       --seed-prefix <p>    prefix of the game seeds (default "${DEFAULTS.seedPrefix}"); r4trn (the training data of the
-                           learned-value experiment) is played here, r4sel and r4acc are refused (they belong to
-                           the value validation, VEX-001)
+                           learned-value experiment) and r5trn (the training games of the imitation experiment) are
+                           played here; r4sel and r4acc (the value validation, VEX-001) and r5acc (the imitation
+                           validation, IME-001) are refused
       --max-steps <n>      actions after which a game is stopped as capped (default ${DEFAULTS.maxSteps})
       --workers <n>        worker threads (default: CPU count - 2, at least 1; here ${DEFAULTS.workers})
       --anchor <bot>       rating anchor of the leaderboard (default: random, if present)
@@ -282,7 +283,7 @@ Commands:
       seedPrefix, gamesPerCell, scenarios }; only the full run (budgets exactly 4,8,16,32,128, the five scenarios,
       --seeds 5, --max-steps 3000, --measure-sims 32) may write it: any other value needs --config-out; a run that did not measure all of
       4, 8, 16 and 32 writes a config marked "partial" with no primary budget. The seed prefix scal is disjoint from tune-g, cal, val,
-      valb, fixv, arena-, d<digits>, gate, sval, r4trn, r4sel and r4acc.
+      valb, fixv, arena-, d<digits>, gate, sval, r4trn, r4sel, r4acc, r5trn and r5acc.
 
   arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
              [--canary-from <dir> [--canary-mirrored]] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
