@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -724,7 +725,7 @@ def test_IMP001_a_diverged_run_is_refused_naming_the_epoch_and_writes_nothing(pl
     out = tmp_path / "out"
     with pytest.raises(train_bc.Refused) as e:
         run(planted, out, lr=1e30, maxEpochs=3)
-    assert "diverged" in str(e.value) and "epoch 1" in str(e.value)
+    assert "diverged" in str(e.value) and re.search(r"\bepoch 1\b", str(e.value))
     assert not out.exists()
 
 
@@ -739,7 +740,7 @@ def test_IMP001_a_run_that_diverges_in_a_later_epoch_names_that_epoch(planted, t
     monkeypatch.setattr(train_bc, "validation_loss", Scripted([3.0, 2.0, float("nan")]))
     with pytest.raises(train_bc.Refused) as e:
         run(planted, tmp_path / "out", maxEpochs=5)
-    assert "epoch 3" in str(e.value)
+    assert re.search(r"\bepoch 3\b", str(e.value))
 
 
 # ---------------------------------------------------------------------------------------------------- fix round 1: per scenario and per action type
@@ -780,7 +781,7 @@ def test_IMP001_per_scenario_and_per_action_type_agreement_group_by_the_teachers
     got = train_bc.metrics(model, train_bc.to_data(dataset.load(d, ("train",))), manifest)
     types, scen = manifest["actionTypes"], manifest["scenarios"]
     assert got["samples"] == 6 and got["top1"] == pytest.approx(3 / 6) and got["top3"] == pytest.approx(5 / 6)
-    # per TEACHER's chosen type: type 0 {row 3}: chosen type 0? no -> rows by chosen candidate type: r0 t0, r1 t1, r2 t2, r3 t1, r4 t1, r5 t1
+    # grouped by the type of the TEACHER's chosen candidate: rows 0..5 choose types 0, 1, 2, 1, 1, 1 (so type 1 has 4 samples, type 3 none)
     assert got["perActionType"] == {
         types[0]: {"samples": 1, "top1": 1.0, "top3": 1.0},
         types[1]: {"samples": 4, "top1": 0.25, "top3": 0.75},
@@ -858,4 +859,66 @@ def test_IMP001_a_non_finite_train_loss_is_refused_even_when_the_validation_loss
     monkeypatch.setattr(train_bc, "validation_loss", Scripted([3.0, 2.0, 1.0]))
     with pytest.raises(train_bc.Refused) as e:
         run(planted, tmp_path / "out", lr=1e30, maxEpochs=3)
-    assert "train loss" in str(e.value) and "epoch 1" in str(e.value)
+    assert "train loss" in str(e.value) and re.search(r"\bepoch 1\b", str(e.value))
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 2: the mask is exactly the candidate count
+
+
+def test_IMP001_every_pass_of_training_and_evaluation_gets_the_true_mask_of_its_rows(planted, tmp_path, monkeypatch):
+    """The mask handed to the network is True on exactly the first n slots of every row, n the decision's real candidate count (a mask that drops a real
+    candidate, belongs to another row or is inverted fails here directly, not through the planted rule)."""
+    true_n = {}
+    for split in ("train", "validation"):
+        ds = dataset.load(planted, (split,))
+        for i in range(len(ds)):
+            true_n[ds.context[i].tobytes()] = int(ds.mask[i].sum())
+    assert len(true_n) == 800  # contexts are distinct, so a row is identified by its context
+    seen = {"train": 0, "eval": 0, "rows": 0}
+    real = train_bc.CandidateScorer.forward
+
+    def spy(self, context, types, numeric, mask):
+        assert mask.dtype == torch.bool and mask.shape == types.shape
+        for i in range(context.shape[0]):
+            n = true_n[context[i].numpy().tobytes()]
+            assert int(mask[i].sum()) == n, f"row {i}: the mask has {int(mask[i].sum())} candidates, the decision has {n}"
+            assert bool(mask[i, :n].all()) and not bool(mask[i, n:].any())
+            seen["rows"] += 1
+        seen["train" if self.training else "eval"] += 1
+        return real(self, context, types, numeric, mask)
+
+    monkeypatch.setattr(train_bc.CandidateScorer, "forward", spy)
+    run(planted, tmp_path / "out", maxEpochs=2)
+    assert (
+        seen["train"] >= 2 * 19 and seen["eval"] >= 2 and seen["rows"] >= 2 * (600 + 200)
+    )  # training batches, the validation passes and the final report passes
+
+
+# ---------------------------------------------------------------------------------------------------- fix round 2: the train-loss curve is the sample-weighted mean
+
+
+def test_IMP001_the_epoch_train_loss_is_the_sample_weighted_mean_of_the_per_decision_losses(planted, monkeypatch):
+    config = Config.from_dict(
+        cfg(maxEpochs=1, batchSize=599, lr=1e-9)
+    )  # two batches of 599 and 1 decisions; the weights hardly move in the two steps
+    model, tr, va = fresh_model(config, planted)
+    train = train_bc.to_data(tr)
+    spy = BatchSpy(monkeypatch, train)
+    # the per-decision losses of the initial model, one decision at a time in float64 (independent of the batching and of `evaluate`)
+    per_decision = []
+    with torch.no_grad():
+        for i in range(len(tr)):
+            n = int(tr.mask[i].sum())
+            logits = model(
+                torch.from_numpy(tr.context[i : i + 1]),
+                torch.from_numpy(tr.types[i : i + 1, :n]),
+                torch.from_numpy(tr.numeric[i : i + 1, :n]),
+                torch.ones(1, n, dtype=torch.bool),
+            )
+            per_decision.append(float(-torch.log_softmax(logits[0].double(), 0)[int(tr.chosen[i])]))
+    curves = train_bc.fit(model, train, train_bc.to_data(va), config)
+    assert [len(b) for b in spy.batches] == [599, 1]
+    weighted = float(np.mean(per_decision))
+    unweighted = float(np.mean([np.mean([per_decision[i] for i in b]) for b in spy.batches]))
+    assert abs(weighted - unweighted) > 1e-3  # the two conventions differ here, so the check can fail
+    assert curves["train"][0] == pytest.approx(weighted, abs=1e-5)
