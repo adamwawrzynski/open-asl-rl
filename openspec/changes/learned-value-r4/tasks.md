@@ -26,12 +26,12 @@
 - [x] 4.3 Implement the extractor (replay in the fork with checkpoint checks) and the splitter
 - [x] 4.4 Write failing tests for the trainer: byte-identical reruns, planted signal recovered, regularisation chosen on validation only [VAL-005]
 - [x] 4.5 Implement the deterministic L2 logistic regression and the model writer with provenance
-- [ ] 4.6 After the R3 calibration has finished: play the training games (decided bots, `--record actions`, grid, seed prefix `r4trn`), extract, train, commit the model and `experiments/r4-value.json` (data hash, regularisation list, pin)
+- [x] 4.6 After the R3 calibration has finished: play the training games (decided bots, `--record actions`, grid, seed prefix `r4trn`), extract, train, commit the model and `experiments/r4-value.json` (data hash, regularisation list, pin)
 
 ## 5. Predictive gate and cost (VEX-002, VEX-003)
 
 - [x] 5.1 Write failing tests for the AUC difference with a cluster bootstrap interval and the decision (pass, interval touching 0, lower AUC), and that `evaluate` reproduces 0.656 on the gate rows [VEX-002]
-- [ ] 5.2 Implement `arena value-gate` and run it; write `experiments/M1-r4-gate.md` (untracked); if the result is "learned value not better" stop and report
+- [x] 5.2 Implement `arena value-gate` and run it; write `experiments/M1-r4-gate.md` (untracked); if the result is "learned value not better" stop and report
 - [x] 5.3 Write failing tests for the cost measurement report (same positions for both values, calls per scenario) [VEX-003]
 - [ ] 5.4 Implement and run the single-worker cost measurement (after the R3 calibration)
 
