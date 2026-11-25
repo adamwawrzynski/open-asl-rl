@@ -112,19 +112,51 @@ describe('[IMD-004] round trip', () => {
 });
 
 describe('[IMD-004] cluster split', () => {
-  it('maps fnv1a32(scenario|baseSeed) % 10 to test (0), validation (1) and train (the rest), pinned on independently computed values', () => {
-    // FNV-1a 32 of the UTF-8 text, computed outside this code base (Python, standard offset basis 0x811c9dc5, prime 0x01000193).
-    const cases: [string, string, number, number, SplitName][] = [
-      ['sk-s7', 'r5trn-0', 4216641950, 0, 'test'],
-      ['sk-s7', 'r5trn-3', 4199864331, 1, 'validation'],
-      ['sk-s7', 'r5trn-2', 4183086712, 2, 'train'],
-      ['sk-s7', 'r5trn-1', 4233419569, 9, 'train'],
-    ];
-    for (const [scenario, seed, hash, residue, split] of cases) {
-      expect(fnv1a32(`${scenario}|${seed}`)).toBe(hash);
-      expect(hash % 10).toBe(residue);
-      expect(clusterSplit(scenario, seed)).toBe(split);
+  // FNV-1a 32 of `scenario|baseSeed` for one string per residue 0..9 of the modulus, computed OUTSIDE this code base (Python: offset basis
+  // 0x811c9dc5, prime 0x01000193, over the UTF-8 bytes). The expected split byte is the rule of IMD-004 written out: residue 0 is test (2), 1 is
+  // validation (1), every other residue is train (0). This table is the oracle; no arena helper is used to derive an expectation from.
+  const RESIDUES: { text: string; hash: number; residue: number; split: SplitName; byte: number }[] = [
+    { text: 'sk-s7|r5trn-0', hash: 4216641950, residue: 0, split: 'test', byte: 2 },
+    { text: 'sk-s7|r5trn-3', hash: 4199864331, residue: 1, split: 'validation', byte: 1 },
+    { text: 'sk-s7|r5trn-2', hash: 4183086712, residue: 2, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-14', hash: 1049938143, residue: 3, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-15', hash: 1033160524, residue: 4, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-12', hash: 1016382905, residue: 5, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-4', hash: 4283752426, residue: 6, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-7', hash: 4266974807, residue: 7, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-6', hash: 4250197188, residue: 8, split: 'train', byte: 0 },
+    { text: 'sk-s7|r5trn-1', hash: 4233419569, residue: 9, split: 'train', byte: 0 },
+  ];
+
+  it('the oracle table covers all ten residues and its hashes are consistent with the arena fnv1a32', () => {
+    expect(RESIDUES.map((r) => r.residue)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    for (const r of RESIDUES) {
+      expect(r.hash % 10, r.text).toBe(r.residue);
+      expect(fnv1a32(r.text), r.text).toBe(r.hash);
     }
+  });
+
+  it('maps residue 0 to test, 1 to validation and every other residue (2..9) to train, through clusterSplit', () => {
+    for (const r of RESIDUES) {
+      const [scenario, seed] = r.text.split('|') as [string, string];
+      expect(clusterSplit(scenario, seed), r.text).toBe(r.split);
+    }
+  });
+
+  it('writes the split byte of the independent oracle (0 train, 1 validation, 2 test) for one sample of each residue', async () => {
+    const samples = RESIDUES.map((r, i) => {
+      const [scenario, baseSeed] = r.text.split('|') as [string, string];
+      return makeSample({ scenario, baseSeed, n: 2, decisionIndex: i });
+    });
+    const m = await writeDataset(samples, out('d'), { ...OPTS, shardSamples: 100 });
+    const size = 13 + 4 * CONTEXT_FEATURE_NAMES.length + 2 * (2 + 4 * CANDIDATE_FEATURE_NAMES.length);
+    const buf = readFileSync(out('d/' + m.shards[0]!.file));
+    expect(buf.length).toBe(size * RESIDUES.length);
+    RESIDUES.forEach((r, i) => expect(buf.readUInt8((i + 1) * size - 1), r.text).toBe(r.byte));
+    expect(m.counts.perSplit.test.samples).toBe(1);
+    expect(m.counts.perSplit.validation.samples).toBe(1);
+    expect(m.counts.perSplit.train.samples).toBe(8);
+    expect(all(out('d')).map((s) => s.split)).toEqual(RESIDUES.map((r) => r.split));
   });
 
   it('puts both mirrors of a seed and all turns of a game in the same split, and the manifest counts equal the counts found by reading the shards', async () => {
