@@ -276,3 +276,196 @@ def test_IMD004_reserved_meta_bits_and_a_bad_split_byte_are_refused(copy):
     edited_manifest(copy, fix)
     with pytest.raises(DatasetError, match=r"shard-0000\.bin: sample 0.*split byte"):
         dataset.verify(copy)
+
+
+# ---------------------------------------------------------------------------------------------------- every sample, not only the first
+
+
+def independent_decode(shard: bytes, c: int, k: int) -> list[dict]:
+    """The sample layout of dataset.ts decoded with plain struct reads, the oracle for the reader (no code shared with it)."""
+    out, pos = [], 0
+    while pos < len(shard):
+        (n,) = struct.unpack_from("<I", shard, pos)
+        ctx = struct.unpack_from(f"<{c}f", shard, pos + 4)
+        p = pos + 4 + 4 * c
+        types, numeric = [], []
+        for _ in range(n):
+            types.append(struct.unpack_from("<H", shard, p)[0])
+            numeric.append(list(struct.unpack_from(f"<{k}f", shard, p + 2)))
+            p += 2 + 4 * k
+        chosen, meta, split = struct.unpack_from("<IIB", shard, p)
+        out.append(
+            {
+                "context": list(ctx),
+                "types": types,
+                "numeric": numeric,
+                "chosen": chosen,
+                "scenario": meta & 0xFF,
+                "seat": (meta >> 8) & 1,
+                "mirror": (meta >> 9) & 1,
+                "turn": (meta >> 16) & 0xFF,
+                "split": split,
+            }
+        )
+        pos = p + 9
+    return out
+
+
+def assert_dataset_equals_oracle(ds_dir: Path, shard_files: list[str], manifest: dict) -> list[dict]:
+    c, k = len(manifest["contextFeatureNames"]), len(manifest["candidateFeatureNames"])
+    want = [s for f in shard_files for s in independent_decode((ds_dir / f).read_bytes(), c, k)]
+    ds = dataset.load(ds_dir, SPLIT_NAMES)
+    samples = list(dataset.iter_samples(ds_dir, SPLIT_NAMES))
+    assert len(ds) == len(samples) == len(want)
+    assert ds.scenario.tolist() == [w["scenario"] for w in want]
+    assert ds.seat.astype(int).tolist() == [w["seat"] for w in want]
+    assert ds.mirror.astype(int).tolist() == [w["mirror"] for w in want]
+    assert ds.turn.tolist() == [w["turn"] for w in want]
+    assert ds.split.tolist() == [w["split"] for w in want]
+    assert ds.chosen.tolist() == [w["chosen"] for w in want]
+    for i, (s, w) in enumerate(zip(samples, want, strict=True)):
+        assert s.scenario_index == w["scenario"] and s.scenario == manifest["scenarios"][w["scenario"]]
+        assert (s.seat, s.mirror, s.turn) == (bool(w["seat"]), bool(w["mirror"]), w["turn"])
+        assert s.split == SPLIT_NAMES[w["split"]] and s.chosen == w["chosen"]
+        assert s.context.tolist() == w["context"] and s.types.tolist() == w["types"] and s.numeric.tolist() == w["numeric"]
+        n = len(w["types"])
+        assert (
+            ds.context[i].tolist() == w["context"] and ds.types[i, :n].tolist() == w["types"] and ds.numeric[i, :n].tolist() == w["numeric"]
+        )
+    return want
+
+
+def test_IMD004_every_fixture_sample_equals_an_independent_decode_including_meta_fields():
+    want = assert_dataset_equals_oracle(FIXTURE, [s["file"] for s in MANIFEST["shards"]], MANIFEST)
+    # the fixture varies in the fields under test (a constant field would pin nothing)
+    assert len({w["turn"] for w in want}) > 1 and len({w["seat"] for w in want}) == 2 and len({w["scenario"] for w in want}) == 3
+
+
+def craft(d: Path, samples: list[dict], c: int = 47, k: int = 11, n_types: int | None = None, n_scenarios: int = 14) -> dict:
+    """Writes a one-shard dataset with a valid manifest (counts, sha256) from `samples`, the way the TypeScript writer would lay it out.
+
+    A sample is `{context, cands: [(type, [numeric])], chosen, scenario, seat, mirror, turn, split}` (split is the byte 0/1/2); every key but
+    `context` and `cands` is optional (0).
+    """
+    m = json.loads(json.dumps(MANIFEST))
+    m["contextFeatureNames"] = [f"c{i}" for i in range(c)]
+    m["candidateFeatureNames"] = [f"k{i}" for i in range(k)]
+    m["actionTypes"] = m["actionTypes"][:n_types]
+    m["scenarios"] = m["scenarios"][:n_scenarios]
+    shard = b""
+    zero = lambda: {"samples": 0, "candidates": 0}
+    counts = {
+        "samples": 0,
+        "candidates": 0,
+        "perSplit": {s: zero() for s in SPLIT_NAMES},
+        "perScenario": {s: zero() for s in m["scenarios"]},
+        "perSplitScenario": {sp: {s: zero() for s in m["scenarios"]} for sp in SPLIT_NAMES},
+    }
+    for s in samples:
+        meta = s.get("scenario", 0) | (int(s.get("seat", 0)) << 8) | (int(s.get("mirror", 0)) << 9) | (s.get("turn", 0) << 16)
+        shard += struct.pack("<I", len(s["cands"])) + struct.pack(f"<{c}f", *s["context"])
+        for t, numeric in s["cands"]:
+            shard += struct.pack("<H", t) + struct.pack(f"<{k}f", *numeric)
+        split = s.get("split", 0)
+        shard += struct.pack("<IIB", s.get("chosen", 0), meta, split)
+        n = len(s["cands"])
+        for cnt in (counts, counts["perSplit"][SPLIT_NAMES[split]], counts["perScenario"][m["scenarios"][s.get("scenario", 0)]]):
+            cnt["samples"] += 1
+            cnt["candidates"] += n
+        cnt = counts["perSplitScenario"][SPLIT_NAMES[split]][m["scenarios"][s.get("scenario", 0)]]
+        cnt["samples"] += 1
+        cnt["candidates"] += n
+    (d / "shard-0000.bin").write_bytes(shard)
+    m["shards"] = [{"file": "shard-0000.bin", "samples": len(samples), "bytes": len(shard), "sha256": hashlib.sha256(shard).hexdigest()}]
+    m["counts"] = counts
+    write_manifest(d, m)
+    return m
+
+
+def test_IMD004_crafted_shard_pins_turn_seat_mirror_scenario_and_split_bits(tmp_path):
+    ctx = [0.5] * 47
+    cand = [(0, [1.0] * 11), (60, [2.0] * 11)]
+    samples = [
+        {"context": ctx, "cands": cand, "scenario": 5, "seat": 1, "mirror": 1, "turn": 200, "split": 2, "chosen": 1},
+        {"context": ctx, "cands": cand, "scenario": 13, "seat": 0, "mirror": 1, "turn": 255, "split": 1, "chosen": 0},
+        {"context": ctx, "cands": cand, "scenario": 1, "seat": 1, "mirror": 0, "turn": 3, "split": 0, "chosen": 1},
+        {"context": ctx, "cands": cand, "scenario": 255 % 14, "seat": 0, "mirror": 0, "turn": 128, "split": 0, "chosen": 0},
+    ]
+    m = craft(tmp_path, samples)
+    ds = dataset.load(tmp_path, SPLIT_NAMES)
+    assert ds.turn.tolist() == [200, 255, 3, 128]
+    assert ds.seat.tolist() == [True, False, True, False] and ds.mirror.tolist() == [True, True, False, False]
+    assert ds.scenario.tolist() == [5, 13, 1, 255 % 14]
+    assert [s.scenario for s in dataset.iter_samples(tmp_path, SPLIT_NAMES)] == [m["scenarios"][i] for i in (5, 13, 1, 255 % 14)]
+    assert ds.split.tolist() == [2, 1, 0, 0] and ds.chosen.tolist() == [1, 0, 1, 0]
+    assert_dataset_equals_oracle(tmp_path, ["shard-0000.bin"], m)
+
+
+# ---------------------------------------------------------------------------------------------------- the checksum is a sequential sum
+
+
+def test_IMD004_value_checksum_is_a_sequential_left_to_right_float64_sum(tmp_path):
+    # 1e30, -1e30, 1.0 then zeros: added left to right the sum is 1.0; any pairwise or reordered sum (np.sum, 16 values = 2 lanes of 8) gives 0.0
+    ctx = [1e30, -1e30, 1.0] + [0.0] * 13
+    craft(tmp_path, [{"context": ctx, "cands": [(0, [0.0])]}], c=16, k=1, n_types=1, n_scenarios=1)
+    got = dataset.checksums(tmp_path)
+    assert got["valueChecksum"] == "1.0000000000000000"
+
+
+# ---------------------------------------------------------------------------------------------------- refusals without a test so far
+
+
+def test_IMD004_a_chosen_index_outside_the_candidates_is_refused_naming_the_shard(tmp_path):
+    craft(tmp_path, [{"context": [0.0] * 47, "cands": [(0, [0.0] * 11), (1, [0.0] * 11)], "chosen": 2}])
+    with pytest.raises(DatasetError, match=r"shard-0000\.bin: sample 0.*chosen 2"):
+        dataset.verify(tmp_path)
+
+
+def test_IMD004_an_out_of_vocabulary_action_type_is_refused_when_decoded(tmp_path):
+    # NOTE: the type index is range-checked at decode time (iter_samples / load), not by verify (see the module doc)
+    n_types = len(MANIFEST["actionTypes"])
+    craft(tmp_path, [{"context": [0.0] * 47, "cands": [(0, [0.0] * 11), (n_types, [0.0] * 11)]}])
+    with pytest.raises(DatasetError, match=rf"shard-0000\.bin: sample 0: type index {n_types} is not"):
+        dataset.load(tmp_path, ("train",))
+    with pytest.raises(DatasetError, match=rf"type index {n_types}"):
+        list(dataset.iter_samples(tmp_path, ("train",)))
+
+
+def test_IMD004_a_shard_changed_after_verification_is_refused_at_decode_time(copy):
+    it = dataset.iter_samples(copy, ("train",))  # verified here, decoded lazily
+    p = copy / "shard-0000.bin"
+    b = bytearray(p.read_bytes())
+    b[50] ^= 0x01
+    p.write_bytes(bytes(b))
+    with pytest.raises(DatasetError, match=r"shard-0000\.bin.*sha256"):
+        next(it)
+
+
+# ---------------------------------------------------------------------------------------------------- the checksum string
+
+
+@pytest.mark.parametrize(
+    "x,want",
+    [  # the right-hand sides are node's `x.toPrecision(17)`
+        (1e21, "1.0000000000000000e+21"),
+        (-1e21, "-1.0000000000000000e+21"),
+        (1e30, "1.0000000000000000e+30"),
+        (1e17, "1.0000000000000000e+17"),
+        (1e16, "10000000000000000"),
+        (9007199254740994.0, "9007199254740994.0"),
+        (1e-6, "9.9999999999999995e-7"),
+        (1e-7, "9.9999999999999995e-8"),
+        (-1e-7, "-9.9999999999999995e-8"),
+        (-3e-9, "-3.0000000000000000e-9"),
+        (1e-300, "1.0000000000000000e-300"),
+        (5e-324, "4.9406564584124654e-324"),
+        (1.7976931348623157e308, "1.7976931348623157e+308"),
+        (0.0, "0.0000000000000000"),
+        (-0.0, "0.0000000000000000"),
+        (-1.5, "-1.5000000000000000"),
+        (0.1, "0.10000000000000001"),
+        (123456.789, "123456.78900000000"),
+    ],
+)
+def test_IMD004_checksum_formatter_matches_javascript_to_precision_17(x, want):
+    assert dataset._to_precision_17(x) == want

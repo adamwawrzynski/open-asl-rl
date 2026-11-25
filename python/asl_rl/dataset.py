@@ -16,7 +16,8 @@ Public API (everything raises `DatasetError` naming the dataset directory and, w
 - `load_manifest(dir)`: the manifest as a dict, checked (schema, featureSchema, layout, shard list, `counts.samples` against the shards).
 - `verify(dir)`: integrity only, nothing is decoded: every shard present, byte length, sha256, structure (sample boundaries, split byte, reserved meta bits,
   scenario index, `chosen < n`), shard sample counts, and every count of the manifest (`counts.samples/candidates/perSplit/perScenario/perSplitScenario`) against
-  the data. Returns a summary dict.
+  the data. Returns a summary dict. The action type index of a candidate is NOT range-checked here (that needs the candidate bytes): an out-of-vocabulary
+  type index is refused when the sample is decoded (`iter_samples`, `load`), with the shard and sample named.
 - `iter_samples(dir, splits)`: lazily yields `Sample` objects of the given splits in file order.
 - `load(dir, splits)`: the same samples as one `Dataset` of numpy arrays, padded to the largest candidate count with a mask (see `Dataset`; this is the
   layout the trainer batches from).
@@ -399,7 +400,12 @@ def load(dir: str | Path, splits: Sequence[str]) -> Dataset:
 
 
 def _to_precision_17(x: float) -> str:
-    """JavaScript's `x.toPrecision(17)` (17 significant digits, exponent form outside 1e-7 < |x| < 1e17)."""
+    """JavaScript's `x.toPrecision(17)` (17 significant digits, exponent form outside 1e-7 < |x| < 1e17).
+
+    Identical for zero, negatives, exponent forms and integers. The one known difference: on an exact decimal tie (the 18th digit is exactly 5 in the binary
+    expansion, only possible for magnitudes about 1e12..1e15) Python rounds half to even and JavaScript rounds half up. The checksum is an integrity aid for the
+    cross-language check, not a gate (nothing refuses a dataset on it), so the case is accepted, not handled.
+    """
     if x == 0:
         return "0." + "0" * 16
     mantissa, exp = f"{x:.16e}".split("e")
