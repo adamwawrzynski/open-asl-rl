@@ -56,7 +56,7 @@
 
 - [x] 9.1 In the fork register only `mcts2` (default `sims` = the validated primary budget), listed after `heuristic2-t0` (and `heuristic2-t1` if it exists) and before `heuristic2-v20`, with failing identity tests first, including that `greedy2` is not registered (id, name, version, parameters, hash differs from `heuristic2`); no logic edits [SEA-006]
 - [x] 9.2a Write a failing test that the report generator lists `mcts2` at each budget as its own row with core-seconds per game and the rating-versus-compute table [SEA-005]
-- [ ] 9.2 Leaderboard run (also when nothing was accepted) with `random, pass, heuristic, heuristic2, heuristic2-t1 (when it exists), greedy2, mcts2 at the calibrated grid (8, 32, 128 unless SEA-003 reduced it; a reduced grid always contains the primary budget)` at the validation pin (search bots through arena specs, no pin bump); report in `reports/` with the rating-versus-core-seconds table [SEA-005]
+- [x] 9.2 Leaderboard run (also when nothing was accepted) with `random, pass, heuristic, heuristic2, heuristic2-t1 (when it exists), greedy2, mcts2 at the calibrated grid (8, 32, 128 unless SEA-003 reduced it; a reduced grid always contains the primary budget)` at the validation pin (search bots through arena specs, no pin bump); report in `reports/` with the rating-versus-core-seconds table [SEA-005]
 
 ## 10. Verify
 
