@@ -6,18 +6,18 @@ The bots package SHALL provide `FEATURE_SCHEMA_V2 = 2` with `candidateFeaturesV2
 schema 1: the first 11 candidate entries and the first 47 context entries are exactly those of `candidateFeatures` and `contextFeatures` of schema 1 (same
 order, same values), `ACTION_TYPES`, `PHASES` and `DECISION_KINDS` are unchanged, and the schema 1 functions and constants stay exported and unchanged. The new
 entries SHALL be appended, in this order, and defined as follows (a candidate is an action of `side` in the redacted `view` the bot sees; "goal hexes" are
-those `goalHexesFor` of the Heuristic 2 planner gives the acting stack for the victory conditions of `side`; "path cost" is the `cost` of `findPath` of
+the union of `goalHexesFor` of the Heuristic 2 planner over the non-achieved, non-veto leaves of the goal tree of the victory conditions of `side`, the same set for every candidate of the decision; "path cost" is the `cost` of `findPath` of
 the Heuristic 2 planner with the threat map of `side`, capped at `PATH_COST_CAP` = 99, and "reachable" is its `reachable`):
 - Candidate (group A, for an action with an end hex `to` of a step, else for its target hex, else 0 and `hasPath` 0):
   `hasPath` (1 when the action has a start and an end hex on the map and a goal hex exists); `pathCostEnd` (path cost from the end hex to the nearest
-  goal hex); `pathCostDelta` (path cost from the stack's start hex minus `pathCostEnd`); `pathTurnsEnd` (`turnsNeeded` from the end hex, capped);
+  goal hex); `pathCostDelta` (path cost from the stack's start hex minus `pathCostEnd`); `pathTurnsEnd` (`turnsNeeded` from the end hex, capped at `PATH_COST_CAP`);
   `goalReachable` (1 when the end hex reaches a goal hex); `stepCos` (the cosine between the step vector, start hex to end hex, and the vector start hex to
-  the nearest goal hex, both in Cartesian coordinates of the map; 0 for an action that is not a step); `targetThreat` (`ThreatMap.at` of the target hex);
+  the nearest goal hex BY HEX DISTANCE (not by path), both in Cartesian coordinates of the map; 0 for an action that is not a step); `targetThreat` (`ThreatMap.at` of the target hex);
   `targetFirers` (the number of `ThreatMap.sources` of the target hex); `targetTem` (the terrain effects modifier of the target hex as the rules' query gives
   it for a unit standing there; 0 off the map); `temDelta` (`targetTem` minus the same for the stack's start hex); `fireSeverity` (for a fire action,
-  `expectedIftSeverity` of the shot's firepower at its range against the TEM of the target hex, the same function the threat map uses; 0 for any other
-  action); `friendsOnTarget` (own pieces on the target hex, weapons excluded); `enemiesAdjacent` (enemy pieces on the six hexes around the target hex);
-  `targetX`, `targetY`, `startX`, `startY` (the target hex and the stack's start hex in map coordinates divided by the map's extent, in [0, 1]; 0 when absent).
+  `expectedIftSeverity` of the shot's firepower at its range against the TEM of the target hex, the same function the threat map uses, with the schema 1 `firepower` and `range` rules (an ordnance or gun action uses the gun's `ife` at the threat map's default range); 0 for any other
+  action); `friendsOnTarget` (own pieces on the target hex; only support weapons are excluded, as `enemyOnTarget` of schema 1, so guns, wrecks and the acting stack itself count); `enemiesAdjacent` (enemy pieces on the six hexes around the target hex);
+  `targetX`, `targetY`, `startX`, `startY` (the target hex and the stack's start hex in map coordinates, minus the map's minimum and divided by the map's extent, in [0, 1]; 0 when absent).
 - Candidate (group B, for the pieces the action names, or for the moving stack as in schema 1): `pinnedShare` and `brokenShare` (the fraction of the acting pieces
   that are pinned / broken, as `isPinned` / `isBroken`); `leaderPresent` (1 when a leader is among them); `stackSize` (the number of units on the start hex);
   `mfLeft` (the remaining movement factors of the moving stack, as the rules' `unit.mf` query minus the spent ones that `moveState` records; 0 when no move is
