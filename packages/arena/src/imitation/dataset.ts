@@ -179,6 +179,34 @@ export interface WriteOptions {
 const zeroCount = (): Count => ({ samples: 0, candidates: 0 });
 const emptyByScenario = (): Record<string, Count> => Object.fromEntries(SEARCH_SCENARIOS.map((s) => [s, zeroCount()]));
 
+/** The uint32 metadata word of a decision (layout `META_LAYOUT`). */
+function metaWord(scenario: number, seat: number, mirror: boolean, turn: number): number {
+  const f = META_LAYOUT.fields;
+  return ((scenario << f.scenario.shift) | (seat << f.seat.shift) | ((mirror ? 1 : 0) << f.mirror.shift) | (turn << f.turn.shift)) >>> 0;
+}
+
+/** What a decision is, apart from its vectors: the candidate count, the recorded action index, the metadata word and the split byte (IMF-003: the R5 dataset and the re-extraction must agree on every sample). */
+export interface DecisionKey {
+  candidates: number;
+  chosen: number;
+  meta: number;
+  split: number;
+}
+
+/** The key of a sample as the writer encodes it (the same `metaWord` and split rule; no range checks: the writer makes those). */
+export function decisionKeyOf(raw: ImitationSample, schema: FeatureSchemaId = 1): DecisionKey {
+  const z = sizesOf(schema);
+  const m = raw.meta;
+  return { candidates: raw.candidates.length, chosen: raw.chosen, meta: metaWord(SEARCH_SCENARIOS.indexOf(m.scenario), raw.context[z.seatFlag] === 1 ? 1 : 0, m.mirror, m.turn), split: SPLIT_NAMES.indexOf(clusterSplit(m.scenario, m.baseSeed)) };
+}
+
+/** The fields of a metadata word, for a message. */
+export function describeMetaWord(word: number): string {
+  const f = META_LAYOUT.fields;
+  const sc = (word >>> f.scenario.shift) & 0xff;
+  return `0x${word.toString(16).padStart(8, '0')} (scenario ${sc} ${SEARCH_SCENARIOS[sc] ?? '?'}, seat ${(word >>> f.seat.shift) & 1}, mirror ${(word >>> f.mirror.shift) & 1}, turn ${(word >>> f.turn.shift) & 0xff})`;
+}
+
 /** Encodes one sample (layout at the top of the file), refusing what does not fit the format. `at` names the sample in errors. */
 function encodeSample(raw: ImitationSample, at: string, z: Sizes): { bytes: Buffer; split: SplitName; scenario: string; candidates: number } {
   const s = checkSampleShape(raw, at);
@@ -215,8 +243,7 @@ function encodeSample(raw: ImitationSample, at: string, z: Sizes): { bytes: Buff
   });
   buf.writeUInt32LE(s.chosen, p);
   p += 4;
-  const meta = (scenario << META_LAYOUT.fields.scenario.shift) | (seat << META_LAYOUT.fields.seat.shift) | ((s.meta.mirror ? 1 : 0) << META_LAYOUT.fields.mirror.shift) | (s.meta.turn << META_LAYOUT.fields.turn.shift);
-  buf.writeUInt32LE(meta >>> 0, p);
+  buf.writeUInt32LE(metaWord(scenario, seat, s.meta.mirror, s.meta.turn), p);
   p += 4;
   buf.writeUInt8(SPLIT_NAMES.indexOf(split), p);
   return { bytes: buf, split, scenario: s.meta.scenario, candidates: n };
@@ -466,6 +493,51 @@ function* decodeShard(buf: Buffer, info: ShardInfo, wanted: ReadonlySet<number>,
     k++;
   }
   if (k !== info.samples) throw new DatasetError(`shard ${info.file}: holds ${k} samples, the manifest says ${info.samples}`);
+}
+
+export interface DecisionKeyReader {
+  manifest: Manifest;
+  /** The key of every sample in file order, shard by shard (one shard in memory at a time); no vector is decoded. */
+  keys(): Generator<DecisionKey>;
+}
+
+/**
+ * Opens a dataset for the comparison of IMF-003: the same manifest checks and the same verification of EVERY shard (present, byte length, sha256) as `readDataset`,
+ * then streams the candidate count, chosen index, metadata word and split byte of every sample without decoding its vectors.
+ */
+export function readDecisionKeys(dir: string): DecisionKeyReader {
+  const mp = join(dir, 'manifest.json');
+  if (!existsSync(mp)) throw new DatasetError(`${dir}: no manifest.json`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(mp, 'utf8'));
+  } catch (e) {
+    throw new DatasetError(`${mp}: not valid JSON (${(e as Error).message})`);
+  }
+  const manifest = checkManifest(dir, parsed);
+  for (const s of manifest.shards) checkShard(dir, s);
+  const z = sizesOf(manifest.featureSchema);
+  return {
+    manifest,
+    *keys(): Generator<DecisionKey> {
+      for (const info of manifest.shards) {
+        const buf = checkShard(dir, info);
+        let pos = 0;
+        let k = 0;
+        while (pos < buf.length) {
+          const n = pos + 4 <= buf.length ? buf.readUInt32LE(pos) : 0;
+          const size = 13 + 4 * z.C + n * (2 + 4 * z.K);
+          if (n < 1 || pos + size > buf.length) throw new DatasetError(`shard ${info.file}: sample ${k}: candidate count ${n} does not fit the shard`);
+          const at = pos + 4 + 4 * z.C + n * (2 + 4 * z.K);
+          const split = buf.readUInt8(pos + size - 1);
+          if (split >= SPLIT_NAMES.length) throw new DatasetError(`shard ${info.file}: sample ${k}: split byte ${split} is not 0, 1 or 2`);
+          yield { candidates: n, chosen: buf.readUInt32LE(at), meta: buf.readUInt32LE(at + 4), split };
+          pos += size;
+          k++;
+        }
+      }
+    },
+  };
 }
 
 // ------------------------------------------------------------------------------------------------------------------ checksums

@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FEATURE_LISTS } from '@asl/bots';
 import { main, USAGE, type CliIo } from '../src/cli';
 import { loadImitationConfig, type ImitationConfig } from '../src/imitation/config';
-import { clusterSplit, DatasetError, readDataset, writeDataset } from '../src/imitation/dataset';
-import { CLUSTERS_FILE, EXTRACT_SUMMARY_FILE, ImitationExtractRefusal, runImitationExtract, type Extractor, type ImitationExtractDeps, type ImitationExtractOptions } from '../src/imitation/extractRun';
+import { clusterSplit, DatasetError, decisionKeyOf, readDataset, readDecisionKeys, writeDataset } from '../src/imitation/dataset';
+import { CLUSTERS_FILE, EXTRACT_SUMMARY_FILE, ImitationExtractRefusal, ImitationSameAsRefusal, SAME_AS_DIFF_FILE, runImitationExtract, type Extractor, type ImitationExtractDeps, type ImitationExtractOptions } from '../src/imitation/extractRun';
 import { buildImitationPlan } from '../src/imitation/plan';
 import { GATE_SCENARIOS } from '../src/search/gate';
 import { fnv1a32 } from '../src/value/split';
@@ -19,6 +19,7 @@ import { encodeVariant } from '../src/variant';
 import { readDecisionRecords } from '../../../vendor/open-asl/packages/bots/eval/decision-extract';
 import type { DecisionOutput, DecisionRecord } from '../../../vendor/open-asl/packages/bots/eval/decision-extract';
 import { fakeRecord } from './fixtures';
+import type { ImitationSample } from '../src/imitation/sample';
 import { makeSample, mulberry32 } from './imitationData';
 
 /**
@@ -71,13 +72,15 @@ interface Behaviour {
   forced?: (schema: 1 | 2, r: DecisionRecord) => number;
   /** An exclusion reason of the record, by schema (null: used). */
   exclude?: (schema: 1 | 2, r: DecisionRecord) => string | null;
+  /** Changes the decision `i` of the record (a permuted chosen index, another turn, ...), by schema. */
+  tweak?: (schema: 1 | 2, r: DecisionRecord, i: number, s: ImitationSample) => ImitationSample;
 }
 
 /**
  * A stand-in for the fork's extractor with its contract: the decisions (their number, the candidate count, the chosen index, the metadata) do not depend on the
  * schema, the vectors are those of the schema, sized by its lists, the schema 2 ones being the schema 1 values followed by extra values.
  */
-function fakeExtractor(b: Behaviour = {}, spy: { schemas: unknown[] } = { schemas: [] }): Extractor {
+function fakeExtractor(b: Behaviour = {}, spy: { schemas: unknown[]; records?: string[] } = { schemas: [] }): Extractor {
   return {
     readDecisionRecords,
     extractAll(records: Iterable<DecisionRecord>, opts): DecisionOutput {
@@ -85,6 +88,7 @@ function fakeExtractor(b: Behaviour = {}, spy: { schemas: unknown[] } = { schema
       const schema = opts.featureSchema ?? 1;
       const out: DecisionOutput = { samples: [], teacherSeen: [], total: { games: 0, used: 0, samples: 0, forced: 0, excluded: {} }, perScenario: {} };
       for (const r of records) {
+        spy.records?.push(`${r.scenarioId}|${r.seed}|${r.mirror}`);
         const sc = (out.perScenario[r.scenarioId] ??= { games: 0, used: 0, samples: 0, forced: 0, excluded: {} });
         const reason = b.exclude?.(schema, r) ?? null;
         const n = b.samples?.(schema, r) ?? 3;
@@ -103,7 +107,8 @@ function fakeExtractor(b: Behaviour = {}, spy: { schemas: unknown[] } = { schema
         for (let i = 0; i < n; i++) {
           // the decision draws are those of schema 1 whatever the schema; `makeSample` adds the extra vector entries of schema 2 from their own generator
           const rnd = mulberry32(fnv1a32(`${r.seed}|${r.mirror}|${i}`));
-          out.samples.push(makeSample({ scenario: r.scenarioId, baseSeed: r.seed, mirror: r.mirror, turn: 1 + i, decisionIndex: 4 * i + 1, attacker: i % 2 === 0, n: 2 + ((i + r.seed.length) % 5), rnd, featureSchema: schema }));
+          const s = makeSample({ scenario: r.scenarioId, baseSeed: r.seed, mirror: r.mirror, turn: 1 + i, decisionIndex: 4 * i + 1, attacker: i % 2 === 0, n: 2 + ((i + r.seed.length) % 5), rnd, featureSchema: schema });
+          out.samples.push(b.tweak?.(schema, r, i, s) ?? s);
         }
       }
       return out;
@@ -122,7 +127,20 @@ async function r5Dataset(extractor: Extractor = fakeExtractor()): Promise<string
   return inDir;
 }
 
+const SPLIT_BYTE_NAMES = ['train', 'validation', 'test'] as const;
 const left = (name: string): string[] => (existsSync(join(dir, name)) ? readdirSync(join(dir, name)) : []);
+
+/** A copy of the stored R5 dataset directory `r5` as `name`, its manifest edited (the shards stay valid: they are named by the manifest and checked by their own hashes). */
+function r5Copy(name: string, edit: (m: any) => void): string {
+  cpSync(join(dir, 'r5'), join(dir, name), { recursive: true });
+  const m = JSON.parse(readFileSync(join(dir, name, 'manifest.json'), 'utf8'));
+  edit(m);
+  writeFileSync(join(dir, name, 'manifest.json'), `${JSON.stringify(m, null, 2)}\n`);
+  return join(dir, name);
+}
+
+/** The global index, in dataset order, of the first sample of the game `scenario|seed|mirror` of GAMES() (3 samples per game by default). */
+const firstSampleOf = (scenario: string, seed: string, mirror: boolean): number => GAMES().findIndex((r) => r.scenarioId === scenario && r.seed === seed && Boolean(r.mirror) === mirror) * 3;
 
 describe('[IMF-003] the feature schema is a parameter of the extraction', () => {
   it('[IMF-003] a schema 2 extraction passes the schema to the extractor, writes vectors of the schema 2 sizes and a manifest with featureSchema 2 and the schema 2 name lists', async () => {
@@ -301,58 +319,201 @@ describe('[IMF-003] same decisions as the R5 dataset', () => {
   });
 });
 
-describe('[IMF-003] a count that differs from the R5 manifest stops the extraction', () => {
-  const nothingWritten = (): void => {
-    expect(existsSync(join(dir, 'v2', 'manifest.json')), 'no manifest').toBe(false);
-    expect(left('v2'), 'nothing is left in the output directory').toEqual([]);
-  };
+const isGame = (r: DecisionRecord, g: GameRecord): boolean => r.scenarioId === g.scenarioId && r.seed === g.seed && Boolean(r.mirror) === Boolean(g.mirror);
+/** Nothing of a dataset is left after a refusal: no manifest, shard, cluster file or summary; the only file allowed is the record of the differences. */
+const refusedClean = (name = 'v2'): void => {
+  expect(existsSync(join(dir, name, 'manifest.json')), 'no manifest').toBe(false);
+  expect(left(name).filter((f) => f !== SAME_AS_DIFF_FILE), 'nothing but the differences is left in the output directory').toEqual([]);
+};
+const diffFile = (name = 'v2'): { sameAs: string; r5DatasetHash: string; differences: string[]; firstDifferingSample: Record<string, unknown> | null } => JSON.parse(readFileSync(join(dir, name, SAME_AS_DIFF_FILE), 'utf8'));
 
-  it('[IMF-003] fewer samples than the R5 manifest: refused with the counts of both, exit-2 class, and no manifest, shard, cluster file or summary is left', async () => {
+describe('[IMF-003] a decision that differs from the R5 dataset stops the extraction at the first sample', () => {
+  const G = (n: number): GameRecord => GAMES()[n]!;
+  const gi = 7; // the 8th game of the file: S[0], r5trn-3, mirrored
+  const target = G(gi);
+  const targetStart = (): number => gi * 3;
+
+  it('[IMF-003] --same-as takes the R5 dataset directory (or its manifest.json): identical decisions pass either way, and the dataset hash is that of the manifest file', async () => {
     const inDir = await r5Dataset();
-    const r5 = JSON.parse(readFileSync(r5Manifest(), 'utf8')).counts.samples as number;
-    const short = fakeExtractor({ samples: (schema, r) => (schema === 2 && r.seed === 'r5trn-3' && !r.mirror && r.scenarioId === S[0] ? 2 : 3) });
-    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: r5Manifest(), shardSamples: 7 }), deps(short));
-    await expect(p).rejects.toBeInstanceOf(ImitationExtractRefusal);
-    await expect(p).rejects.toThrow(new RegExp(`samples: this extraction ${r5 - 1}, the R5 manifest ${r5}`));
-    nothingWritten();
+    const a = await runImitationExtract(opts(inDir, 'a', { featureSchema: 2, sameAs: join(dir, 'r5') }), deps());
+    const b = await runImitationExtract(opts(inDir, 'b', { featureSchema: 2, sameAs: r5Manifest() }), deps());
+    expect(a.derivedFrom).toEqual(b.derivedFrom);
+    expect(a.derivedFrom!.datasetHash).toBe(sha(readFileSync(r5Manifest())));
+    for (const n of left('a')) expect(readFileSync(join(dir, 'a', n)).equals(readFileSync(join(dir, 'b', n))), n).toBe(true);
+    expect(left('a')).not.toContain(SAME_AS_DIFF_FILE);
   });
 
-  it('[IMF-003] a different number of forced decisions, of used games, and of exclusions is each refused with both numbers', async () => {
+  it('[IMF-003] a permuted chosen index with every count unchanged is refused at that sample: its index, scenario, seed, both values, and the extraction stops there', async () => {
     const inDir = await r5Dataset();
-    const forced = fakeExtractor({ forced: (schema) => (schema === 2 ? 3 : 2) });
-    await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: r5Manifest() }), deps(forced))).rejects.toThrow(/forced: this extraction 108, the R5 manifest 72/);
-    nothingWritten();
-    const excluded = fakeExtractor({ exclude: (schema, r) => (schema === 2 && r.seed === 'r5trn-2' && r.scenarioId === S[1] ? 'no winner' : null) });
-    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: r5Manifest() }), deps(excluded));
-    await expect(p).rejects.toThrow(/used: this extraction 34, the R5 manifest 36/);
-    await expect(p).rejects.toThrow(/excluded no winner: this extraction 2, the R5 manifest 0/);
-    nothingWritten();
-  });
-
-  it('[IMF-003] a per-split count that differs names the split (the total can still be equal)', async () => {
-    const inDir = await r5Dataset();
-    // one sample moves from a game of a test cluster to a game of a train cluster: the total is the same, the two splits are not
-    const key = (r: GameRecord): string => `${r.scenarioId}|${r.seed}`;
-    const plain = GAMES().filter((r) => !r.mirror);
-    const inTest = plain.find((r) => clusterSplit(r.scenarioId, r.seed) === 'test')!;
-    const inTrain = plain.find((r) => clusterSplit(r.scenarioId, r.seed) === 'train')!;
-    expect(inTest).toBeDefined();
-    const moved = fakeExtractor({ samples: (schema, r) => (schema !== 2 ? 3 : `${r.scenarioId}|${r.seed}` === key(inTrain) && !r.mirror ? 4 : `${r.scenarioId}|${r.seed}` === key(inTest) && !r.mirror ? 2 : 3) });
-    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: r5Manifest() }), deps(moved));
+    const idx = targetStart() + 1;
+    const r5 = [...readDataset(join(dir, 'r5')).samples()][idx]!;
+    const n = r5.candidates.length;
+    const spy = { schemas: [] as unknown[], records: [] as string[] };
+    const permuted = fakeExtractor({ tweak: (schema, r, i, s) => (schema === 2 && isGame(r, target) && i === 1 ? { ...s, chosen: (s.chosen + 1) % n } : s) }, spy);
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5'), shardSamples: 7 }), deps(permuted));
+    await expect(p).rejects.toBeInstanceOf(ImitationSameAsRefusal);
     await expect(p).rejects.toBeInstanceOf(ImitationExtractRefusal);
     const message = await p.then(() => '', (e: Error) => e.message);
-    expect(message).toMatch(/train samples: this extraction \d+, the R5 manifest \d+/);
-    expect(message).toMatch(/test samples: this extraction \d+, the R5 manifest \d+/);
-    expect(message).not.toMatch(/validation samples:/);
-    expect(message).not.toMatch(/(differ: |; )samples: this extraction/); // the total is equal: it is not listed
-    nothingWritten();
+    expect(message).toContain(`sample #${idx}`);
+    expect(message).toContain(target.scenarioId);
+    expect(message).toContain(target.seed);
+    expect(message).toMatch(/mirrored/);
+    expect(message).toContain(`chosen: this extraction ${(r5.chosen + 1) % n}, the R5 dataset ${r5.chosen}`);
+    expect(message).not.toMatch(/candidates: this extraction|meta word|split:/); // only the chosen index differs
+    expect(spy.records.length, 'the extraction stopped at the game of the first difference').toBe(gi + 1);
+    refusedClean();
+    const d = diffFile();
+    expect(d.differences.some((x) => x.includes(`sample #${idx}`))).toBe(true);
+    expect(d.firstDifferingSample).toMatchObject({ index: idx, scenario: target.scenarioId, seed: target.seed });
+    expect(d.r5DatasetHash).toBe(sha(readFileSync(r5Manifest())));
   });
 
-  it('[IMF-003] a manifest that is not an R5 dataset manifest (missing, not JSON, schema 2, no counts) is refused before any record is read', async () => {
+  it('[IMF-003] a different candidate count, metadata word (turn) or split byte at one sample is refused the same way, each naming both values', async () => {
     const inDir = await r5Dataset();
-    const spied = { n: 0 };
-    const extractor = fakeExtractor();
-    const counting: Extractor = { readDecisionRecords: (p) => (spied.n++, extractor.readDecisionRecords(p)), extractAll: extractor.extractAll };
+    const idx = targetStart();
+    const r5 = [...readDataset(join(dir, 'r5')).samples()][idx]!;
+    const alt = Array.from({ length: 50 }, (_, k) => `x-${k}`).find((b) => clusterSplit(target.scenarioId, b) !== clusterSplit(target.scenarioId, target.seed))!;
+    const cases: [string, Behaviour['tweak'], RegExp][] = [
+      ['candidates', (_s, _r, _i, s) => ({ ...s, candidates: [...s.candidates, s.candidates[0]!] }), new RegExp(`candidates: this extraction ${r5.candidates.length + 1}, the R5 dataset ${r5.candidates.length}`)],
+      ['turn', (_s, _r, _i, s) => ({ ...s, meta: { ...s.meta, turn: s.meta.turn + 1 } }), new RegExp(`meta word: this extraction 0x[0-9a-f]+ \\(.*turn ${r5.meta.turn + 1}\\), the R5 dataset 0x[0-9a-f]+ \\(.*turn ${r5.meta.turn}\\)`)],
+      ['split', (_s, _r, _i, s) => ({ ...s, meta: { ...s.meta, baseSeed: alt } }), new RegExp(`split: this extraction ${clusterSplit(target.scenarioId, alt)}, the R5 dataset ${clusterSplit(target.scenarioId, target.seed)}`)],
+    ];
+    for (const [name, tweak, re] of cases) {
+      const spy = { schemas: [] as unknown[], records: [] as string[] };
+      const ex = fakeExtractor({ tweak: (schema, r, i, s) => (schema === 2 && isGame(r, target) && i === 0 ? tweak!(schema, r, i, s) : s) }, spy);
+      const p = runImitationExtract(opts(inDir, `v2-${name}`, { featureSchema: 2, sameAs: join(dir, 'r5') }), deps(ex));
+      await expect(p, name).rejects.toThrow(new RegExp(`sample #${idx}`));
+      await expect(p, name).rejects.toThrow(re);
+      expect(spy.records.length, name).toBe(gi + 1);
+      refusedClean(`v2-${name}`);
+    }
+  });
+
+  it('[IMF-003] a game with fewer samples in the middle stops the extraction within a few games of it, at a sample that no longer matches', async () => {
+    const inDir = await r5Dataset();
+    const spy = { schemas: [] as unknown[], records: [] as string[] };
+    const short = fakeExtractor({ samples: (schema, r) => (schema === 2 && isGame(r, target) ? 2 : 3) }, spy);
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5') }), deps(short));
+    await expect(p).rejects.toBeInstanceOf(ImitationSameAsRefusal);
+    const message = await p.then(() => '', (e: Error) => e.message);
+    const at = Number(/sample #(\d+)/.exec(message)![1]);
+    expect(at).toBeGreaterThanOrEqual(targetStart() + 2);
+    expect(spy.records.length).toBeLessThanOrEqual(gi + 4);
+    refusedClean();
+  });
+
+  it('[IMF-003] fewer samples than the R5 dataset in the LAST game: refused at the end with both counts, the shards already written are removed', async () => {
+    const inDir = await r5Dataset();
+    const last = G(GAMES().length - 1);
+    const short = fakeExtractor({ samples: (schema, r) => (schema === 2 && isGame(r, last) ? 2 : 3) });
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5'), shardSamples: 7 }), deps(short));
+    await expect(p).rejects.toBeInstanceOf(ImitationSameAsRefusal);
+    await expect(p).rejects.toThrow(/this extraction ended after 107 samples, the R5 dataset holds 108/);
+    refusedClean();
+  });
+
+  it('[IMF-003] more samples than the R5 dataset: refused at the first sample past its end, with both counts', async () => {
+    const inDir = await r5Dataset();
+    const last = G(GAMES().length - 1);
+    const long = fakeExtractor({ samples: (schema, r) => (schema === 2 && isGame(r, last) ? 4 : 3) });
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5') }), deps(long));
+    await expect(p).rejects.toThrow(/sample #108.*more samples than the R5 dataset \(108\)/s);
+    refusedClean();
+  });
+
+  it('[IMF-003] the refusal keeps same-as-diff.json (and no manifest); a later extraction into the same directory works and removes it', async () => {
+    const inDir = await r5Dataset();
+    const bad = fakeExtractor({ tweak: (schema, r, i, s) => (schema === 2 && isGame(r, target) && i === 1 ? { ...s, chosen: (s.chosen + 1) % s.candidates.length } : s) });
+    await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5') }), deps(bad))).rejects.toThrow(/sample #/);
+    expect(left('v2')).toEqual([SAME_AS_DIFF_FILE]);
+    expect(diffFile().differences.length).toBeGreaterThan(0);
+    await runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5') }), deps());
+    expect(left('v2')).toContain('manifest.json');
+    expect(left('v2')).not.toContain(SAME_AS_DIFF_FILE);
+  });
+});
+
+describe('[IMF-003] the aggregate counts of the R5 manifest, when every sample agrees', () => {
+  it('[IMF-003] a different number of forced decisions is refused with both numbers (no sample differs, so the aggregate check is the one that sees it)', async () => {
+    const inDir = await r5Dataset();
+    const forced = fakeExtractor({ forced: (schema) => (schema === 2 ? 3 : 2) });
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: r5Manifest() }), deps(forced));
+    await expect(p).rejects.toBeInstanceOf(ImitationSameAsRefusal);
+    await expect(p).rejects.toThrow(/forced: this extraction 108, the R5 manifest 72/);
+    refusedClean();
+    expect(diffFile().differences.some((d) => d.startsWith('forced:'))).toBe(true);
+  });
+
+  it('[IMF-003] a game used by the R5 extraction and excluded now (it had no samples) is refused: used and the exclusion reason, both numbers', async () => {
+    const x = GAMES()[2]!; // S[0], r5trn-1, plain
+    const beh: Behaviour = { samples: (_s, r) => (isGame(r, x) ? 0 : 3), exclude: (schema, r) => (schema === 2 && isGame(r, x) ? 'no winner' : null) };
+    const inDir = await r5Dataset(fakeExtractor(beh));
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: r5Manifest() }), deps(fakeExtractor(beh)));
+    await expect(p).rejects.toThrow(/used: this extraction 35, the R5 manifest 36/);
+    await expect(p).rejects.toThrow(/excluded no winner: this extraction 1, the R5 manifest 0/);
+    refusedClean();
+  });
+
+  it('[IMF-003] the teacherSeen difference (only known at the end) comes FIRST in the message and is never cut by the cap on the count lines; the cap says how many are left out', async () => {
+    const inDir = await r5Dataset();
+    const copy = r5Copy('r5b', (m) => {
+      m.teacherSeen[0].games = 99;
+      m.source.excluded = Object.fromEntries(Array.from({ length: 30 }, (_, k) => [`reason-${String(k).padStart(2, '0')}`, 1]));
+    });
+    const p = runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: copy }), deps());
+    const message = await p.then(() => '', (e: Error) => e.message);
+    expect(message).toContain('teacherSeen: this extraction');
+    expect(message.indexOf('teacherSeen:')).toBeLessThan(message.indexOf('excluded reason-00'));
+    expect(message).toMatch(/and \d+ more/);
+    refusedClean();
+    const d = diffFile();
+    expect(d.differences[0]).toMatch(/^teacherSeen:/);
+    expect(d.differences.length).toBeGreaterThan(30); // the file keeps every difference
+  });
+});
+
+describe('[IMF-003] the teacher, the seed prefix and the input files are checked before any game is read', () => {
+  it('[IMF-003] another teacher or another seed prefix in the R5 manifest is refused at once, naming it, before any record is read', async () => {
+    const inDir = await r5Dataset();
+    for (const [name, edit, re] of [
+      ['teacher', (m: any) => (m.teacher.paramsHash = 'someone-else'), /^.*teacher: this extraction .*someone-else/s],
+      ['prefix', (m: any) => (m.seedPrefixes = ['other']), /seedPrefixes: this extraction \["r5trn"\], the R5 manifest \["other"\]/],
+    ] as const) {
+      const spy = { schemas: [] as unknown[], records: [] as string[] };
+      const copy = r5Copy(`r5-${name}`, edit);
+      await expect(runImitationExtract(opts(inDir, `v2-${name}`, { featureSchema: 2, sameAs: copy }), deps(fakeExtractor({}, spy))), name).rejects.toThrow(re);
+      expect(spy.records, name).toEqual([]);
+      refusedClean(`v2-${name}`);
+    }
+  });
+
+  it('[IMF-003] input record files whose sha256 differs from the R5 manifest\'s source files are refused with both hashes, before their records are read', async () => {
+    await r5Dataset();
+    const other = writeRecords('in2', GAMES().slice(1));
+    const mine = sha(readFileSync(join(other, 'games-0001.jsonl.gz')));
+    const r5Hash = JSON.parse(readFileSync(r5Manifest(), 'utf8')).source.sources[0].files[0].sha256 as string;
+    expect(mine).not.toBe(r5Hash);
+    const spy = { schemas: [] as unknown[], records: [] as string[] };
+    const p = runImitationExtract(opts(other, 'v2', { featureSchema: 2, sameAs: join(dir, 'r5') }), deps(fakeExtractor({}, spy)));
+    await expect(p).rejects.toBeInstanceOf(ImitationSameAsRefusal);
+    await expect(p).rejects.toThrow(new RegExp(`games-0001\\.jsonl\\.gz.*${mine}.*${r5Hash}|games-0001\\.jsonl\\.gz.*${r5Hash}.*${mine}`, 's'));
+    expect(spy.records).toEqual([]);
+    refusedClean();
+  });
+
+  it('[IMF-003] a record file the R5 manifest lists but --in lacks is refused at the end, naming it; a manifest without source files skips the check', async () => {
+    const inDir = await r5Dataset();
+    const more = r5Copy('r5-more', (m) => m.source.sources[0].files.push({ name: 'games-0002.jsonl.gz', sha256: 'f'.repeat(64) }));
+    await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: more }), deps())).rejects.toThrow(/games-0002\.jsonl\.gz/);
+    refusedClean();
+    const none = r5Copy('r5-none', (m) => (m.source.sources = []));
+    const r = await runImitationExtract(opts(inDir, 'v2b', { featureSchema: 2, sameAs: none }), deps());
+    expect(r.manifest.featureSchema).toBe(2);
+  });
+
+  it('[IMF-003] a manifest that is not an R5 dataset manifest (missing, not JSON, schema 2, no counts) is refused before anything is read or written', async () => {
+    const inDir = await r5Dataset();
+    const spy = { schemas: [] as unknown[], records: [] as string[] };
     const bads: [string, string | null, RegExp][] = [
       ['missing', null, /nowhere\.json/],
       ['text', 'not json', /not valid JSON|JSON/],
@@ -362,19 +523,43 @@ describe('[IMF-003] a count that differs from the R5 manifest stops the extracti
     for (const [name, body, re] of bads) {
       const p = body === null ? join(dir, 'nowhere.json') : join(dir, `${name}.json`);
       if (body !== null) writeFileSync(p, body);
-      await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: p }), deps(counting)), name).rejects.toThrow(re);
+      await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: p }), deps(fakeExtractor({}, spy))), name).rejects.toThrow(re);
     }
-    expect(spied.n).toBe(0);
-    nothingWritten();
+    await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: join(dir, 'in') }), deps(fakeExtractor({}, spy)))).rejects.toThrow(/manifest\.json/); // a directory that is not a dataset
+    expect(spy.records).toEqual([]);
+    expect(left('v2')).toEqual([]);
+  });
+});
+
+describe('[IMF-003] the keys of the R5 dataset: streamed, verified, and the same word the writer encodes', () => {
+  const OPTS = { teacher: { id: 'mcts2', paramsHash: 'h' }, seedPrefixes: ['r5trn'], engineCommit: 'e'.repeat(40), shardSamples: 9 };
+  const sampleOf = (schema: 1 | 2, i: number): ImitationSample => makeSample({ scenario: S[i % 4]!, baseSeed: `r5trn-${i % 7}`, mirror: i % 3 === 0, turn: 1 + (i % 20), decisionIndex: i, attacker: i % 2 === 0, n: 2 + (i % 6), rnd: mulberry32(i + 5), featureSchema: schema });
+
+  it('[IMF-003] for both schemas the keys read from the shards are decisionKeyOf of the samples written, in order, and agree with the decoded samples', async () => {
+    for (const schema of [1, 2] as const) {
+      const samples = Array.from({ length: 25 }, (_, i) => sampleOf(schema, i));
+      await writeDataset(samples, join(dir, `d${schema}`), { ...OPTS, featureSchema: schema });
+      const keys = [...readDecisionKeys(join(dir, `d${schema}`)).keys()];
+      expect(keys).toEqual(samples.map((s) => decisionKeyOf(s, schema)));
+      const decoded = [...readDataset(join(dir, `d${schema}`)).samples()];
+      keys.forEach((k, i) => {
+        expect(k.candidates).toBe(decoded[i]!.candidates.length);
+        expect(k.chosen).toBe(decoded[i]!.chosen);
+        expect(SPLIT_BYTE_NAMES[k.split]).toBe(decoded[i]!.split);
+        expect(k.meta).toBe((decoded[i]!.meta.scenarioIndex | ((decoded[i]!.meta.seat ? 1 : 0) << 8) | ((decoded[i]!.meta.mirror ? 1 : 0) << 9) | (decoded[i]!.meta.turn << 16)) >>> 0);
+      });
+    }
   });
 
-  it('[IMF-003] a different teacher or seed prefix than the R5 manifest is refused too', async () => {
-    const inDir = await r5Dataset();
-    const m = JSON.parse(readFileSync(r5Manifest(), 'utf8'));
-    const other = join(dir, 'other.json');
-    writeFileSync(other, JSON.stringify({ ...m, teacher: { id: 'mcts2', paramsHash: 'someone-else' } }));
-    await expect(runImitationExtract(opts(inDir, 'v2', { featureSchema: 2, sameAs: other }), deps())).rejects.toThrow(/teacher/);
-    nothingWritten();
+  it('[IMF-003] a corrupt or missing shard is refused naming it before any key is produced; a manifest of another feature schema is read as it names itself', async () => {
+    await writeDataset(Array.from({ length: 25 }, (_, i) => sampleOf(1, i)), join(dir, 'd'), OPTS);
+    const bytes = readFileSync(join(dir, 'd', 'shard-0001.bin'));
+    bytes[5] = bytes[5]! ^ 0xff;
+    writeFileSync(join(dir, 'd', 'shard-0001.bin'), bytes);
+    expect(() => readDecisionKeys(join(dir, 'd'))).toThrow(/shard-0001\.bin.*sha256/);
+    rmSync(join(dir, 'd', 'shard-0002.bin'));
+    expect(() => readDecisionKeys(join(dir, 'd'))).toThrow(/shard-000[12]\.bin/);
+    expect(() => readDecisionKeys(join(dir, 'nowhere'))).toThrow(/manifest\.json/);
   });
 });
 
@@ -402,7 +587,11 @@ describe('[IMF-003] arena imitation-extract --feature-schema and --same-as', () 
     const text = USAGE.slice(USAGE.indexOf('arena imitation-extract'), USAGE.indexOf('arena imitation-cost'));
     expect(text).toContain('--feature-schema 1|2');
     expect(text).toMatch(/default 1/);
-    expect(text).toContain('--same-as <r5 manifest.json>');
+    expect(text).toContain('--same-as <r5 dataset dir | manifest.json>');
+    expect(text).toMatch(/sample by sample/);
+    expect(text).toMatch(/first (sample|difference)/);
+    expect(text).toContain('same-as-diff.json');
+    expect(text).toMatch(/sha256 of the input record files/);
     expect(text).toMatch(/exit code 2/);
   });
 
@@ -435,12 +624,22 @@ describe('[IMF-003] arena imitation-extract --feature-schema and --same-as', () 
 
   it('[IMF-003] a count mismatch with the R5 manifest is exit 2 with the counts of both on stderr and no manifest', async () => {
     const inDir = await r5Dataset();
-    const c = io(fakeExtractor({ samples: (schema, r) => (schema === 2 && r.seed === 'r5trn-3' && !r.mirror && r.scenarioId === S[0] ? 2 : 3) }));
-    expect(await main(argv(inDir, 'v2', ['--feature-schema', '2', '--same-as', r5Manifest()]), c)).toBe(2);
-    expect(c.err).toMatch(/samples: this extraction 107, the R5 manifest 108/);
+    const last = GAMES()[GAMES().length - 1]!;
+    const c = io(fakeExtractor({ samples: (schema, r) => (schema === 2 && isGame(r, last) ? 2 : 3) }));
+    expect(await main(argv(inDir, 'v2', ['--feature-schema', '2', '--same-as', join(dir, 'r5')]), c)).toBe(2);
+    expect(c.err).toMatch(/this extraction ended after 107 samples, the R5 dataset holds 108/);
     expect(c.out).not.toMatch(/wrote /);
-    expect(existsSync(join(dir, 'v2', 'manifest.json'))).toBe(false);
-    expect(left('v2')).toEqual([]);
+    refusedClean();
+  });
+
+  it('[IMF-003] a permuted chosen index is exit 2 naming the sample, and the dataset directory is accepted as --same-as', async () => {
+    const inDir = await r5Dataset();
+    const target = GAMES()[7]!;
+    const c = io(fakeExtractor({ tweak: (schema, r, i, s) => (schema === 2 && isGame(r, target) && i === 1 ? { ...s, chosen: (s.chosen + 1) % s.candidates.length } : s) }));
+    expect(await main(argv(inDir, 'v2', ['--feature-schema', '2', '--same-as', join(dir, 'r5')]), c)).toBe(2);
+    expect(c.err).toMatch(/sample #22 /);
+    expect(c.err).toMatch(/chosen: this extraction \d+, the R5 dataset \d+/);
+    refusedClean();
   });
 
   it('[IMF-003] an unreadable --same-as is a usage error (exit 2)', async () => {
@@ -476,8 +675,8 @@ describe('[IMF-003] the real extractor of the fork on a real game: schema 2 re-e
     const inDir = writeRecords('real', [record]);
     const base = { inDir, config };
     const one = await runImitationExtract({ ...base, outDir: join(dir, 'a') }, { engine: { commit: PIN, dirty: false } });
-    const two = await runImitationExtract({ ...base, outDir: join(dir, 'b'), featureSchema: 2, sameAs: join(dir, 'a', 'manifest.json') }, { engine: { commit: PIN, dirty: false } });
-    await runImitationExtract({ ...base, outDir: join(dir, 'c'), featureSchema: 2, sameAs: join(dir, 'a', 'manifest.json') }, { engine: { commit: PIN, dirty: false } });
+    const two = await runImitationExtract({ ...base, outDir: join(dir, 'b'), featureSchema: 2, sameAs: join(dir, 'a') }, { engine: { commit: PIN, dirty: false } });
+    await runImitationExtract({ ...base, outDir: join(dir, 'c'), featureSchema: 2, sameAs: join(dir, 'a') }, { engine: { commit: PIN, dirty: false } });
     expect(one.manifest.featureSchema).toBe(1);
     expect(two.manifest.featureSchema).toBe(2);
     expect(two.manifest.counts).toEqual(one.manifest.counts);
