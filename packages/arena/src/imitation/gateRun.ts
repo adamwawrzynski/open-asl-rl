@@ -21,6 +21,9 @@ import { DEFAULT_RESAMPLES, DEFAULT_SEED, MIN_LOWER_BOUND, gateSettings, type Ga
  * Clusters. The shards hold no seed per sample, so the bootstrap clusters (scenario, baseSeed) come from `clusters.json`, written by `arena imitation-extract`
  * next to the manifest; it names the manifest it belongs to, and every sample is checked against it (scenario, and the split rule on (scenario, baseSeed)).
  *
+ * Feature schemas (IMF-002). The model names its feature schema (1 the R5 encoding, 2 the R5b one) and so does the dataset manifest; a model of one schema with a dataset of the
+ * other is refused before the reader is opened, naming both schemas and both hashes, and `gate.json` carries the `featureSchema` the gate ran with.
+ *
  * Every refusal (an `ImitationGateInputError`, exit code 2) comes before anything is written.
  */
 export class ImitationGateInputError extends Error {}
@@ -54,6 +57,8 @@ export interface GateRunDeps {
 
 export interface GateRecord {
   schema: 1;
+  /** The feature schema the gate ran with: the model's and the dataset's, which must be equal (IMF-002). */
+  featureSchema: number;
   decision: string;
   pass: boolean;
   reason: string;
@@ -168,6 +173,16 @@ function finiteLogits(logits: number[], testSample: number, n: number): number[]
   return logits;
 }
 
+/** The `featureSchema` a dataset manifest names, as written (undefined when it names none); the manifest is not otherwise checked here, the reader does that. */
+function manifestFeatureSchema(bytes: Buffer, path: string): unknown {
+  try {
+    const m: unknown = JSON.parse(bytes.toString('utf8'));
+    return isRecord(m) ? m['featureSchema'] : undefined;
+  } catch (e) {
+    throw new ImitationGateInputError(`${path}: not valid JSON (${(e as Error).message})`);
+  }
+}
+
 /** Runs the gate; see the module comment. Throws `ImitationGateInputError` for every refusal. */
 export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: string): unknown } }, deps: GateRunDeps = {}): GateRunResult {
   const loadavg = deps.loadavg ?? osLoadavg;
@@ -189,7 +204,8 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
     for (const p of [gateJsonPath, gateMdPath]) if (existsSync(p)) throw new ImitationGateInputError(`${p} already exists; pass --force to overwrite it`);
   }
   if (!existsSync(join(datasetDir, 'manifest.json'))) throw new ImitationGateInputError(`--dataset ${datasetDir} has no manifest.json`);
-  const datasetHash = sha256(readFileSync(join(datasetDir, 'manifest.json')));
+  const datasetManifestBytes = readFileSync(join(datasetDir, 'manifest.json'));
+  const datasetHash = sha256(datasetManifestBytes);
 
   const modelPath = join(modelDir, 'model.json');
   if (!existsSync(modelPath)) throw new ImitationGateInputError(`--model ${modelDir} has no model.json: it must be the output directory of the trainer`);
@@ -199,6 +215,13 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
     model = loadImitationModel(JSON.parse(modelBytes.toString('utf8')));
   } catch (e) {
     throw new ImitationGateInputError(`${modelPath}: ${(e as Error).message}`);
+  }
+  // IMF-002: a model and a dataset of different feature schemas are refused before the reader is opened (no sample of any split is decoded)
+  const datasetSchema = manifestFeatureSchema(datasetManifestBytes, join(datasetDir, 'manifest.json'));
+  if (datasetSchema !== model.featureSchema) {
+    throw new ImitationGateInputError(
+      `the model has feature schema ${model.featureSchema} (model hash ${model.hash}) but the dataset has feature schema ${datasetSchema === undefined ? '(none)' : JSON.stringify(datasetSchema)} (dataset hash ${datasetHash}): the gate evaluates a model on a dataset of its own feature schema only (IMF-002), nothing was scored`,
+    );
   }
   if (model.provenance.datasetHash !== datasetHash) {
     throw new ImitationGateInputError(
@@ -286,6 +309,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   const d = evaluation.decision;
   const record: GateRecord = {
     schema: 1,
+    featureSchema: model.featureSchema,
     decision: d.label,
     pass: d.pass,
     reason: d.reason,
@@ -316,7 +340,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   writeAtomic(gateJsonPath, `${JSON.stringify(record, null, 2)}\n`);
   writeAtomic(
     gateMdPath,
-    renderGateReport({ evaluation, forced, settings, dataset: record.dataset, model: record.model, baseline: { path: baselinePath, configHash: baseline.configHash }, command: opts.commandLine, loadavg: record.loadavg }),
+    renderGateReport({ evaluation, featureSchema: model.featureSchema, forced, settings, dataset: record.dataset, model: record.model, baseline: { path: baselinePath, configHash: baseline.configHash }, command: opts.commandLine, loadavg: record.loadavg }),
   );
   const top = evaluation.overall.student;
   io.stdout.write(

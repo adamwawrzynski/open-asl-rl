@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES } from '@asl/bots';
+import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CANDIDATE_FEATURE_NAMES_V2, CONTEXT_FEATURE_NAMES, CONTEXT_FEATURE_NAMES_V2 } from '@asl/bots';
 
 /**
  * Model documents of the imitation format (the header of the engine's `imitation/model.ts`) for the arena tests. A small copy of the
@@ -12,6 +12,8 @@ export interface ModelOptions {
   seed?: number;
   /** All weights, biases and the embedding exactly 0, means 0 and stds 1. */
   zero?: boolean;
+  /** The feature schema of the model: its name lists and input sizes are those of the schema (default 1, the R5 encoding). */
+  featureSchema?: 1 | 2;
 }
 
 function mulberry32(seed: number): () => number {
@@ -34,8 +36,11 @@ interface Tensor {
 export function imitationModelJson(opts: ModelOptions = {}, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const rand = mulberry32(opts.seed ?? 1);
   const zero = opts.zero === true;
-  const ctxDim = CONTEXT_FEATURE_NAMES.length;
-  const candDim = CANDIDATE_FEATURE_NAMES.length;
+  const featureSchema = opts.featureSchema ?? 1;
+  const contextNames = featureSchema === 2 ? CONTEXT_FEATURE_NAMES_V2 : CONTEXT_FEATURE_NAMES;
+  const candidateNames = featureSchema === 2 ? CANDIDATE_FEATURE_NAMES_V2 : CANDIDATE_FEATURE_NAMES;
+  const ctxDim = contextNames.length;
+  const candDim = candidateNames.length;
   const E = 4;
   const ctxOuts = [16, 8];
   const candOuts = [16, 8];
@@ -75,10 +80,10 @@ export function imitationModelJson(opts: ModelOptions = {}, overrides: Record<st
   });
   return {
     schema: 1,
-    featureSchema: 1,
+    featureSchema,
     actionTypes: [...ACTION_TYPES],
-    contextFeatureNames: [...CONTEXT_FEATURE_NAMES],
-    candidateFeatureNames: [...CANDIDATE_FEATURE_NAMES],
+    contextFeatureNames: [...contextNames],
+    candidateFeatureNames: [...candidateNames],
     normalization: { context: norm(ctxDim), candidate: norm(candDim) },
     architecture: { activation: 'relu', contextEncoder, typeEmbedding: { vocab: ACTION_TYPES.length, dim: E }, candidateEncoder, head },
     weights,

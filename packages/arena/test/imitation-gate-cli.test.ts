@@ -160,6 +160,13 @@ describe('[IME-002] arena imitation-gate: the verdict and the exit codes', () =>
     expect(r.out).toContain('pass');
   });
 
+  it('[IMF-002] gate.json carries the featureSchema it ran with (the schema of the model and of the dataset) and gate.md names it', async () => {
+    const w = await world({ teacher: 'student' });
+    expect((await run(args(w))).code).toBe(0);
+    expect(JSON.parse(readFileSync(join(outDir(), 'gate.json'), 'utf8')).featureSchema).toBe(1);
+    expect(readFileSync(join(outDir(), 'gate.md'), 'utf8')).toMatch(/- feature schema: 1 /);
+  });
+
   it('only the test split is scored: the samples evaluated are exactly the test samples, never the train or validation ones', async () => {
     const w = await world({ teacher: 'student' });
     const r = await run(args(w));

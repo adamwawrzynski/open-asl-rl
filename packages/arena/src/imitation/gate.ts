@@ -253,6 +253,8 @@ export function gateSettings(o: { resamples: number; seed: number; force: boolea
 
 export interface GateReportInput {
   evaluation: GateEvaluation;
+  /** The feature schema the gate ran with (the model's and the dataset's, which are equal): named in the setup when given (IMF-002). */
+  featureSchema?: number;
   /** Forced decisions (one legal action) the extraction left out: they are no sample. */
   forced: number;
   dataset: { path: string; hash: string; engineCommit: string; counts: { train: number; validation: number; test: number } };
@@ -299,6 +301,7 @@ export function renderGateReport(r: GateReportInput): string {
   L.push('## Setup', '');
   L.push(`- command: \`${r.command}\``);
   L.push(`- dataset: \`${r.dataset.path}\`, hash (sha256 of manifest.json) \`${r.dataset.hash}\`; ${r.dataset.counts.train} train, ${r.dataset.counts.validation} validation, ${r.dataset.counts.test} test samples`);
+  if (r.featureSchema !== undefined) L.push(`- feature schema: ${r.featureSchema} (the model and the dataset name the same schema)`);
   L.push(`- engine pin of the dataset: \`${r.dataset.engineCommit}\``);
   L.push(`- model: \`${r.model.path}\`, model hash \`${r.model.hash}\` (file sha256 \`${r.model.fileSha256}\`), trained on the dataset \`${r.model.datasetHash}\``);
   L.push(`- context-free baseline: predictions \`${r.baseline.path}\`, configuration hash \`${r.baseline.configHash}\``);
