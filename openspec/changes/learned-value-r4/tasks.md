@@ -40,15 +40,15 @@
 - [x] 6.1 Write failing tests for the choice rule (cheapest qualifying, none qualifies, frozen before acceptance) [VEX-004]
 - [x] 6.2 Write failing tests for the acceptance checks VC1-VC6 and the verdict precedence, with synthetic records, reusing the arithmetic of `validate/search-verdicts.ts` [VEX-005]
 - [x] 6.3 Implement `arena validate --mode value` (`--select`, `--accept`, `--plan-only`, resumable `--out`, reports, early refusals: seed prefix, pin, missing config)
-- [ ] 6.4 Run the selection (6 arms + A0, 8 seeds per scenario), commit the choice; then the acceptance; write `experiments/M1-r4-validation.md` (untracked)
+- [x] 6.4 Run the selection (6 arms + A0, 8 seeds per scenario), commit the choice; then the acceptance; write `experiments/M1-r4-validation.md` (untracked)
 
 ## 7. Delivery (VEX-006)
 
-- [ ] 7.1 If accepted AND better than plain H2 (gain >= 0.05, paired interval above 0): write the failing registry identity test, embed the model, register `mcts2v` (after the R3 `mcts2` if present, before `heuristic2-v20`) [VEX-006]; otherwise commit only the model, config and verdict record in the RL repo
+- [x] 7.1 If accepted AND better than plain H2 (gain >= 0.05, paired interval above 0): write the failing registry identity test, embed the model, register `mcts2v` (after the R3 `mcts2` if present, before `heuristic2-v20`) [VEX-006]; otherwise commit only the model, config and verdict record in the RL repo
 
 ## 8. Verify
 
-- [ ] 8.1 `pnpm test` and `pnpm typecheck` in both repos (the known `play.test.ts` 5 s flake: rerun alone)
+- [x] 8.1 `pnpm test` and `pnpm typecheck` in both repos (the known `play.test.ts` 5 s flake: rerun alone)
 - [x] 8.2 Extend the requirement coverage script to VAL and VEX and run it clean; `openspec validate learned-value-r4`
 - [ ] 8.3 At archive (after `search-bots-r3` is archived): turn the amendments of VAL-007 into MODIFIED requirements against the canonical R3 specs and re-run the conflict check
-- [ ] 8.4 Commit locally on the two branches (explicit `git add`, never `git add -A`); the user pushes
+- [x] 8.4 Commit locally on the two branches (explicit `git add`, never `git add -A`); the user pushes
