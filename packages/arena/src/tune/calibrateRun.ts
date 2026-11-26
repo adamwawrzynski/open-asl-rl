@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { RunManifest, RunRef } from '../provenance';
 import { writeManifest } from '../provenance';
 import { forEachRecord, gameFiles } from '../record';
+import { assertPrefixOwnedBy } from '../seedPrefixes';
 import type { VariantOverrides } from '../variant';
 import { aggregateCalibration, type CalibrationAggregate, type CalibrationEval, type CampaignSize } from './calibrate';
 import type { EvalConfig } from './config';
@@ -72,6 +73,8 @@ function withSeedBase(cfg: EvalConfig, base: string): EvalConfig {
  */
 export async function runCalibration(opts: CalibrationOptions, deps: CalibrationDeps): Promise<CalibrationResult> {
   if (!Number.isInteger(opts.repeats) || opts.repeats < 1) throw new Error(`repeats must be a positive integer, got ${opts.repeats}`);
+  // The seed prefixes are `<tag><k>-g`, `<tag>P-g`: the R4 prefixes belong to other commands, whoever calls the runner (VEX-001).
+  for (const prefix of [opts.seedTag, `${opts.seedTag}0-g`, `${opts.seedTag}P-g`]) assertPrefixOwnedBy(prefix, 'tune-calibrate');
   const log = deps.log ?? (() => {});
   let cfg: EvalConfig = { ...opts.config, train: [...opts.config.train], opponents: opts.config.opponents.map((o) => ({ ...o })) };
   if (opts.scenarios !== undefined) {
