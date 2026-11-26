@@ -4,9 +4,10 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { finiteWinRates, main, redactHome, type CliIo } from '../src/cli';
+import { engineAttackerOf, finiteWinRates, main, redactHome, type CliIo } from '../src/cli';
 import type { RunManifest } from '../src/provenance';
 import { RecordWriter, readRecords, type GameRecord } from '../src/record';
+import { fakeRecord } from './fixtures';
 import { parseReplayFile } from './fixtures/replayContract';
 
 // Worker threads load the TypeScript sources through tsx, and a loaded machine is slow: no timing assertions, generous limits.
@@ -548,5 +549,47 @@ describe('helpers', () => {
     const v = { cwd: '/home/u/x', argv: ['--out=/home/u/runs', '/home/user2/y'], n: 3, home: '/home/u' };
     expect(redactHome(v, '/home/u')).toEqual({ cwd: '~/x', argv: ['--out=~/runs', '/home/user2/y'], n: 3, home: '~' });
     expect(redactHome(v, undefined)).toEqual(v);
+  });
+});
+
+describe('role leaderboards in the CLI', () => {
+  it('RBL-003 engineAttackerOf returns the attacking side of the engine scenarios, undefined for an unknown one', () => {
+    expect(engineAttackerOf('sk-s7')).toBe('am');
+    expect(engineAttackerOf('sk-s28')).toBe('ge');
+    expect(engineAttackerOf('lma-6')).toBe('br');
+    expect(engineAttackerOf('demo-crossroads')).toBe('am');
+    expect(engineAttackerOf('no-such-scenario')).toBeUndefined();
+  });
+
+  it('RBL-003 RBL-004 arena report writes the attack and defence leaderboards of a run directory of fake records', async () => {
+    const run = tmp();
+    const sidesOf: Record<string, [string, string]> = { 'sk-s7': ['am', 'ge'], 'sk-s28': ['ru', 'ge'], 'lma-6': ['ge', 'br'] };
+    const strength: Record<string, number> = { pass: 0, random: 1, top: 2 };
+    const w = new RecordWriter(join(run, 'games-0001.jsonl.gz'));
+    let n = 0;
+    for (const [scenarioId, [s1, s2]] of Object.entries(sidesOf)) {
+      for (const x of Object.keys(strength)) {
+        for (const y of Object.keys(strength)) {
+          if (x === y) continue;
+          for (let i = 0; i < 12; i++) {
+            const stronger = (strength[x] as number) >= (strength[y] as number) ? s1 : s2;
+            const winner = i % 6 === 5 ? (stronger === s1 ? s2 : s1) : stronger;
+            w.append(fakeRecord({ scenarioId, bots: { [s1]: x, [s2]: y }, winner, seed: `s${(n += 1)}` }));
+          }
+        }
+      }
+    }
+    w.close();
+    expect(await main(['report', '--in', run], capture())).toBe(0);
+    const md = readFileSync(join(run, 'leaderboard.md'), 'utf8');
+    expect(md).toContain('## Attack leaderboard');
+    expect(md).toContain('## Defence leaderboard');
+    expect(md).toContain('## Per-(scenario, side) ratings relative to pass');
+    expect(md).toContain('## Role leaderboards setup');
+    expect(readFileSync(join(run, 'leaderboard.html'), 'utf8')).toContain('<h2>Attack leaderboard</h2>');
+    // the same records report to the same bytes
+    const again = tmp();
+    expect(await main(['report', '--in', run, '--out', again], capture())).toBe(0);
+    expect(readFileSync(join(again, 'leaderboard.md'), 'utf8')).toBe(md);
   });
 });

@@ -52,6 +52,8 @@ export interface BtDiagnostics {
 export interface BtCi {
   global: Record<string, [number, number]>;
   perScenarioSide: Record<string, Record<string, Record<string, [number, number]>>>;
+  /** Intervals of the caller's statistic, from the same resamples; present only when a statistic was passed. */
+  statistic?: Record<string, [number, number]>;
 }
 
 /** The default strength of the ridge prior (logit scale). */
@@ -431,6 +433,9 @@ export function fitBradleyTerry(games: RatedGame[], opts?: Partial<BtOptions>): 
   return toFit(theta, layout, diagnostics);
 }
 
+/** The seed of the bootstrap when the caller names none. */
+export const DEFAULT_BOOTSTRAP_SEED = 1;
+
 /** mulberry32: small seeded RNG so the bootstrap is reproducible. */
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -453,18 +458,27 @@ function percentile(sorted: number[], q: number): number {
   return a + (b - a) * (pos - lo);
 }
 
+/** The 2.5 / 97.5 percentile interval of resampled values, widened to contain the point estimate. */
+function percentileInterval(samples: number[], pointValue: number): [number, number] {
+  const values = [...samples].sort((a, b) => a - b);
+  if (values.length === 0) return [pointValue, pointValue];
+  return [Math.min(percentile(values, 0.025), pointValue), Math.max(percentile(values, 0.975), pointValue)];
+}
+
 /**
  * Percentile bootstrap (2.5 / 97.5) over games. Each resample is refitted from the point
  * estimate (warm start) on the layout of the full data set, so a resample that misses a bot
  * still yields a rating for it (shrunk to the prior). Intervals are widened, if needed, to
  * contain the point estimate, so shrinkage-bias or exclusion signals (a point estimate outside the
- * raw percentile interval) are hidden by design.
+ * raw percentile interval) are hidden by design. An optional `statistic` of the fit gets intervals from the
+ * same resamples (key `statistic` of the result), by the same rule.
  */
 export function bootstrapBt(
   games: RatedGame[],
   opts?: Partial<BtOptions>,
   resamples = 100,
-  seed = 1,
+  seed = DEFAULT_BOOTSTRAP_SEED,
+  statistic?: (fit: BtFit) => Record<string, number>,
 ): BtCi {
   const options = resolveOptions(opts);
   const layout = buildLayout(games, options);
@@ -480,14 +494,8 @@ export function bootstrapBt(
     samples.push(toFit(theta, layout, diagnostics));
   }
 
-  const interval = (pick: (fit: BtFit) => number, pointValue: number): [number, number] => {
-    const values = samples.map(pick).sort((a, b) => a - b);
-    if (values.length === 0) return [pointValue, pointValue];
-    return [
-      Math.min(percentile(values, 0.025), pointValue),
-      Math.max(percentile(values, 0.975), pointValue),
-    ];
-  };
+  const interval = (pick: (fit: BtFit) => number, pointValue: number): [number, number] =>
+    percentileInterval(samples.map(pick), pointValue);
 
   const global: Record<string, [number, number]> = {};
   for (const bot of layout.bots) {
@@ -508,7 +516,15 @@ export function bootstrapBt(
     }
     perScenarioSide[c] = byBot;
   }
-  return { global, perScenarioSide };
+  if (statistic === undefined) return { global, perScenarioSide };
+  // The hook only reads the fits already made: the random stream and the refits are the same with or without it.
+  const pointStat = statistic(point);
+  const sampleStats = samples.map((f) => statistic(f));
+  const stat: Record<string, [number, number]> = {};
+  for (const name of Object.keys(pointStat)) {
+    stat[name] = percentileInterval(sampleStats.map((s) => s[name] ?? 0), pointStat[name] ?? 0);
+  }
+  return { global, perScenarioSide, statistic: stat };
 }
 
 function fitTheta(games: RatedGame[], layout: Layout): { theta: Float64Array; diagnostics: BtDiagnostics } {

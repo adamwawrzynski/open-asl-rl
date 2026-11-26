@@ -304,3 +304,41 @@ describe('bootstrapBt', () => {
     expect(a).not.toEqual(c);
   });
 });
+
+describe('bootstrapBt statistic hook', () => {
+  const games = synth({
+    bots: { random: 0, mid: 1, top: 2 },
+    sideAdv: { s1: 0.8, s2: 0 },
+    gamesPerScenario: 300,
+    seed: 5,
+  });
+
+  it('RBL-004 returns intervals of a statistic from the same resamples as the global ones', () => {
+    const ci = bootstrapBt(games, {}, 25, 7, (fit) => ({ gTop: fit.global['top'] ?? 0, gMid: fit.global['mid'] ?? 0, diff: (fit.global['top'] ?? 0) - (fit.global['mid'] ?? 0) }));
+    expect(ci.statistic).toBeDefined();
+    expect(Object.keys(ci.statistic!).sort()).toEqual(['diff', 'gMid', 'gTop']);
+    expect(ci.statistic!['gTop']).toEqual(ci.global['top']);
+    expect(ci.statistic!['gMid']).toEqual(ci.global['mid']);
+    const [lo, hi] = ci.statistic!['diff']!;
+    const point = fitBradleyTerry(games);
+    const d = point.global['top']! - point.global['mid']!;
+    expect(lo).toBeLessThanOrEqual(d);
+    expect(d).toBeLessThanOrEqual(hi);
+    expect(hi).toBeGreaterThan(lo);
+  });
+
+  it('RBL-004 leaves the global and per-side intervals identical with and without the hook', () => {
+    const plain = bootstrapBt(games, {}, 20, 3);
+    const hooked = bootstrapBt(games, {}, 20, 3, (fit) => ({ g: fit.global['top'] ?? 0 }));
+    expect(plain.statistic).toBeUndefined();
+    expect(hooked.global).toEqual(plain.global);
+    expect(hooked.perScenarioSide).toEqual(plain.perScenarioSide);
+  });
+
+  it('RBL-004 widens a statistic interval to contain its point estimate', () => {
+    // The point estimate (a constant 5 only at the point fit) lies outside every resample value.
+    let calls = 0;
+    const ci = bootstrapBt(games, {}, 10, 1, () => ({ s: calls++ === 0 ? 5 : 0 }));
+    expect(ci.statistic!['s']).toEqual([0, 5]);
+  });
+});

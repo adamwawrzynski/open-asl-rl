@@ -89,7 +89,12 @@ Commands:
       --seed-prefix <p>    prefix of the game seeds (default "${DEFAULTS.seedPrefix}")
       --max-steps <n>      actions after which a game is stopped as capped (default ${DEFAULTS.maxSteps})
       --workers <n>        worker threads (default: CPU count - 2, at least 1; here ${DEFAULTS.workers})
-      --anchor <bot>       rating anchor of the leaderboard (default: random, if present)
+      --anchor <bot>       rating anchor of the leaderboard (default: pass when it is rated, else random when
+                           it is rated, else the first rated bot; the report names the anchor and why.
+                           Elo anchored elsewhere than on random is not comparable with random-anchored
+                           reports, and the report says so. When the anchor plays only in scenarios left
+                           out of the rating, the first bot of the rating is used instead, and the report
+                           says so)
       --allow-mixed        allow --out to hold games of another LOS mode or rules version (refused
                            otherwise, with exit code 2) and merge them in the leaderboard
       --mlflow             log the run to MLflow at $MLFLOW_TRACKING_URI (default ${DEFAULT_MLFLOW_URI});
@@ -108,6 +113,8 @@ Commands:
   arena report --in <dir> [--out <dir>] [--allow-mixed] [--anchor <bot>] [--r1-bot <key>]
       Reads every games-*.jsonl.gz of <dir> and writes leaderboard.md and leaderboard.html
       (into --out, default <dir>). --allow-mixed merges records of different LOS modes or rules.
+      --anchor sets the rating anchor (default: pass when it is rated, else random when it is
+      rated, else the first rated bot; the report names it and why).
 
   arena matrix-report --in <dir,dir,...> --out <file> [--carried <dir,...>] [--baseline <dir,...>] [--label <ref[|ref]=name,...>]
              [--scenarios <id,id,...>] [--games-per-scenario 10] [--attackers <name,name,...>] [--pass-bot pass] [--title <text>]
@@ -166,6 +173,8 @@ Commands:
       Writes the bot list of a run's leaderboard (ratings, levels, endpoints under --base-url) as the
       manifest JSON that the Open ASL bot picker loads. Levels come from --levels, else from the terciles
       of the rating when at least 3 bots are rated.
+      --anchor is the rating anchor of the leaderboard (default: pass when it is rated, else random
+      when it is rated, else the first rated bot).
 
   arena tune --space <json> --config <json> --out <dir> [--generations 30] [--pop 16] [--sigma0 0.25] [--seed 1]
              [--workers <n>] [--mlflow] [--resume]
@@ -474,6 +483,12 @@ function warnDamaged(io: CliIo, damaged: DirRecords['damaged']): void {
   for (const d of damaged) io.stderr.write(`warning: ${d.file} has ${d.members} damaged part(s); the intact records were read\n`);
 }
 
+/** The attacking side of an engine scenario, as `report` and `matrix-report` read it; undefined for a scenario the engine cannot load. */
+export function engineAttackerOf(scenarioId: string): string | undefined {
+  const sc = scenarioById(scenarioId);
+  return sc ? attackerOfScenario(sc) : undefined;
+}
+
 function writeLeaderboard(records: RecordSummary[], outDir: string, opts: LeaderboardOptions): LeaderboardData {
   const data = buildLeaderboard(records, opts);
   mkdirSync(outDir, { recursive: true });
@@ -708,7 +723,7 @@ async function cmdRun(argv: string[], io: CliIo): Promise<number> {
   warnDamaged(io, damaged);
   let data: LeaderboardData | null = null;
   try {
-    const opts: LeaderboardOptions = {};
+    const opts: LeaderboardOptions = { attackerOf: engineAttackerOf };
     if (anchor !== undefined) opts.anchor = anchor;
     if (allowMixed) opts.allowMixed = true;
     data = writeLeaderboard(records, outDir, opts);
@@ -1243,7 +1258,7 @@ async function cmdReport(argv: string[], io: CliIo): Promise<number> {
   });
   const inDir = resolve(required(v, 'in'));
   const outDir = resolve(optional(v, 'out') ?? inDir);
-  const opts: LeaderboardOptions = {};
+  const opts: LeaderboardOptions = { attackerOf: engineAttackerOf };
   if (v['allow-mixed'] === true) opts.allowMixed = true;
   const anchor = optional(v, 'anchor');
   if (anchor !== undefined) opts.anchor = anchor;
@@ -1330,10 +1345,7 @@ async function cmdMatrixReport(argv: string[], io: CliIo): Promise<number> {
     { fresh, carried, baseline },
     {
       scenarios,
-      attackerOf: (id) => {
-        const sc = scenarioById(id);
-        return sc ? attackerOfScenario(sc) : undefined;
-      },
+      attackerOf: engineAttackerOf,
       labels,
       gamesPerScenario: perScenario,
       passBotId: optional(v, 'pass-bot') ?? 'pass',
@@ -1527,7 +1539,7 @@ function manifestOf(dir: string, baseUrl: string, v: Values, io: CliIo, served?:
   const { records, damaged } = readDir(dir);
   warnDamaged(io, damaged);
   if (records.length === 0) throw new Error(`no records in ${dir}`);
-  const opts: LeaderboardOptions = {};
+  const opts: LeaderboardOptions = { attackerOf: engineAttackerOf };
   if (v['allow-mixed'] === true) opts.allowMixed = true;
   const anchor = optional(v, 'anchor');
   if (anchor !== undefined) opts.anchor = anchor;

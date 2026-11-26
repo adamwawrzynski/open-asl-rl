@@ -1,6 +1,7 @@
 import type { RunRef } from './provenance';
-import { DEFAULT_RIDGE, bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
+import { DEFAULT_BOOTSTRAP_SEED, DEFAULT_RIDGE, bootstrapBt, fitBradleyTerry, toElo, wilson, type BtCi, type BtFit, type RatedGame } from './rating';
 import type { BotSpec, LosMode, RecordSummary } from './record';
+import { MIN_ROLE_SCENARIOS, NO_PASS_BASELINE, groupKey, relativeToPass, roleKey, roleRatings, roleStatistic, type PlayedFn } from './roleRating';
 import { searchBlocks, searchComputeRows, type ComputeRow } from './searchRows';
 import { R1_SCENARIOS } from './tasks';
 
@@ -98,6 +99,46 @@ export interface LeaderboardBot extends BotSpec {
   key: string;
 }
 
+/** One bot in one role leaderboard (attack or defence), relative to `pass`; Elo is on the scale of the other tables. */
+export interface RoleRow {
+  bot: string;
+  /** Mean over the contributing scenarios of `r_bot - r_pass` in the role, as Elo (pass is exactly 1000); null with a `reason` below the minimum. */
+  elo: number | null;
+  /** The same on the logit scale. */
+  logit: number | null;
+  /** Scenarios that contributed. */
+  scenarios: number;
+  /** 95% bootstrap interval of the same statistic (Elo); null for pass and for a dash. */
+  ci: [number, number] | null;
+  /** Lowest and highest value over the point fit and the fits at ridge x0.25 and x4 (Elo); null for pass and for a dash. */
+  ridgeRange: [number, number] | null;
+  reason: string | null;
+}
+
+/** One bot in one (scenario, side) group, relative to `pass` (or raw, with a note, when the group has no pass rating). */
+export interface RelativeGroupRow {
+  scenarioId: string;
+  bot: string;
+  side: string;
+  elo: number;
+  /** 95% bootstrap interval of the (relative) rating as Elo; null for pass. */
+  ci: [number, number] | null;
+  note: string | null;
+}
+
+export interface RoleLeaderboards {
+  /** Fewest scenarios in a role for a rating. */
+  minScenarios: number;
+  /** How the attacker of a scenario is defined (the other side defends). */
+  attackerDefinition: string;
+  /** False when the leaderboards could not be built; `reason` says why. */
+  built: boolean;
+  /** Why they were not built, or (built) which scenarios are left out of them; else null. */
+  reason: string | null;
+  attack: RoleRow[];
+  defence: RoleRow[];
+}
+
 export interface LeaderboardData {
   runs: RunRef[];
   rulesVersions: string[];
@@ -130,6 +171,14 @@ export interface LeaderboardData {
   ridgeWarning: string | null;
   /** Why the anchor is not the one asked for, or what else limits the rating; else null. */
   ratingNote: string | null;
+  /** Why the anchor is not `pass`, when no anchor was asked for and `pass` is not among the rated bots; else null. Neutral, not a warning. */
+  anchorNote: string | null;
+  /** The attack and defence leaderboards relative to `pass` (not built without a `pass` rating or without `attackerOf`). */
+  roles: RoleLeaderboards;
+  /** Every bot's rating of every rated (scenario, side) group relative to `pass`; raw, with a note, in a group without a pass rating. */
+  relativeGroups: RelativeGroupRow[];
+  /** The bootstrap behind every interval of the report: number of resamples of the games and the seed of the resampling. */
+  bootstrap: { resamples: number; seed: number };
   /** Scenario -> side -> mean fraction of achieved goals. */
   progress: Record<string, Record<string, number>>;
   /** Key of the heuristic variant R1 was evaluated for; null when R1 was not evaluated. */
@@ -143,8 +192,9 @@ export interface LeaderboardData {
 
 export interface LeaderboardOptions {
   /**
-   * Anchor bot of the rating, a key or an id (default `random`). An explicit anchor that does not occur throws; the
-   * default falls back to the alphabetically first bot key. An id with several variants is an `ambiguous anchor`.
+   * Anchor bot of the rating, a key or an id (default `pass` when it is rated, else `random`). An explicit anchor that
+   * does not occur throws; the default falls back to the alphabetically first bot key. An id with several variants is an
+   * `ambiguous anchor`, also for the default `pass` (then pass an explicit anchor).
    */
   anchor?: string;
   /** Bootstrap resamples (default 100). */
@@ -153,6 +203,11 @@ export interface LeaderboardOptions {
   allowMixed?: boolean;
   /** Key of the heuristic variant to evaluate for R1; required when several `heuristic` variants occur. */
   r1Bot?: string;
+  /**
+   * The attacking side of a scenario (`attackerOfScenario`); undefined for a scenario that is not known. Without it the attack
+   * and defence leaderboards are not built; a scenario it returns undefined for is left out of them.
+   */
+  attackerOf?: (scenarioId: string) => string | undefined;
 }
 
 /** Design criterion 3 thresholds. */
@@ -178,7 +233,12 @@ export const MIN_RVR_DECIDED = 20;
 const HEURISTIC = 'heuristic';
 const RANDOM = 'random';
 const DEFAULT_ANCHOR = 'random';
+/** The anchor when the caller names none and this bot is rated (RBL-001). */
+const PASS_ANCHOR = 'pass';
 const DEFAULT_RESAMPLES = 100;
+const ATTACKER_DEFINITION =
+  'The attacker of a scenario is the side of its first victory condition that names a side, else the side that moves first; the other side defends.';
+const NO_ATTACKER_FN = 'the attacker side of the scenarios is unknown (no attackerOf given)';
 const HASH_PREFIX = 8;
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -497,13 +557,82 @@ export function scenarioFlags(records: RecordSummary[], keyOf: Keyer): ScenarioF
 
 /** Resolves the anchor (a key or an id) among the rated bot keys. */
 function resolveAnchor(ratedKeys: string[], keyIds: Map<string, string>, opts: LeaderboardOptions): string {
-  const wanted = opts.anchor ?? DEFAULT_ANCHOR;
+  let wanted = opts.anchor ?? DEFAULT_ANCHOR;
+  // No anchor given: `pass` as soon as one of its variants is rated (several variants are an `ambiguous anchor` below).
+  if (opts.anchor === undefined && ratedKeys.some((k) => keyIds.get(k) === PASS_ANCHOR)) wanted = PASS_ANCHOR;
   if (ratedKeys.includes(wanted)) return wanted;
   const byId = ratedKeys.filter((k) => keyIds.get(k) === wanted);
-  if (byId.length > 1) throw new Error(`ambiguous anchor "${wanted}": variants ${byId.join(', ')}`);
+  if (byId.length > 1) throw new Error(`ambiguous anchor "${wanted}": variants ${byId.join(', ')}${opts.anchor === undefined ? '; pass --anchor <key>' : ''}`);
   if (byId.length === 1) return byId[0] as string;
   if (opts.anchor !== undefined) throw new Error(`anchor "${wanted}" does not occur in the rated games`);
   return ratedKeys[0] as string;
+}
+
+const eloPair = (p: [number, number] | undefined): [number, number] | null => (p === undefined ? null : [toElo(p[0]), toElo(p[1])]);
+
+/** The (scenario, bot, side) triples of the rated games: the groups in which a bot has games, not just a prior. */
+function playedOf(games: RatedGame[]): PlayedFn {
+  const seen = new Set<string>();
+  for (const g of games) {
+    seen.add([g.scenarioId, g.botA, g.sideA].join('\u0000'));
+    seen.add([g.scenarioId, g.botB, g.sideB].join('\u0000'));
+  }
+  return (c, bot, side) => seen.has([c, bot, side].join('\u0000'));
+}
+
+function unbuiltRoles(reason: string): RoleLeaderboards {
+  return { minScenarios: MIN_ROLE_SCENARIOS, attackerDefinition: ATTACKER_DEFINITION, built: false, reason, attack: [], defence: [] };
+}
+
+/** Every played (scenario, bot, side) group relative to `pass` with the bootstrap interval of the difference; raw, with a note, without a pass rating. */
+function relativeGroupRows(fit: BtFit, ci: BtCi, passKey: string | null, played: PlayedFn): RelativeGroupRow[] {
+  return relativeToPass(fit, passKey, played).map((g) => ({
+    scenarioId: g.scenarioId,
+    bot: g.bot,
+    side: g.side,
+    elo: g.elo,
+    ci: g.bot === passKey ? null : eloPair(g.note === null ? ci.statistic?.[groupKey(g.scenarioId, g.bot, g.side)] : ci.perScenarioSide[g.scenarioId]?.[g.bot]?.[g.side]),
+    note: g.note,
+  }));
+}
+
+/** The two role leaderboards: point values, bootstrap intervals (same resamples as the other intervals) and the ridge range over `refits`. */
+function roleLeaderboards(
+  fit: BtFit,
+  ci: BtCi,
+  refits: BtFit[],
+  passKey: string,
+  attackerOf: (scenarioId: string) => string | undefined,
+  played: PlayedFn,
+  statistic: (fit: BtFit) => Record<string, number>,
+): RoleLeaderboards {
+  const rr = roleRatings(fit, passKey, attackerOf, { minScenarios: MIN_ROLE_SCENARIOS, played });
+  const nScenarios = Object.keys(fit.perScenarioSide).length;
+  if (rr.leftOut.length >= nScenarios) {
+    return unbuiltRoles(`no rated scenario has a known attacker side (${rr.leftOut.join(', ')})`);
+  }
+  const point = statistic(fit);
+  const refitStats = refits.map((f) => statistic(f));
+  const rows = (role: 'attack' | 'defence'): RoleRow[] =>
+    rr[role].map((e) => {
+      const key = roleKey(role, e.bot);
+      const values = [point[key], ...refitStats.map((s) => s[key])].filter((v): v is number => v !== undefined);
+      const rated = e.bot !== passKey && e.elo !== null;
+      return {
+        bot: e.bot,
+        elo: e.elo,
+        logit: e.logit,
+        scenarios: e.scenarios,
+        ci: rated ? eloPair(ci.statistic?.[key]) : null,
+        ridgeRange: rated && values.length > 0 ? [toElo(Math.min(...values)), toElo(Math.max(...values))] : null,
+        reason: e.reason,
+      };
+    });
+  const reason =
+    rr.leftOut.length > 0
+      ? `${rr.leftOut.length} of ${nScenarios} rated scenarios are left out of the attack and defence leaderboards because their attacker side is unknown: ${rr.leftOut.join(', ')}.`
+      : null;
+  return { minScenarios: MIN_ROLE_SCENARIOS, attackerDefinition: ATTACKER_DEFINITION, built: true, reason, attack: rows('attack'), defence: rows('defence') };
 }
 
 /**
@@ -563,11 +692,17 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
   let ci: BtCi = { global: {}, perScenarioSide: {} };
   let anchor: string | null = null;
   let ratingNote: string | null = null;
+  let anchorNote: string | null = null;
   const ridgeRange: Record<string, [number, number]> = {};
   let ridgeWarning: string | null = null;
+  const resamples = opts.resamples ?? DEFAULT_RESAMPLES;
+  const seed = DEFAULT_BOOTSTRAP_SEED;
+  let roles = unbuiltRoles('no scenario was rated');
+  let relativeGroups: RelativeGroupRow[] = [];
   if (rated.length > 0) {
     // The anchor is validated against every rated game, so a bad one is an error whatever the flags are.
-    const requested = resolveAnchor(sortedUnique(rated.flatMap((g) => [g.botA, g.botB])), keyIds, opts);
+    const ratedKeys = sortedUnique(rated.flatMap((g) => [g.botA, g.botB]));
+    const requested = resolveAnchor(ratedKeys, keyIds, opts);
     if (kept.length > 0) {
       const keptKeys = sortedUnique(kept.flatMap((g) => [g.botA, g.botB]));
       let chosen = requested;
@@ -577,13 +712,21 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
         ratingNote = `The anchor "${requested}" plays only in scenarios that are left out of the rating (see "Scenario flags"); "${chosen}" is the anchor (Elo 1000) instead.`;
       }
       anchor = chosen;
+      if (opts.anchor === undefined && !ratedKeys.some((k) => keyIds.get(k) === PASS_ANCHOR)) {
+        anchorNote = `pass is not among the rated bots; "${chosen}" is the anchor (Elo 1000).`;
+      }
       fit = fitBradleyTerry(kept, { anchor: chosen });
-      ci = bootstrapBt(kept, { anchor: chosen }, opts.resamples ?? DEFAULT_RESAMPLES);
-      // Prior sensitivity: the same global fit with a weaker and a stronger ridge.
-      const refits = RIDGE_FACTORS.map((factor) => fitBradleyTerry(kept, { anchor: chosen, ridge: DEFAULT_RIDGE * factor }).global);
+      // The relative ratings and role leaderboards need one `pass` rating; their statistic rides on the same bootstrap resamples.
+      const passKeys = keptKeys.filter((k) => keyIds.get(k) === PASS_ANCHOR);
+      const passKey = passKeys.length === 1 ? (passKeys[0] as string) : null;
+      const played = playedOf(kept);
+      const statistic = passKey === null ? undefined : roleStatistic(passKey, opts.attackerOf ?? (() => undefined), MIN_ROLE_SCENARIOS, played);
+      ci = bootstrapBt(kept, { anchor: chosen }, resamples, seed, statistic);
+      // Prior sensitivity: the same fit with a weaker and a stronger ridge (global strengths here, the role statistic below).
+      const refits = RIDGE_FACTORS.map((factor) => fitBradleyTerry(kept, { anchor: chosen, ridge: DEFAULT_RIDGE * factor }));
       const wide: string[] = [];
       for (const bot of Object.keys(fit.global)) {
-        const values = [fit.global[bot] ?? 0, ...refits.map((g) => g[bot] ?? 0)];
+        const values = [fit.global[bot] ?? 0, ...refits.map((f) => f.global[bot] ?? 0)];
         const range: [number, number] = [Math.min(...values), Math.max(...values)];
         ridgeRange[bot] = range;
         const interval = ci.global[bot];
@@ -593,6 +736,19 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
         ridgeWarning =
           `The global Elo of ${wide.join(', ')} moves by more than its bootstrap interval when the prior strength changes (ridge x${RIDGE_FACTORS.join(' to x')}): ` +
           'the rating is dominated by the prior, not by the games.';
+      }
+      relativeGroups = relativeGroupRows(fit, ci, passKey, played);
+      if (passKey === null) {
+        const requestedIsPass = keyIds.get(requested) === PASS_ANCHOR;
+        roles = unbuiltRoles(
+          passKeys.length > 1
+            ? `several pass variants are rated (${passKeys.join(', ')}); the attack and defence leaderboards need one`
+            : (anchorNote ?? (requestedIsPass ? ratingNote : null) ?? `pass is not among the rated bots; "${chosen}" is the anchor (Elo 1000).`),
+        );
+      } else if (opts.attackerOf === undefined) {
+        roles = unbuiltRoles(NO_ATTACKER_FN);
+      } else {
+        roles = roleLeaderboards(fit, ci, refits, passKey, opts.attackerOf, played, statistic as (f: BtFit) => Record<string, number>);
       }
     }
   } else if (opts.anchor !== undefined) {
@@ -640,6 +796,10 @@ export function buildLeaderboard(records: RecordSummary[], opts: LeaderboardOpti
     ridgeRange,
     ridgeWarning,
     ratingNote,
+    anchorNote,
+    roles,
+    relativeGroups,
+    bootstrap: { resamples, seed },
     progress: meanProgress(records),
     r1Bot: r1 === null ? null : r1Bot,
     r1Note,
@@ -722,6 +882,94 @@ function sideRatingTable(d: LeaderboardData): Block {
   }
   rows.sort((x, y) => cmp(x[0] ?? '', y[0] ?? '') || cmp(x[1] ?? '', y[1] ?? '') || cmp(x[2] ?? '', y[2] ?? ''));
   return { kind: 'table', head: ['Scenario', 'Bot', 'Side', 'Elo', 'Elo 95% CI', 'Note'], rows };
+}
+
+const eloText = (e: number): string => e.toFixed(0);
+const eloInterval = (p: [number, number] | null): string => (p === null ? DASH : `${eloText(p[0])} to ${eloText(p[1])}`);
+
+/** One role leaderboard (attack or defence); the Elo values are already on the scale of the other tables, relative to pass. */
+function roleTable(d: LeaderboardData, rows: RoleRow[]): Block {
+  const bySpec = new Map(d.bots.map((b) => [b.key, b]));
+  return {
+    kind: 'table',
+    head: ['Bot', 'Name', 'Elo vs pass', 'Elo 95% CI', 'Elo range, prior x0.25 to x4', 'Scenarios', 'Note'],
+    rows: rows.map((r) => [
+      r.bot,
+      bySpec.get(r.bot)?.name ?? r.bot,
+      r.elo === null ? DASH : eloText(r.elo),
+      eloInterval(r.ci),
+      eloInterval(r.ridgeRange),
+      String(r.scenarios),
+      r.reason ?? '',
+    ]),
+  };
+}
+
+/** Every (scenario, bot, side) group relative to pass, in the order of `relativeGroups`. */
+function relativeGroupTable(d: LeaderboardData): Block {
+  return {
+    kind: 'table',
+    head: ['Scenario', 'Bot', 'Side', 'Elo vs pass', 'Elo 95% CI', 'Note'],
+    rows: d.relativeGroups.map((g) => [g.scenarioId, g.bot, g.side, eloText(g.elo), eloInterval(g.ci), g.note ?? '']),
+  };
+}
+
+/** The anchor sentence of the role setup: what is relative to pass depends on whether the leaderboards were built and on which groups have a pass rating. */
+function anchorSetupText(d: LeaderboardData): string {
+  const anchor = `Anchor: ${d.anchor ?? DASH}; `;
+  if (!d.roles.built && d.relativeGroups.some((g) => g.note === null)) {
+    // Pass is rated (some group is relative to it), the leaderboards could not be built for another reason (no attacker side known).
+    return `${anchor}the role leaderboards were not built for the reason given above (${d.roles.reason ?? DASH}); the relative table above is relative to pass, which is 1000 where it is rated.`;
+  }
+  if (!d.roles.built) {
+    return `${anchor}no pass baseline exists, so no role leaderboards were built (the reason is given above) and the per-(scenario, side) table keeps raw ratings.`;
+  }
+  if (d.relativeGroups.some((g) => g.note === NO_PASS_BASELINE)) {
+    return (
+      `${anchor}the role leaderboards and the relative table are relative to pass, which is 1000 in both leaderboards and in every group where it is rated; ` +
+      `groups without a pass rating keep raw ratings (marked ${NO_PASS_BASELINE}).`
+    );
+  }
+  return `${anchor}the role leaderboards and the relative table are relative to pass, which is 1000 in every group and in both leaderboards.`;
+}
+
+/** The attack and defence leaderboards, the relative-to-pass table and the setup lines; directly after the per-(scenario, side) table. */
+function roleBlocks(d: LeaderboardData): Block[] {
+  const out: Block[] = [];
+  if (d.roles.built) {
+    out.push({ kind: 'heading', text: 'Attack leaderboard' }, roleTable(d, d.roles.attack));
+    out.push({ kind: 'heading', text: 'Defence leaderboard' }, roleTable(d, d.roles.defence));
+    if (d.roles.reason !== null) out.push({ kind: 'para', text: d.roles.reason });
+  } else if (d.roles.reason !== null) {
+    out.push({ kind: 'heading', text: 'Role leaderboards' }, { kind: 'para', text: d.roles.reason });
+  }
+  if (d.relativeGroups.length > 0) {
+    out.push({ kind: 'heading', text: 'Per-(scenario, side) ratings relative to pass' }, relativeGroupTable(d));
+  }
+  const { minScenarios, attackerDefinition } = d.roles;
+  out.push(
+    { kind: 'heading', text: 'Role leaderboards setup' },
+    { kind: 'para', text: anchorSetupText(d) },
+    { kind: 'para', text: `Role definition: the attacker of a scenario is the side returned by attackerOfScenario. ${attackerDefinition}` },
+    {
+      kind: 'para',
+      text:
+        `Pooling: the rating of a bot in a role is 1000 + (400 / ln 10) times the mean over the rated scenarios of its rating minus the rating of pass in that role, with equal weight per scenario; ` +
+        `a bot needs at least ${minScenarios} scenarios in a role, else it shows a dash and the reason.`,
+    },
+    { kind: 'para', text: `Prior sensitivity: the Elo range column refits with the prior strength changed (ridge x${RIDGE_FACTORS.join(' and x')}).` },
+    {
+      kind: 'para',
+      text: `Bootstrap: ${d.bootstrap.resamples} resamples of the games, seed ${d.bootstrap.seed}, 95% percentile interval; the same resamples serve every interval of this report.`,
+    },
+    {
+      kind: 'para',
+      text:
+        'A zero-win pass attacker is bounded only by the prior, so attack ratings read as "better than not moving". ' +
+        'Attack and defence are separate scales relative to the same baseline.',
+    },
+  );
+  return out;
 }
 
 function pairTable(d: LeaderboardData): Block {
@@ -891,9 +1139,16 @@ function blocks(d: LeaderboardData): Block[] {
   }
   if (d.ratingNote !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ratingNote}` });
   if (d.ridgeWarning !== null) out.push({ kind: 'para', warn: true, text: `WARNING: ${d.ridgeWarning}` });
-  if (d.anchor !== null) out.push({ kind: 'para', text: `Anchor (Elo 1000): ${d.anchor}.` });
+  if (d.anchor !== null) {
+    out.push({ kind: 'para', text: `Anchor (Elo 1000): ${d.anchor}.` });
+    if (d.anchorNote !== null) out.push({ kind: 'para', text: d.anchorNote });
+    if (d.bots.find((b) => b.key === d.anchor)?.id !== RANDOM) {
+      out.push({ kind: 'para', text: 'The Elo numbers of this report are not comparable with reports anchored on random.' });
+    }
+  }
   out.push(ratingTable(d));
   out.push({ kind: 'heading', text: 'Rating by scenario and side' }, sideRatingTable(d));
+  out.push(...roleBlocks(d));
   out.push({ kind: 'heading', text: 'Head to head' }, pairTable(d), { kind: 'subheading', text: 'Per scenario and side' }, cellTable(d));
   const self = selfPlayTable(d);
   if (self) out.push({ kind: 'subheading', text: 'Self-play side balance' }, self);
