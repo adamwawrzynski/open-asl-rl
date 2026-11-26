@@ -53,6 +53,8 @@ import { renderSearchReport } from './validate/search-report';
 import { checkSearchEngine, loadSearchConfig, runSearchValidation, type SearchValidationFile } from './validate/search-run';
 import { VALUE_PHASE_PREFIX, buildValuePlan, formatValuePlan } from './validate/value-plan';
 import { ValueRefusal, checkValueEngine, checkValueOutDir, loadValueConfig, runValueValidation } from './validate/value-run';
+import { IMITATION_ACCEPT_PREFIX, buildImitationAcceptPlan, formatImitationAcceptPlan } from './validate/imitation-plan';
+import { ImitationValidationRefusal, checkImitationAcceptOutDir, loadImitationAcceptConfig, runImitationValidation } from './validate/imitation-run';
 import { renderValidationReport } from './validate/report';
 import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
 import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
@@ -73,6 +75,8 @@ export interface CliIo {
     runSearchValidation?: typeof runSearchValidation;
     /** The same for `arena validate --mode value`. */
     runValueValidation?: typeof runValueValidation;
+    /** The same for `arena validate --mode imitation`. */
+    runImitationValidation?: typeof runImitationValidation;
     /** The same for `arena imitation-play`, and the pool it runs the games through. */
     runImitationPlay?: typeof runImitationPlay;
     runTasks?: typeof runTasks;
@@ -472,6 +476,28 @@ Commands:
       refused, and the other modes refuse both); an --out that holds the other phase's results is refused. Writes
       <out>/validation.json, the game records, run.json, diffs/ and the markdown report. Running again with the same --out plays
       only the missing games. Every refusal is exit code 2 before any game is played and before anything is written.
+
+  arena validate --mode imitation --out <dir> [--config experiments/r5-imitation.json] [--r3-config experiments/r3-search.json] [--r4-config experiments/r4-value.json]
+             [--workers 5] [--timeout-ms 1800000] [--seed-prefix r5acc] [--report <file>]
+  arena validate --mode imitation --plan-only --out <dir> ...   prints the plan (arms with their spec strings, games per arm in each group, the estimated core-seconds, "not calibrated" for the student); plays nothing and writes nothing
+      The acceptance of the imitation student (IME-004, IME-005, IME-006): the student (the bot imit with the model of the config) against
+      the default heuristic2 and the teacher, on seeds r5acc-* (plain and mirrored) in the 14 search scenarios, grid LOS, --max-steps 3000 and a
+      per-game watchdog --timeout-ms (a limit of 300000 or less is refused; default 1800000), the same seeds in every arm. Group ATT (seeds
+      r5acc-0 .. 21, 616 games per arm): the arm as attacker vs the default H2 defender, arms student, default H2 and teacher; group PASS (r5acc-0 .. 13, 392):
+      attacker vs pass, arms student and default H2; group DEF (r5acc-0 .. 13, 392): the arm as defender vs the default H2 attacker, arms student and default H2.
+      Checks PC1 strength, PC2 teacher gap (not applicable when the teacher's gain is under 0.05 or its interval does not exceed 0), PC3 cost (0.25 of a
+      search teacher's median, 2 times the default H2's median for a Heuristic 2 teacher), PC4 pass guard, PC5 defender guard, PC6 integrity (student arm:
+      engine rejections, fall-backs, swallowed errors, failed and capped games) and PC7 canaries, with paired intervals bootstrapped over (scenario, seed)
+      clusters. A capped student game is "rejected"; otherwise a failed game of any arm gives "insufficient data (rerun the same --out)". The report states
+      the verdict first (accepted: the full student spec, the model hash and the parameter hash; otherwise "no accepted improvement"), the delivery decision
+      of IME-005, the leaderboards with Wilson intervals and the limits paragraph (--report, default
+      /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r5-validation.md). Exit code 0 for accepted, 1 for "no accepted improvement"
+      and for "insufficient data". --config is experiments/r5-imitation.json with the frozen teacher and "student": { modelPath (relative to the RL repo
+      root), modelHash (the model must load and have it), datasetHash (the model's provenance must say it), gateRecord (the gate.json of arena imitation-gate,
+      which must say pass for this model and dataset) } and enginePin (it must equal the pin of --r3-config, the pin of --r4-config when that file exists, and
+      the clean engine checkout; there is no override). Seed prefix: r5acc* only (every other prefix is refused, and every other command refuses r5acc).
+      Writes <out>/validation.json, the game records, run.json, diffs/ and the markdown report. Running again with the same --out plays only the missing games.
+      Every refusal is exit code 2 before any game is played and before anything is written.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -1134,16 +1160,19 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     'exploratory-only': { type: 'boolean' },
     phase: { type: 'string' },
     'r3-config': { type: 'string' },
+    'r4-config': { type: 'string' },
     force: { type: 'boolean' },
   });
-  const mode = oneOf(v, 'mode', ['attacker', 'fixes', 'search', 'value'], 'attacker');
+  const mode = oneOf(v, 'mode', ['attacker', 'fixes', 'search', 'value', 'imitation'], 'attacker');
+  if (mode === 'imitation') return cmdValidateImitation(v, argv, io);
+  if (v['r4-config'] !== undefined) throw new UsageError('--r4-config belongs to --mode imitation (the acceptance of the imitation student, IME-004)');
   if (mode === 'value') return cmdValidateValue(v, argv, io);
   for (const name of ['phase', 'r3-config', 'force']) {
     if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode value (the validation of the learned state value, VEX-001)`);
   }
   if (mode === 'search') return cmdValidateSearch(v, argv, io);
   for (const name of ['config', 'plan-only', 'exploratory-only']) {
-    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode search (the validation of the search bot, SEA-004) and --mode value`);
+    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode search (the validation of the search bot, SEA-004), --mode value and --mode imitation`);
   }
   if (mode === 'fixes') return cmdValidateFixes(v, argv, io);
   if (optional(v, 'engine-pin') !== undefined) throw new UsageError('--engine-pin belongs to --mode fixes (the Stage A validation is pinned by the campaign run.json)');
@@ -1503,6 +1532,92 @@ async function cmdValidateValue(v: Values, argv: string[], io: CliIo): Promise<n
   if (result.chosen !== undefined) io.stdout.write(`wrote chosen into ${configPath}\n`);
   // a choice and an acceptance are exit 0; no configuration, no accepted improvement and insufficient data are exit 1 (the change stops, or a script reruns the same --out)
   return result.outcome === 'chosen' || result.outcome === 'accepted' ? 0 : 1;
+}
+
+/** Where the report of the imitation acceptance goes by default: the controller's experiments directory (the `open-asl` repository next to this one). */
+const IMITATION_REPORT_DEFAULT = '/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/open-asl/experiments/M1-r5-validation.md';
+/** The play settings of the imitation acceptance (IME-004): not options. */
+const IMITATION_MAX_STEPS = 3000;
+const IMITATION_RECORD: RecordMode = 'actions';
+const IMITATION_RESAMPLES = 2000;
+const R4_CONFIG_DEFAULT = join(REPO_ROOT, 'experiments', 'r4-value.json');
+
+/**
+ * `arena validate --mode imitation` (IME-004, IME-005, IME-006): the acceptance run of the imitation student on `r5acc` seeds. `v` holds the parsed
+ * options of `arena validate`; the options of the other validations do not apply. Every refusal (seed prefix, configs, model and dataset hashes,
+ * gate record, engine pin, watchdog, the output directory of another run) is a usage error raised before the run is handed over, so no pool starts
+ * and nothing is written.
+ */
+async function cmdValidateImitation(v: Values, argv: string[], io: CliIo): Promise<number> {
+  for (const name of ['candidates', 'space', 'canaries', 'canary-from', 'canary-mirrored', 'campaign-run', 'top', 'engine-pin', 'plan', 'record', 'max-steps', 'resamples', 'exploratory-only', 'report-only', 'phase', 'force']) {
+    if (v[name] !== undefined) throw new UsageError(`--${name} does not apply to --mode imitation: the engine pin is the recorded one of experiments/r5-imitation.json (equal to R3's), the games are played with --max-steps ${IMITATION_MAX_STEPS} and the ${IMITATION_RECORD} records, and there are no phases or campaign vectors`);
+  }
+  const outDir = resolve(required(v, 'out'));
+  const workers = positiveInt(v, 'workers', 5);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 1_800_000);
+  if (taskTimeoutMs <= MIN_TIMEOUT_MS) throw new UsageError(`--timeout-ms ${taskTimeoutMs} must be above ${MIN_TIMEOUT_MS}: a watchdog at or below the 300 core-second line of the calibration would censor a slow game (a limit of 300000 or less is refused)`);
+  const prefix = optional(v, 'seed-prefix') ?? IMITATION_ACCEPT_PREFIX;
+  const reportPath = resolve(optional(v, 'report') ?? IMITATION_REPORT_DEFAULT);
+  const planOnly = v['plan-only'] === true;
+  const configPath = resolve(optional(v, 'config') ?? IMITATION_CONFIG_DEFAULT);
+  const r3Path = resolve(optional(v, 'r3-config') ?? SEARCH_CONFIG_DEFAULT);
+  const r4Path = resolve(optional(v, 'r4-config') ?? R4_CONFIG_DEFAULT);
+  const note = (m: string): void => void io.stderr.write(`${m}\n`);
+
+  let r3: ReturnType<typeof loadSearchConfig>;
+  let config: ReturnType<typeof loadImitationAcceptConfig>;
+  let plan: ReturnType<typeof buildImitationAcceptPlan>;
+  try {
+    assertImitationPrefix(prefix, 'validate-imitation');
+    r3 = loadSearchConfig(r3Path);
+    config = loadImitationAcceptConfig(configPath, { r3, r4Path });
+    plan = buildImitationAcceptPlan({ prefix, studentSpec: studentSpecOf(config.student.modelFile), teacher: config.teacher });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const planText = formatImitationAcceptPlan(plan, workers, r3.p90CoreSecondsPerGame);
+  if (planOnly) {
+    io.stdout.write(planText);
+    return 0;
+  }
+  io.stderr.write(planText);
+
+  const git = collectGit(REPO_ROOT);
+  const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
+  try {
+    checkImitationEngine({ commit: engineGit.commit, dirty: engineGit.dirty }, config.enginePin);
+    checkImitationAcceptOutDir(outDir, { engineCommit: engineGit.commit, maxSteps: IMITATION_MAX_STEPS, record: IMITATION_RECORD, studentSpec: plan.arms[0]!.spec, teacherSpec: config.teacher.spec });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { mode: 'imitation', seedPrefix: prefix, record: IMITATION_RECORD, maxSteps: IMITATION_MAX_STEPS, taskTimeoutMs, workers, primaryBudget: r3.primaryBudget, config: configPath, r3Config: r3Path, r4Config: config.r4?.file ?? null },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  const run = io.hooks?.runImitationValidation ?? runImitationValidation;
+  let result: Awaited<ReturnType<typeof runImitationValidation>>;
+  try {
+    result = await run(
+      { outDir, prefix, workers, maxSteps: IMITATION_MAX_STEPS, taskTimeoutMs, record: IMITATION_RECORD, resamples: IMITATION_RESAMPLES, r3, config, reportPath },
+      { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, ...(io.hooks?.runTasks !== undefined ? { runTasks: io.hooks.runTasks } : {}), ...(io.hooks?.loadavg !== undefined ? { loadavg: io.hooks.loadavg } : {}), log: note },
+    );
+  } catch (e) {
+    // a refusal of the run (before any game: e.g. a student whose spec resolves like the default) is a usage error like the others
+    if (e instanceof ImitationValidationRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+  for (const a of result.arms) io.stdout.write(`${a.group} ${a.arm}: ${a.games} games, win rate ${a.winRate.toFixed(4)}, core-seconds median ${a.median.toFixed(1)}, p90 ${a.p90.toFixed(1)}\n`);
+  io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
+  // accepted is exit 0; "no accepted improvement" and "insufficient data (rerun the same --out)" are exit 1 (the experiment stops, or a script reruns the same --out)
+  return result.outcome === 'accepted' ? 0 : 1;
 }
 
 async function cmdReport(argv: string[], io: CliIo): Promise<number> {

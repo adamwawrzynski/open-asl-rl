@@ -33,7 +33,7 @@ export interface Play {
 
 export type Script = (g: Game) => Play;
 
-export const isSearch = (spec: string): boolean => spec.startsWith('mcts2+') || spec.startsWith('greedy2+');
+export const isSearch = (spec: string): boolean => spec.startsWith('mcts2+') || spec.startsWith('greedy2+') || spec.startsWith('imit+');
 export const simsOf = (spec: string): number | null => (spec.startsWith('mcts2+') ? (JSON.parse(Buffer.from(spec.slice(6), 'base64url').toString('utf8')) as { sims: number }).sims : null);
 export const seedIndex = (seed: string): number => Number(seed.split('-')[1]);
 
