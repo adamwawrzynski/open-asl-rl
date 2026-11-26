@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { attackerOfScenario } from '../src/attacker';
 import { main, USAGE, type CliIo } from '../src/cli';
 import { loadImitationConfig } from '../src/imitation/config';
-import { runImitationPlay, type ImitationPlayDeps, type ImitationPlayOptions } from '../src/imitation/dataplay';
+import { ImitationPlayRefusal, runImitationPlay, type ImitationPlayDeps, type ImitationPlayOptions } from '../src/imitation/dataplay';
+import { RotatingWriter, runTasks as realRunTasks } from '../src/pool';
+import { taskKey } from '../src/play';
+import { fakeRecord } from './fixtures';
 import { buildImitationPlan, estimateImitationCoreSeconds } from '../src/imitation/plan';
 import { GATE_SCENARIOS } from '../src/search/gate';
 import { newRunId, type RunManifest } from '../src/provenance';
@@ -74,6 +77,13 @@ describe('[IME-001] the experiment config of the data play', () => {
     for (const bad of [0, -5, Infinity, '1']) expect(() => loadImitationConfig(configOf({ budgetCoreSeconds: bad })), String(bad)).toThrow(/budgetCoreSeconds/);
   });
 
+  it('refuses a schema other than 1 and an engine pin that is not a hex commit of at least 7 characters', () => {
+    expect(() => loadImitationConfig(configOf({ schema: 2 }))).toThrow(/schema/);
+    expect(() => loadImitationConfig(configOf({ schema: undefined }))).toThrow(/schema/);
+    for (const bad of ['a', '078a6f', 'not-a-commit', '078A6FF674D']) expect(() => loadImitationConfig(configOf({ enginePin: bad })), bad).toThrow(/enginePin/);
+    expect(loadImitationConfig(configOf({ enginePin: '078a6ff' })).enginePin).toBe('078a6ff');
+  });
+
   it('refuses a missing file and a file that is not JSON, naming it', () => {
     expect(() => loadImitationConfig(join(dir, 'absent.json'))).toThrow(/absent\.json/);
     expect(() => loadImitationConfig(write('bad.json', '{ nope'))).toThrow(/bad\.json.*JSON/);
@@ -119,6 +129,11 @@ describe('[IME-001] the plan of the data play', () => {
     const h2 = estimateImitationCoreSeconds(plan({ spec: 'heuristic2-t0' }), R3.p90CoreSecondsPerGame);
     expect(h2.coreSeconds).toBeCloseTo((GAMES * 31000) / 9660, 6);
     expect(h2.basis).toMatch(/survey/);
+  });
+
+  it('cannot price a bare mcts2 spec (the default configuration has no sims override in the spec)', () => {
+    const p = buildImitationPlan({ prefix: 'r5trn', teacher: { ...TEACHER, spec: 'mcts2' }, seedsPerScenario: 1 });
+    expect(estimateImitationCoreSeconds(p, R3.p90CoreSecondsPerGame).coreSeconds).toBeNull();
   });
 
   it('cannot price an mcts2 teacher whose budget the R3 calibration did not measure (no estimate)', () => {
@@ -238,6 +253,21 @@ describe('arena imitation-play: refusals (exit 2, before any pool, nothing writt
     await refused(argv(['--record', 'everything']), /record/);
   });
 
+  it('[IME-001] a watchdog just above 300 s is accepted, and a config pin that is a prefix of the engine commit is accepted', async () => {
+    const c = io();
+    expect(await main(argv(['--timeout-ms', '300001'], { config: configOf({ enginePin: PIN.slice(0, 7) }) }), c)).toBe(0);
+    expect(c.spy.calls[0]!.opts.taskTimeoutMs).toBe(300001);
+  });
+
+  it('[IME-001] a refusal of the run itself (ImitationPlayRefusal) is a usage error, exit 2, not a runtime failure', async () => {
+    const c = io();
+    c.hooks!.runImitationPlay = async () => {
+      throw new ImitationPlayRefusal('the run says no');
+    };
+    expect(await main(argv(), c)).toBe(2);
+    expect(c.err).toMatch(/the run says no/);
+  });
+
   it('[IME-001] a missing --out or --config is a usage error', async () => {
     await refused(['imitation-play', '--config', configOf(), '--r3-config', r3Path()], /--out/);
     await refused(['imitation-play', '--out', join(dir, 'out'), '--r3-config', r3Path(), '--config', join(dir, 'nowhere.json')], /nowhere\.json/);
@@ -283,15 +313,30 @@ describe('arena imitation-play --resolve-teacher', () => {
     expect(existsSync(join(dir, 'out'))).toBe(false);
   });
 
-  it('[IME-001] a rejected verdict, or none, prints the best Heuristic 2 variant of the leaderboard given', async () => {
+  it('[IME-001] a rejected verdict, or none with --teacher-fallback h2, prints the best Heuristic 2 variant of the leaderboard given', async () => {
     const lb = write('lb.json', { source: 'the R2 leaderboard (test)', variants: [{ id: 'heuristic2-t0', attackerWinRate: 0.6 }] });
-    for (const extra of [['--r3-validation', verdictFile(false)], []]) {
+    for (const extra of [['--r3-validation', verdictFile(false)], ['--teacher-fallback', 'h2']]) {
       const c = io();
       expect(await main(['imitation-play', '--resolve-teacher', '--r3-config', r3Path(), '--h2-leaderboard', lb, ...extra], c)).toBe(0);
       const t = (JSON.parse(c.out) as { teacher: Record<string, string> }).teacher;
       expect(t).toMatchObject({ id: 'heuristic2-t0', spec: 'heuristic2-t0' });
       expect(t['source']).toContain('the R2 leaderboard (test)');
     }
+  });
+
+  it('[IME-001] no --r3-validation, and a verdict file that does not exist, are refused with exit 2 unless --teacher-fallback h2 is given (no silent Heuristic 2 teacher)', async () => {
+    for (const extra of [[], ['--r3-validation', join(dir, 'nowhere.json')]]) {
+      const c = io();
+      expect(await main(['imitation-play', '--resolve-teacher', '--r3-config', r3Path(), ...extra], c), extra.join(' ')).toBe(2);
+      expect(c.err).toMatch(/no R3 verdict/);
+      expect(c.err).toMatch(/--teacher-fallback h2/);
+      expect(c.out).toBe('');
+    }
+    const ok = io();
+    expect(await main(['imitation-play', '--resolve-teacher', '--r3-config', r3Path(), '--teacher-fallback', 'h2'], ok)).toBe(0);
+    expect((JSON.parse(ok.out) as { teacher: Record<string, string> }).teacher['reason']).toMatch(/not ranked/);
+    const bad = io();
+    expect(await main(['imitation-play', '--resolve-teacher', '--r3-config', r3Path(), '--teacher-fallback', 'random'], bad)).toBe(2);
   });
 
   it('[IME-001] an unreadable verdict file is a usage error (exit 2), not a silent fall-back', async () => {
@@ -432,6 +477,55 @@ describe('[IME-001] data play: resume on the same --out', () => {
     expect(pool.log.calls).toHaveLength(0);
     expect(existsSync(s.outDir)).toBe(false);
   });
+});
+
+describe('[IME-001] data play: the refusals of the run are typed (exit 2)', () => {
+  it('a seed prefix, a watchdog, a pin, a dirty engine, a directory of another run and a teacher that resolves like the default all throw ImitationPlayRefusal', async () => {
+    const s = setup();
+    const pool = stubPool(() => ({ winner: 'attacker' }));
+    await expect(runImitationPlay(s.opts({ prefix: 'r5acc' }), s.deps({ runTasks: pool }))).rejects.toBeInstanceOf(ImitationPlayRefusal);
+    await expect(runImitationPlay(s.opts({ taskTimeoutMs: 300000 }), s.deps({ runTasks: pool }))).rejects.toBeInstanceOf(ImitationPlayRefusal);
+    await expect(runImitationPlay(s.opts(), s.deps({ runTasks: pool, engine: { commit: 'deadbeef', dirty: false } }))).rejects.toBeInstanceOf(ImitationPlayRefusal);
+    await expect(runImitationPlay(s.opts(), s.deps({ runTasks: pool, engine: { commit: PIN, dirty: true } }))).rejects.toBeInstanceOf(ImitationPlayRefusal);
+    await expect(runImitationPlay(s.opts(), s.deps({ runTasks: pool, fingerprint: () => 'heuristic2@1#same' }))).rejects.toBeInstanceOf(ImitationPlayRefusal);
+    mkdirSync(s.outDir, { recursive: true });
+    writeFileSync(join(s.outDir, 'run.json'), JSON.stringify({ params: { mode: 'search' } }));
+    await expect(runImitationPlay(s.opts(), s.deps({ runTasks: pool }))).rejects.toBeInstanceOf(ImitationPlayRefusal);
+    expect(pool.log.calls).toHaveLength(0);
+  });
+});
+
+describe('[IME-001] data play: resume with the REAL pool', () => {
+  const H2_TEACHER = { id: 'heuristic2-t0', spec: 'heuristic2-t0', reason: 'test: a cheap teacher', source: 'test' };
+
+  it('one real Heuristic 2 game (sk-s7) through the worker pool, then a second run on the same --out plays 0 games and writes no record', async () => {
+    const s = setup({ teacher: H2_TEACHER });
+    const one = s.plan.games.find((g) => g.scenarioId === 'sk-s7' && !g.mirror && g.candidateSide === 'am')!;
+    const plan = { ...s.plan, games: [one], perGroup: { attacker: 1, defender: 0 } };
+    const run = (): Promise<Awaited<ReturnType<typeof runImitationPlay>>> => runImitationPlay(s.opts({ plan, workers: 1 }), s.deps({ runTasks: realRunTasks }));
+    const first = await run();
+    expect(first).toMatchObject({ planned: 1, alreadyPlayed: 0, played: 1, failed: [] });
+    const files = readdirSync(s.outDir).filter((f) => /^games-\d+\.jsonl\.gz$/.test(f));
+    expect(files).toHaveLength(1);
+    const bytes = readFileSync(join(s.outDir, files[0]!));
+    const second = await run();
+    expect(second).toMatchObject({ planned: 1, alreadyPlayed: 1, played: 0, failed: [] });
+    expect(readdirSync(s.outDir).filter((f) => /^games-\d+\.jsonl\.gz$/.test(f))).toEqual(files);
+    expect(readFileSync(join(s.outDir, files[0]!)).equals(bytes)).toBe(true);
+  }, 60_000);
+
+  it('every planned game of an mcts2 teacher already recorded under its task key: the real pool skips all of them and starts no worker', async () => {
+    const s = setup();
+    mkdirSync(s.outDir, { recursive: true });
+    const fingerprints: Record<string, string> = { heuristic2: 'heuristic2@1#a', [SPEC16]: 'mcts2@1#b' };
+    const w = new RotatingWriter(s.outDir, 5000);
+    for (const t of s.plan.games) w.append({ ...fakeRecord({ scenarioId: t.scenarioId, bots: t.bots, winner: Object.keys(t.bots)[0]!, seed: t.seed, mirror: t.mirror }), key: taskKey(t, fingerprints) });
+    w.close();
+    const counts = { started: 0, exited: 0 };
+    const result = await runImitationPlay(s.opts({ workers: 2 }), s.deps({ fingerprint: (spec) => fingerprints[spec]!, runTasks: (tasks, o) => realRunTasks(tasks, { ...o, workerCounts: counts }) }));
+    expect(result).toMatchObject({ planned: GAMES, alreadyPlayed: GAMES, played: 0, failed: [] });
+    expect(counts.started).toBe(0);
+  }, 60_000);
 });
 
 describe('[IME-001] data play: provenance of the games and of the run', () => {

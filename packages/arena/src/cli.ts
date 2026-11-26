@@ -21,7 +21,7 @@ import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertImitationPrefix, assertPrefixOwnedBy } from './seedPrefixes';
 import { loadImitationConfig, type ImitationConfig } from './imitation/config';
-import { checkImitationEngine, checkImitationOutDir, runImitationPlay } from './imitation/dataplay';
+import { ImitationPlayRefusal, checkImitationEngine, checkImitationOutDir, runImitationPlay } from './imitation/dataplay';
 import { IMITATION_SEED_PREFIX, buildImitationPlan, estimateImitationCoreSeconds, formatImitationPlan } from './imitation/plan';
 import { loadH2Leaderboard, resolveTeacher } from './imitation/teacher';
 import { DatasetError } from './imitation/dataset';
@@ -299,6 +299,7 @@ Commands:
   arena imitation-play --config <experiments/r5-imitation.json> --out <dir> [--r3-config <experiments/r3-search.json>] [--workers 5]
              [--seed-prefix r5trn] [--record actions] [--max-steps 3000] [--timeout-ms 1800000] [--plan-only]
   arena imitation-play --resolve-teacher [--r3-validation <validation.json>] [--r3-config <json>] [--h2-leaderboard <json>]
+             [--teacher-fallback h2]
       The training games of the imitation experiment (R5, IME-001). The config freezes the teacher ("teacher": { id, spec, reason,
       source }), "seedsPerScenario", the core-second "budgetCoreSeconds" and the "enginePin". The teacher plays both seats against the
       default heuristic2 (as attacker against the default defender, as defender against the default attacker), on the 14 search
@@ -314,7 +315,9 @@ Commands:
       --record. A game without a record (failed, crashed, timed out) is listed and ends the command with exit code 1: run it again.
       --resolve-teacher applies the rule of IME-001 and prints the "teacher" block for the config: mcts2 at the primary budget of
       --r3-config when the R3 verdict of --r3-validation (the validation.json of "arena validate --mode search") is accepted,
-      else the best registered Heuristic 2 variant of --h2-leaderboard ({ source, variants: [{ id, attackerWinRate }] }).
+      else the best registered Heuristic 2 variant of --h2-leaderboard ({ source, variants: [{ id, attackerWinRate }] }). A rejected
+      verdict gives the variant; NO verdict (no --r3-validation, a missing file) is refused with exit code 2 unless
+      --teacher-fallback h2 is given, and a variant without a listed win rate is marked as not ranked.
   arena imitation-extract --in <dir> --out <dir> --config <experiments/r5-imitation.json>
       Turns the records of an imitation-play run into the dataset of IMD-004: replays every game with the engine (the extractor of
       the fork), takes the decisions of the teacher seat with more than one legal action, and writes the shards (shard-NNNN.bin), the
@@ -2025,6 +2028,7 @@ async function cmdImitationPlay(argv: string[], io: CliIo): Promise<number> {
     'resolve-teacher': { type: 'boolean' },
     'r3-validation': { type: 'string' },
     'h2-leaderboard': { type: 'string' },
+    'teacher-fallback': { type: 'string' },
   });
   const r3Path = resolve(optional(v, 'r3-config') ?? SEARCH_CONFIG_DEFAULT);
 
@@ -2032,8 +2036,10 @@ async function cmdImitationPlay(argv: string[], io: CliIo): Promise<number> {
     // the rule of IME-001 as a command: prints the `teacher` block the controller freezes in the config; plays and writes nothing
     const lbPath = optional(v, 'h2-leaderboard');
     const r3Validation = optional(v, 'r3-validation');
+    const fallback = optional(v, 'teacher-fallback');
+    if (fallback !== undefined && fallback !== 'h2') throw new UsageError(`--teacher-fallback must be h2, got "${fallback}"`);
     try {
-      const teacher = resolveTeacher({ r3Config: r3Path, ...(r3Validation !== undefined ? { r3Validation: resolve(r3Validation) } : {}), ...(lbPath !== undefined ? { h2Leaderboard: loadH2Leaderboard(resolve(lbPath)) } : {}) });
+      const teacher = resolveTeacher({ ...(fallback === 'h2' ? { fallback: 'h2' as const } : {}), r3Config: r3Path, ...(r3Validation !== undefined ? { r3Validation: resolve(r3Validation) } : {}), ...(lbPath !== undefined ? { h2Leaderboard: loadH2Leaderboard(resolve(lbPath)) } : {}) });
       io.stdout.write(`${JSON.stringify({ teacher }, null, 2)}\n`);
     } catch (e) {
       throw new UsageError((e as Error).message);
@@ -2094,10 +2100,17 @@ async function cmdImitationPlay(argv: string[], io: CliIo): Promise<number> {
     diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
   };
   const run = io.hooks?.runImitationPlay ?? runImitationPlay;
-  const result = await run(
-    { outDir: outDir!, prefix, workers, maxSteps, taskTimeoutMs, record, config, plan, estimate },
-    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, ...(io.hooks?.runTasks !== undefined ? { runTasks: io.hooks.runTasks } : {}), log: (m) => void io.stderr.write(`${m}\n`) },
-  );
+  let result: Awaited<ReturnType<typeof runImitationPlay>>;
+  try {
+    result = await run(
+      { outDir: outDir!, prefix, workers, maxSteps, taskTimeoutMs, record, config, plan, estimate },
+      { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, ...(io.hooks?.runTasks !== undefined ? { runTasks: io.hooks.runTasks } : {}), log: (m) => void io.stderr.write(`${m}\n`) },
+    );
+  } catch (e) {
+    // a refusal of the run (before any game) is a usage error like the others
+    if (e instanceof ImitationPlayRefusal) throw new UsageError(e.message);
+    throw e;
+  }
   io.stdout.write(`imitation-play: ${result.planned} planned, ${result.alreadyPlayed} already played, ${result.played} played, ${result.failed.length} without a record; ${Math.round(result.coreSeconds)} core-seconds of records (estimate ${Math.round(estimate.coreSeconds)}, budget ${config.budgetCoreSeconds})\n`);
   if (result.failed.length > 0) {
     for (const f of result.failed.slice(0, 20)) io.stdout.write(`  no record: ${f.scenario} ${f.seed}${f.mirror ? ' (mirrored)' : ''}: ${f.reason}: ${f.error}\n`);

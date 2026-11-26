@@ -25,6 +25,9 @@ import type { ImitationEstimate, ImitationPlan } from './plan';
  * (seed prefix, engine pin, watchdog, a directory of another teacher, engine, `--max-steps` or `--record`).
  */
 
+/** A refusal of the run before any game is played (seed prefix, watchdog, engine pin, a directory of another run, a teacher that cannot be told from the opponent): exit code 2. */
+export class ImitationPlayRefusal extends Error {}
+
 export interface ImitationPlayOptions {
   outDir: string;
   /** Seed prefix of the games (`r5trn`); must be the one of the plan. */
@@ -76,10 +79,10 @@ export interface ImitationPlayResult {
 
 /** Refuses an engine that is not the clean commit the data play is pinned to (IME-001): the features and the replays depend on it. */
 export function checkImitationEngine(engine: { commit: string | null; dirty: boolean }, pin: string): void {
-  if (engine.commit === null) throw new Error('cannot read the engine commit: the data play runs on a recorded engine commit');
+  if (engine.commit === null) throw new ImitationPlayRefusal('cannot read the engine commit: the data play runs on a recorded engine commit');
   const same = engine.commit === pin || (pin.length >= 7 && engine.commit.startsWith(pin));
-  if (!same) throw new Error(`the engine is at ${engine.commit}, the experiment config is pinned to ${pin}: the data play and the extraction run at one engine pin, so the engine must be at ${pin}`);
-  if (engine.dirty) throw new Error(`the engine working tree is dirty (it must be the recorded commit ${engine.commit} itself)`);
+  if (!same) throw new ImitationPlayRefusal(`the engine is at ${engine.commit}, the experiment config is pinned to ${pin}: the data play and the extraction run at one engine pin, so the engine must be at ${pin}`);
+  if (engine.dirty) throw new ImitationPlayRefusal(`the engine working tree is dirty (it must be the recorded commit ${engine.commit} itself)`);
 }
 
 function readJsonIfExists(path: string): Record<string, unknown> | null {
@@ -99,12 +102,12 @@ export function checkImitationOutDir(outDir: string, now: { engineCommit: string
   const previous = readJsonIfExists(join(outDir, 'run.json')) as (Partial<RunManifest> & { previousRuns?: unknown[] }) | null;
   if (previous === null) return null;
   const params = (previous.params ?? {}) as { mode?: unknown; maxSteps?: unknown; record?: unknown; teacher?: { spec?: unknown } };
-  if (params.mode !== 'imitation-play') throw new Error(`${outDir} holds the run of another kind of command (mode ${JSON.stringify(params.mode ?? null)}), not of imitation-play: use a new --out`);
+  if (params.mode !== 'imitation-play') throw new ImitationPlayRefusal(`${outDir} holds the run of another kind of command (mode ${JSON.stringify(params.mode ?? null)}), not of imitation-play: use a new --out`);
   const earlierEngine = previous.engineGit?.commit ?? null;
-  if (earlierEngine !== null && earlierEngine !== now.engineCommit) throw new Error(`${outDir} holds games played with another engine commit (${earlierEngine}, now ${String(now.engineCommit)}): use a new --out`);
-  if (params.maxSteps !== undefined && params.maxSteps !== now.maxSteps) throw new Error(`${outDir} was played with --max-steps ${String(params.maxSteps)}, not ${now.maxSteps}: games with another cap are not comparable; use the same value or a new --out`);
-  if (params.record !== undefined && params.record !== now.record) throw new Error(`${outDir} was recorded with --record ${String(params.record)}, not ${now.record}: use the same value or a new --out`);
-  if (params.teacher?.spec !== undefined && params.teacher.spec !== now.teacherSpec) throw new Error(`${outDir} holds games of the teacher ${String(params.teacher.spec)}, not ${now.teacherSpec}: a dataset has one teacher; use a new --out`);
+  if (earlierEngine !== null && earlierEngine !== now.engineCommit) throw new ImitationPlayRefusal(`${outDir} holds games played with another engine commit (${earlierEngine}, now ${String(now.engineCommit)}): use a new --out`);
+  if (params.maxSteps !== undefined && params.maxSteps !== now.maxSteps) throw new ImitationPlayRefusal(`${outDir} was played with --max-steps ${String(params.maxSteps)}, not ${now.maxSteps}: games with another cap are not comparable; use the same value or a new --out`);
+  if (params.record !== undefined && params.record !== now.record) throw new ImitationPlayRefusal(`${outDir} was recorded with --record ${String(params.record)}, not ${now.record}: use the same value or a new --out`);
+  if (params.teacher?.spec !== undefined && params.teacher.spec !== now.teacherSpec) throw new ImitationPlayRefusal(`${outDir} holds games of the teacher ${String(params.teacher.spec)}, not ${now.teacherSpec}: a dataset has one teacher; use a new --out`);
   return previous;
 }
 
@@ -118,16 +121,20 @@ export async function runImitationPlay(opts: ImitationPlayOptions, deps: Imitati
   const run = deps.runTasks ?? poolRunTasks;
   const fingerprint = deps.fingerprint ?? ((spec: string) => fingerprintOf(spec, undefined));
 
-  assertImitationPrefix(opts.prefix, 'imitation-play');
-  if (opts.prefix !== opts.plan.prefix) throw new Error(`the plan was built for the seed prefix ${opts.plan.prefix}, not ${opts.prefix}`);
-  if (opts.taskTimeoutMs <= MIN_TIMEOUT_MS) throw new Error(`--timeout-ms ${opts.taskTimeoutMs} is not above ${MIN_TIMEOUT_MS} ms (the 300 core-second line of the calibration): a watchdog at or below it would censor a slow game`);
+  try {
+    assertImitationPrefix(opts.prefix, 'imitation-play');
+  } catch (e) {
+    throw new ImitationPlayRefusal((e as Error).message);
+  }
+  if (opts.prefix !== opts.plan.prefix) throw new ImitationPlayRefusal(`the plan was built for the seed prefix ${opts.plan.prefix}, not ${opts.prefix}`);
+  if (opts.taskTimeoutMs <= MIN_TIMEOUT_MS) throw new ImitationPlayRefusal(`--timeout-ms ${opts.taskTimeoutMs} is not above ${MIN_TIMEOUT_MS} ms (the 300 core-second line of the calibration): a watchdog at or below it would censor a slow game`);
   checkImitationEngine(deps.engine, opts.config.enginePin);
   const previous = checkImitationOutDir(opts.outDir, { engineCommit: deps.engine.commit, maxSteps: opts.maxSteps, record: opts.record, teacherSpec: opts.config.teacher.spec });
 
   const fingerprints: Record<string, string> = {};
   for (const t of opts.plan.games) for (const spec of Object.values(t.bots)) fingerprints[spec] ??= fingerprint(spec);
   if (fingerprints[opts.config.teacher.spec] === fingerprints['heuristic2']) {
-    throw new Error(`the teacher ${opts.config.teacher.id} resolves to the default parameters of heuristic2 (the engine does not build the bot the spec names): it cannot be told apart from the opponent`);
+    throw new ImitationPlayRefusal(`the teacher ${opts.config.teacher.id} resolves to the default parameters of heuristic2 (the engine does not build the bot the spec names): it cannot be told apart from the opponent`);
   }
 
   // ---- provenance (the earlier invocations of this directory are kept)

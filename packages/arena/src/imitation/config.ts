@@ -51,6 +51,7 @@ export function loadImitationConfig(path: string): ImitationConfig {
     throw new Error(`the experiment config ${path} is not valid JSON: ${(e as Error).message}`);
   }
   if (!isObject(raw)) throw new Error(`the experiment config ${path} is not a JSON object`);
+  if (raw['schema'] !== 1) throw new Error(`the experiment config ${path}: schema must be 1, got ${JSON.stringify(raw['schema'] ?? null)}`);
   const t = raw['teacher'];
   if (t === undefined || t === null) throw new Error(`the experiment config ${path} has no "teacher": the teacher must be frozen there, with id, spec, reason and source, before any training game is played (IME-001)`);
   if (!isObject(t)) throw new Error(`the experiment config ${path}: "teacher" is not an object { id, spec, reason, source }`);
@@ -63,7 +64,7 @@ export function loadImitationConfig(path: string): ImitationConfig {
   const budget = raw['budgetCoreSeconds'];
   if (typeof budget !== 'number' || !Number.isFinite(budget) || budget <= 0) throw new Error(`the experiment config ${path}: budgetCoreSeconds must be a positive number of core-seconds, got ${JSON.stringify(budget ?? null)}`);
   const pin = raw['enginePin'];
-  if (typeof pin !== 'string' || pin.length === 0) throw new Error(`the experiment config ${path}: enginePin is missing: the data play and the extraction run at one engine commit`);
+  if (typeof pin !== 'string' || !/^[0-9a-f]{7,40}$/.test(pin)) throw new Error(`the experiment config ${path}: enginePin must be a git commit (7 to 40 lowercase hex characters): the data play and the extraction run at one engine commit`);
   assertTeacherUsable(teacher, `the experiment config ${path}`);
   return { file: path, teacher, seedsPerScenario: seeds, budgetCoreSeconds: budget, enginePin: pin };
 }

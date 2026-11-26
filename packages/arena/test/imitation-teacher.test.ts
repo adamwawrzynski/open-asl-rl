@@ -91,7 +91,7 @@ describe('[IME-001] teacher resolution: not accepted, missing or unreadable R3 v
 
   it('a missing verdict file (or none given) gives the Heuristic 2 variant and says there is no R3 verdict', () => {
     for (const val of [join(dir, 'nowhere.json'), undefined]) {
-      const t = resolveTeacher({ r3Config: r3(), ...(val !== undefined ? { r3Validation: val } : {}) });
+      const t = resolveTeacher({ r3Config: r3(), fallback: 'h2', ...(val !== undefined ? { r3Validation: val } : {}) });
       expect(t.id).toBe('heuristic2-t0');
       expect(t.reason).toMatch(/no R3 verdict/);
     }
@@ -99,7 +99,7 @@ describe('[IME-001] teacher resolution: not accepted, missing or unreadable R3 v
 
   it('an exploratory-only file (no candidate verdict) is no verdict', () => {
     const val = write('validation-exploratory.json', verdict({ candidate: null }));
-    const t = resolveTeacher({ r3Config: r3(), r3Validation: val });
+    const t = resolveTeacher({ r3Config: r3(), r3Validation: val, fallback: 'h2' });
     expect(t.id).toBe('heuristic2-t0');
     expect(t.reason).toMatch(/no R3 verdict/);
   });
@@ -120,6 +120,7 @@ describe('[IME-001] the best Heuristic 2 variant of the leaderboard', () => {
 
   it('is the registered variant with the highest attacker win rate; a variant that is not registered is skipped', () => {
     const t = resolveTeacher({
+      fallback: 'h2',
       r3Config: join(dir, 'absent.json'),
       h2Leaderboard: lb([
         { id: 'heuristic2-zz', attackerWinRate: 0.9 },
@@ -134,16 +135,16 @@ describe('[IME-001] the best Heuristic 2 variant of the leaderboard', () => {
   });
 
   it('a tie goes to the earlier entry', () => {
-    const t = resolveTeacher({ r3Config: join(dir, 'absent.json'), h2Leaderboard: lb([{ id: 'heuristic2-f1', attackerWinRate: 0.5 }, { id: 'heuristic2-t0', attackerWinRate: 0.5 }]) });
+    const t = resolveTeacher({ r3Config: join(dir, 'absent.json'), fallback: 'h2', h2Leaderboard: lb([{ id: 'heuristic2-f1', attackerWinRate: 0.5 }, { id: 'heuristic2-t0', attackerWinRate: 0.5 }]) });
     expect(t.id).toBe('heuristic2-f1');
   });
 
   it('refuses a leaderboard without a registered variant: there is no teacher', () => {
-    expect(() => resolveTeacher({ r3Config: join(dir, 'absent.json'), h2Leaderboard: lb([{ id: 'heuristic2-zz', attackerWinRate: 0.9 }]) })).toThrow(/no registered Heuristic 2 variant/);
+    expect(() => resolveTeacher({ r3Config: join(dir, 'absent.json'), fallback: 'h2', h2Leaderboard: lb([{ id: 'heuristic2-zz', attackerWinRate: 0.9 }]) })).toThrow(/no registered Heuristic 2 variant/);
   });
 
   it('only a plain id of Heuristic 2 can be the fall-back teacher (not the default: it is the opponent of the data play)', () => {
-    expect(() => resolveTeacher({ r3Config: join(dir, 'absent.json'), h2Leaderboard: lb([{ id: 'heuristic2', attackerWinRate: 0.9 }]) })).toThrow(/no registered Heuristic 2 variant/);
+    expect(() => resolveTeacher({ r3Config: join(dir, 'absent.json'), fallback: 'h2', h2Leaderboard: lb([{ id: 'heuristic2', attackerWinRate: 0.9 }]) })).toThrow(/no registered Heuristic 2 variant/);
   });
 });
 
@@ -158,5 +159,39 @@ describe('[IME-001] the leaderboard file of the fall-back', () => {
     expect(() => loadH2Leaderboard(write('bad.json', '{ nope'))).toThrow(/bad\.json.*JSON/);
     expect(() => loadH2Leaderboard(write('nosource.json', { variants: [] }))).toThrow(/nosource\.json.*source/);
     expect(() => loadH2Leaderboard(write('shape.json', { source: 's', variants: [{ id: 'heuristic2-t0', attackerWinRate: 'high' }] }))).toThrow(/shape\.json.*variants\[0\]/);
+  });
+});
+
+describe('[IME-001] no verdict is not a rejected verdict: the fall-back must be asked for', () => {
+  const r3 = (): string => write('r3-search.json', R3_CONFIG);
+
+  it('no verdict given, a missing verdict file and an exploratory-only file are refused without fallback "h2", saying why', () => {
+    const expl = write('validation-exploratory.json', verdict({ candidate: null }));
+    for (const val of [undefined, join(dir, 'nowhere.json'), expl]) {
+      expect(() => resolveTeacher({ r3Config: r3(), ...(val !== undefined ? { r3Validation: val } : {}) }), String(val)).toThrow(/no R3 verdict.*fallback/);
+    }
+  });
+
+  it('a verdict that is explicitly not accepted gives the Heuristic 2 variant without the flag (that is the rule of IME-001)', () => {
+    expect(resolveTeacher({ r3Config: r3(), r3Validation: write('validation.json', verdict({ accepted: false })) }).id).toBe('heuristic2-t0');
+  });
+
+  it('an accepted verdict does not need the flag', () => {
+    expect(resolveTeacher({ r3Config: r3(), r3Validation: write('validation.json', verdict()) }).id).toBe('mcts2');
+  });
+
+  it('a fall-back with an unknown attacker win rate does not claim a ranking: the reason and the source say it was not checked', () => {
+    const t = resolveTeacher({ r3Config: r3(), fallback: 'h2' });
+    expect(t.id).toBe('heuristic2-t0');
+    expect(t.reason).toMatch(/not ranked|not checked/);
+    expect(t.source).toMatch(/not checked/);
+    expect(t.source).not.toMatch(/best attacker/);
+    expect(t.reason).not.toMatch(/the best registered/);
+  });
+
+  it('a fall-back with a listed rate says "best" and names the rate', () => {
+    const t = resolveTeacher({ r3Config: r3(), fallback: 'h2', h2Leaderboard: { source: 'lb', variants: [{ id: 'heuristic2-t0', attackerWinRate: 0.6 }] } });
+    expect(t.reason).toMatch(/the best registered/);
+    expect(t.source).toContain('0.6');
   });
 });

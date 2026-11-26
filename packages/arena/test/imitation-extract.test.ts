@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main, type CliIo } from '../src/cli';
 import { loadImitationConfig, type ImitationConfig } from '../src/imitation/config';
 import { readDataset } from '../src/imitation/dataset';
-import { EXTRACT_SUMMARY_FILE, ImitationExtractDefect, runImitationExtract, type Extractor, type ImitationExtractDeps, type ImitationExtractOptions } from '../src/imitation/extractRun';
+import { DEFECT_REASONS, EXTRACT_SUMMARY_FILE, ImitationExtractDefect, runImitationExtract, type Extractor, type ImitationExtractDeps, type ImitationExtractOptions } from '../src/imitation/extractRun';
 import { buildImitationPlan } from '../src/imitation/plan';
 import { GATE_SCENARIOS } from '../src/search/gate';
 import { newRunId, toRunRef, type RunManifest } from '../src/provenance';
@@ -14,6 +14,7 @@ import { RotatingWriter } from '../src/pool';
 import type { GameRecord } from '../src/record';
 import { encodeVariant } from '../src/variant';
 import { readDecisionRecords } from '../../../vendor/open-asl/packages/bots/eval/decision-extract';
+import { EXCLUDE_KEY_COLLISION, EXCLUDE_NOT_LEGAL } from '../../../vendor/open-asl/packages/bots/eval/decision-extract';
 import type { DecisionOutput, DecisionRecord } from '../../../vendor/open-asl/packages/bots/eval/decision-extract';
 import { fakeRecord } from './fixtures';
 import { makeSample } from './imitationData';
@@ -63,7 +64,7 @@ function fakeExtractor(spy: { teachers: unknown[] } = { teachers: [] }): Extract
       const out: DecisionOutput = { samples: [], teacherSeen: [], total: { games: 0, used: 0, samples: 0, forced: 0, excluded: {} }, perScenario: {} };
       for (const r of records) {
         const sc = (out.perScenario[r.scenarioId] ??= { games: 0, used: 0, samples: 0, forced: 0, excluded: {} });
-        const reason = !S.includes(r.scenarioId) ? 'not a search scenario' : r.capped ? 'no winner' : r.seed.startsWith('r5trn-illegal') ? 'chosen not legal' : null;
+        const reason = !S.includes(r.scenarioId) ? 'not a search scenario' : r.capped ? 'no winner' : r.seed.startsWith('r5trn-illegal') ? EXCLUDE_NOT_LEGAL : null;
         for (const c of [out.total, sc]) {
           c.games++;
           if (reason !== null) c.excluded[reason] = (c.excluded[reason] ?? 0) + 1;
@@ -102,6 +103,10 @@ describe('[IMD-004] imitation-extract: records to shards and manifest through th
     expect(m.seedPrefixes).toEqual(['r5trn']);
     expect(m.engineCommit).toBe(PIN);
     expect(m.source).toMatchObject({ extractions: 1, games: 4, used: 4, samples: 12, forced: 8, excluded: {} });
+    // the manifest carries the (id, paramsHash) pairs of the teacher seats seen (the guard against a mixed-teacher dataset; it is inside the datasetHash)
+    expect(m.teacherSeen).toEqual([{ id: 'mcts2', paramsHash: 'hash-mcts2', games: 4 }]);
+    expect(JSON.parse(readFileSync(join(dir, 'ds', 'manifest.json'), 'utf8')).teacherSeen).toEqual(m.teacherSeen);
+    expect(r.summary.teacherSeen).toEqual(m.teacherSeen);
     expect(JSON.parse(readFileSync(join(dir, 'ds', 'manifest.json'), 'utf8'))).toEqual(m);
     expect(readdirSync(join(dir, 'ds')).filter((f) => /^shard-\d{4}\.bin$/.test(f)).length).toBe(m.shards.length);
     // the dataset reads back through the reader of the writer's own code, every shard verified against its sha256
@@ -148,6 +153,17 @@ describe('[IMD-004] imitation-extract: records to shards and manifest through th
   });
 });
 
+describe('[IMD-004] the manifest lists every teacher pair seen', () => {
+  it('two paramsHash values on teacher seats give two pairs, sorted by hash, with their game counts', async () => {
+    const mixed = [rec(S[0]!, 'r5trn-1'), rec(S[1]!, 'r5trn-2'), { ...rec(S[2]!, 'r5trn-3'), bots: { ...rec(S[2]!, 'r5trn-3').bots, am: { ...rec(S[2]!, 'r5trn-3').bots['am']!, paramsHash: 'aaaa' } } }];
+    const r = await runImitationExtract(opts(writeRecords('in', mixed)), deps());
+    expect(r.manifest.teacherSeen).toEqual([
+      { id: 'mcts2', paramsHash: 'aaaa', games: 1 },
+      { id: 'mcts2', paramsHash: 'hash-mcts2', games: 2 },
+    ]);
+  });
+});
+
 describe('[IME-001] imitation-extract reads training games only', () => {
   const noDataset = (): void => {
     const out = join(dir, 'ds');
@@ -175,6 +191,11 @@ describe('[IME-001] imitation-extract reads training games only', () => {
 });
 
 describe('[IMD-003] imitation-extract stops on a replay or featurisation defect', () => {
+  it('the defect reasons are the fork\'s own constants (a rename in the extractor must break this test, not the guard silently)', () => {
+    expect([...DEFECT_REASONS].sort()).toEqual([EXCLUDE_NOT_LEGAL, EXCLUDE_KEY_COLLISION].sort());
+    expect(EXCLUDE_NOT_LEGAL).toBe('chosen not legal');
+  });
+
   it('a game whose chosen action is not legal stops the extraction as a defect (not an exclusion): the record is named and no file is left', async () => {
     const inDir = writeRecords('in', [rec(S[0]!, 'r5trn-1'), rec(S[1]!, 'r5trn-illegal-7'), rec(S[2]!, 'r5trn-2')]);
     const p = runImitationExtract(opts(inDir), deps());
@@ -189,7 +210,7 @@ describe('[IMD-003] imitation-extract stops on a replay or featurisation defect'
       readDecisionRecords,
       extractAll: (records, o) => {
         const out = fakeExtractor().extractAll(records, o);
-        out.total.excluded = { 'key collision': 1 };
+        out.total.excluded = { [EXCLUDE_KEY_COLLISION]: 1 };
         return out;
       },
     };

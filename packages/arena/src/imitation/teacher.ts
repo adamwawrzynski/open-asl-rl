@@ -34,12 +34,12 @@ export interface H2Leaderboard {
 }
 
 /**
- * The ranking used when none is given. The R2 leaderboard numbers are not in this repository (they are in the controller's
- * `experiments/` notes), so the rates are unknown (`null`) and the list holds the one tuned variant that exists in the registry
- * at the engine pin: `heuristic2-t0`, the best attacker of the R2 tuning. A real leaderboard is passed with `--h2-leaderboard`.
+ * The list used when no leaderboard is given. The R2 leaderboard numbers are not in this repository, so the rate is unknown
+ * (`null`) and the list holds the one tuned variant that exists in the registry at the engine pin, `heuristic2-t0`. Nothing is
+ * ranked then, and the teacher's `reason` and `source` say so. A real leaderboard is passed with `--h2-leaderboard`.
  */
 export const DEFAULT_H2_LEADERBOARD: H2Leaderboard = {
-  source: 'the R2 tuning leaderboard (experiments/M1-r2b-*.md of the engine repository): heuristic2-t0 is the registered tuned Heuristic 2 variant with the best attacker win rate',
+  source: 'the registered Heuristic 2 variants of the engine (no leaderboard with attacker win rates was given; heuristic2-t0 is the only tuned variant registered at the pin)',
   variants: [{ id: 'heuristic2-t0', attackerWinRate: null }],
 };
 
@@ -50,6 +50,12 @@ export interface TeacherInputs {
   r3Validation?: string;
   /** The ranking of the Heuristic 2 variants for the fall-back; default `DEFAULT_H2_LEADERBOARD`. */
   h2Leaderboard?: H2Leaderboard;
+  /**
+   * `h2` allows the Heuristic 2 fall-back when there is NO R3 verdict (none given, a missing file, an exploratory-only file). A
+   * verdict that exists and is not accepted gives the fall-back without it (that is the rule); no verdict is refused otherwise, so a
+   * forgotten `--r3-validation` never turns into a Heuristic 2 teacher silently.
+   */
+  fallback?: 'h2';
   /** Whether a bot id is in the registry of the engine; default asks the registry. */
   isRegistered?: (id: string) => boolean;
 }
@@ -114,18 +120,21 @@ export function resolveTeacher(inputs: TeacherInputs): Teacher {
       source: `R3 accepted verdict: ${inputs.r3Validation}${verdict.runId !== null ? ` (run ${verdict.runId})` : ''}, primary budget of ${inputs.r3Config}`,
     };
   }
+  if (verdict === null && inputs.fallback !== 'h2') {
+    throw new Error(`no R3 verdict (${inputs.r3Validation === undefined ? 'none given' : `${inputs.r3Validation} has no candidate verdict`}): pass the validation.json of the R3 search validation, or ask for the Heuristic 2 fall-back explicitly (fallback "h2", --teacher-fallback h2)`);
+  }
   const lb = inputs.h2Leaderboard ?? DEFAULT_H2_LEADERBOARD;
   const best = bestVariant(lb, inputs.isRegistered ?? ((id) => findBot(id) !== undefined));
   const why =
     verdict === null
       ? `no R3 verdict (${inputs.r3Validation === undefined ? 'none given' : `${inputs.r3Validation} has no candidate verdict`})`
       : `the R3 verdict is not accepted (${verdict.verdict})`;
-  const rate = best.attackerWinRate === null ? 'attacker win rate not listed' : `attacker win rate ${best.attackerWinRate}`;
+  const ranked = best.attackerWinRate !== null;
   return {
     id: best.id,
     spec: best.id,
-    reason: `${best.id}, the best registered Heuristic 2 variant: ${why}`,
-    source: `${lb.source} (${best.id}: ${rate})`,
+    reason: ranked ? `${best.id}, the best registered Heuristic 2 variant: ${why}` : `${best.id}, a registered Heuristic 2 variant (not ranked: no attacker win rate is listed): ${why}`,
+    source: ranked ? `${lb.source} (${best.id}: attacker win rate ${best.attackerWinRate})` : `${lb.source} (${best.id}: attacker win rate not listed, so the ranking was not checked)`,
   };
 }
 

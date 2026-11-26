@@ -61,7 +61,8 @@ export class ImitationExtractDefect extends Error {}
 export const EXTRACT_SUMMARY_FILE = 'extract-summary.json';
 
 /** The exclusions that mean a defect of the replay or the features, never a property of the game: they stop the extraction (design, Risks). */
-const DEFECT_REASONS = ['chosen not legal', 'key collision'] as const;
+/** The strings are the fork's `EXCLUDE_NOT_LEGAL` and `EXCLUDE_KEY_COLLISION`; a test pins them to the fork's constants. */
+export const DEFECT_REASONS = ['chosen not legal', 'key collision'] as const;
 
 async function defaultExtractor(): Promise<Extractor> {
   const m = await import('../../../../vendor/open-asl/packages/bots/eval/decision-extract');
@@ -138,6 +139,8 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
           p.games += t.games;
           pairs.set(k, p);
         }
+        // live: the writer builds the manifest from `summary` after the last sample, so the pairs must already be in it
+        summary.teacherSeen = [...pairs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, p]) => ({ ...p }));
         yield* out.samples as ImitationSample[];
       }
       log(`imitation-extract: ${name}: ${n} records read; ${total.samples} samples so far`);
@@ -165,7 +168,6 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
   const others = sorted(Object.fromEntries([...perScenario].filter(([s]) => !GATE_SCENARIOS.includes(s))));
   summary.counts.perScenario = { ...known, ...others };
   summary.counts.total.excluded = sorted(total.excluded);
-  summary.teacherSeen = [...pairs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, p]) => p);
   writeFileSync(join(opts.outDir, EXTRACT_SUMMARY_FILE), `${JSON.stringify(summary, null, 2)}\n`);
   log(`imitation-extract: ${manifest.counts.samples} samples from ${total.used} of ${total.games} games in ${manifest.shards.length} shards`);
   return { manifest, summary };
