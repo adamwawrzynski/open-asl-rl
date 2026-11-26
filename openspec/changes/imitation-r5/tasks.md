@@ -42,9 +42,9 @@
 
 ## 7. Acceptance tooling (RL repo, `validate/imitation-*.ts`, mirroring the R4 value validation)
 
-- [ ] 7.1 Write failing tests for the plan (arms, counts 616/392/392, seeds `r5acc-*`, same seeds across arms, spec strings, teacher arm in group ATT only) and the refusals of IME-004 (all exit 2 before any pool) [IME-004]
-- [ ] 7.2 Write failing tests for the verdicts PC1-PC7 and their precedence (capped gives rejected, failed gives insufficient data, PC2 not applicable, PC3 by teacher kind) [IME-004, IME-005]
-- [ ] 7.3 Implement `arena validate --mode imitation` (plan, resumable run with a fake-runner test, report with the leaderboard and the limits paragraph, records with provenance) [IME-004, IME-006]
+- [x] 7.1 Write failing tests for the plan (arms, counts 616/392/392, seeds `r5acc-*`, same seeds across arms, spec strings, teacher arm in group ATT only) and the refusals of IME-004 (all exit 2 before any pool) [IME-004]
+- [x] 7.2 Write failing tests for the verdicts PC1-PC7 and their precedence (capped gives rejected, failed gives insufficient data, PC2 not applicable, PC3 by teacher kind) [IME-004, IME-005]
+- [x] 7.3 Implement `arena validate --mode imitation` (plan, resumable run with a fake-runner test, report with the leaderboard and the limits paragraph, records with provenance) [IME-004, IME-006]
 
 ## 8. Experiment (controller; starts only after the R3 calibration and validation and the R4 experiment have finished, one timed job at a time)
 
