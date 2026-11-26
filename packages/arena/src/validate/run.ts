@@ -13,9 +13,9 @@ import { vectorHash, type SearchSpace } from '../tune/space';
 import type { Candidate } from './candidates';
 import type { CanaryAdvisory } from './canary';
 import { measureRecord, type GameMeasures } from './measure';
-import { buildPlan, type ArmId, type Plan } from './plan';
+import { buildPlan, type ArmId, type Plan, type ValidateMode } from './plan';
 import { renderValidationReport } from './report';
-import { evaluateCandidate, THRESHOLDS, type ArmPair, type CandidateEvidence, type CandidateVerdict, type GameOutcome } from './verdicts';
+import { DEFENDER_THRESHOLDS, evaluateCandidate, evaluateDefenderCandidate, THRESHOLDS, type ArmPair, type CandidateEvidence, type CandidateVerdict, type DefenderVerdict, type GameOutcome } from './verdicts';
 
 /**
  * The acceptance validation run (TUN-007, TUN-008): plays the default vector and each candidate on the same fresh seeds
@@ -24,12 +24,14 @@ import { evaluateCandidate, THRESHOLDS, type ArmPair, type CandidateEvidence, ty
  *
  *   games-NNNN.jsonl.gz   the game records (written by the pool; a rerun of the same directory plays only the missing games)
  *   diagnostics.jsonl     swallowed planner and fire-outcome errors by game (a record does not carry them)
- *   measures.jsonl        the V5 measures of the games that were replayed, by game
+ *   measures.jsonl        the V5 measures (W1 in defender mode) of the games that were replayed, by game
  *   run.json, diffs/      the provenance of the run (the earlier invocations stay in `previousRuns`)
  *   validation.json       the result
  */
 
 export interface ValidateOptions {
+  /** The Stage A validation V1-V6 (TUN-007); `DefenderValidateOptions` is the Stage B one. */
+  mode?: 'attacker';
   outDir: string;
   /** Seed prefix of the games (`val`). */
   prefix: string;
@@ -53,6 +55,13 @@ export interface ValidateOptions {
   reportPath?: string;
   /** Test hook: seeds per scenario of each arm. */
   seeds?: Readonly<Record<ArmId, number>>;
+}
+
+/** The options of the defender validation W1-W6 (DEF-005, DEF-006): those of Stage A plus the frozen stronger attacker of W2. */
+export interface DefenderValidateOptions extends Omit<ValidateOptions, 'mode'> {
+  mode: 'defender';
+  /** The spec of the frozen stronger attacker of W2 (the second opponent of the Stage B config). */
+  strongAttacker: string;
 }
 
 /** Resamples of the validation bootstrap; 2000 left about 0.002 of Monte Carlo error on the interval ends, enough to flip a borderline V1. */
@@ -98,6 +107,21 @@ export interface CandidateReport {
   verdict: CandidateVerdict['verdict'];
   accepted: boolean;
   provenance: { engineCommit: string | null; gitCommit: string | null; gitBranch: string | null; gitDirty: boolean; gitDiffHash: string | null; diffFile: string | null; command: string; runId: string };
+}
+
+/** A candidate of the defender validation: the report of Stage A with the verdicts W1-W6. */
+export interface DefenderCandidateReport extends Omit<CandidateReport, 'verdicts'> {
+  verdicts: DefenderVerdict;
+}
+
+/**
+ * `validation.json` of the defender validation (`mode: 'defender'`, DEF-006). Stage A files have no `mode`; `base` is the
+ * default heuristic2 vector in `default`.
+ */
+export interface DefenderValidationFile extends Omit<ValidationFile, 'candidates' | 'config'> {
+  mode: 'defender';
+  config: Omit<ValidationFile['config'], 'thresholds'> & { thresholds: typeof DEFENDER_THRESHOLDS; strongAttacker: string };
+  candidates: DefenderCandidateReport[];
 }
 
 /** Games of one bot over all its unique games. */
@@ -151,6 +175,8 @@ const MEASURES_FILE = 'measures.jsonl';
 interface Outcome {
   winner: SideId | null;
   capped: boolean;
+  /** Actions of the game (W5 compares them). */
+  steps: number;
 }
 
 function readJsonIfExists(path: string): Record<string, unknown> | null {
@@ -183,7 +209,11 @@ function readMeasures(path: string): Map<string, GameMeasures> {
  * denominators. Refuses, before anything is written or played, an engine that is not the campaign's pin, a reused
  * directory whose earlier run used another engine, and a seed prefix of another phase.
  */
-export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): Promise<ValidationFile> {
+export function runValidation(opts: DefenderValidateOptions, deps: ValidateDeps): Promise<DefenderValidationFile>;
+export function runValidation(opts: ValidateOptions, deps: ValidateDeps): Promise<ValidationFile>;
+export async function runValidation(opts: ValidateOptions | DefenderValidateOptions, deps: ValidateDeps): Promise<ValidationFile | DefenderValidationFile> {
+  const defenderMode = opts.mode === 'defender';
+  const strongAttacker = opts.mode === 'defender' ? opts.strongAttacker : undefined;
   const log = deps.log ?? (() => {});
   const run = deps.runTasks ?? poolRunTasks;
   const measure = deps.measure ?? measureRecord;
@@ -205,7 +235,7 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     throw new Error(`${opts.outDir} was recorded with --record ${String(earlier.record)}, not ${opts.record}: use the same value or a new --out`);
   }
 
-  const plan = buildPlan({ prefix: opts.prefix, candidates: opts.candidates, canaries: opts.canaries, ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}) });
+  const plan = buildPlan({ prefix: opts.prefix, candidates: opts.candidates, canaries: opts.canaries, ...(opts.mode === 'defender' ? { mode: 'defender' as const, strongAttacker: opts.strongAttacker } : {}), ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}) });
   const candidates = plan.bots.slice(1).map((b) => opts.candidates.find((c) => c.hash === b.label)!);
 
   // ---- provenance (the earlier invocations of this directory are kept)
@@ -237,7 +267,7 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
   const outcomes = new Map<string, Outcome>();
   for (const file of gameFiles(opts.outDir)) {
     readSummaries(join(opts.outDir, file), (s) => {
-      if (wanted.has(s.key)) outcomes.set(s.key, { winner: s.result?.winner ?? null, capped: s.capped });
+      if (wanted.has(s.key)) outcomes.set(s.key, { winner: s.result?.winner ?? null, capped: s.capped, steps: s.steps });
     });
   }
   const diagnosticsPath = join(opts.outDir, DIAGNOSTICS_FILE);
@@ -255,7 +285,7 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     fingerprints,
     done: new Set(outcomes.keys()),
     onRecord: (rec, info) => {
-      outcomes.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped });
+      outcomes.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped, steps: rec.steps });
       const { dispatchErrors, outcomeThrows } = info.diagnostics;
       if (dispatchErrors > 0 || outcomeThrows > 0) {
         diag.set(rec.key, { dispatchErrors, outcomeThrows });
@@ -269,12 +299,13 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     log(`${result.failed.length} failed games (${Object.entries(reasons).map(([r, n]) => `${r} ${n}`).join(', ')}): they count as non-wins; run the same command again to play them`);
   }
 
-  // ---- V5 measures: replay the records of the V5 games that have none yet
+  // ---- V5 measures (W1 in defender mode, the defender's own casualty VP): replay the records of those games that have none yet
+  const measureArm: ArmId = defenderMode ? 'v1' : 'v5';
   const measuresPath = join(opts.outDir, MEASURES_FILE);
   const measures = readMeasures(measuresPath);
-  const v5Keys = new Set<string>();
-  for (const bot of plan.bots) for (const t of plan.armTasks(bot.label, 'v5')) v5Keys.add(keyOf(t));
-  const missing = new Set([...v5Keys].filter((k) => outcomes.has(k) && !measures.has(k)));
+  const measureKeys = new Set<string>();
+  for (const bot of plan.bots) for (const t of plan.armTasks(bot.label, measureArm)) measureKeys.add(keyOf(t));
+  const missing = new Set([...measureKeys].filter((k) => outcomes.has(k) && !measures.has(k)));
   if (missing.size > 0) {
     log(`replaying ${missing.size} defender games for the casualty and broken-unit measures`);
     for (const file of gameFiles(opts.outDir)) {
@@ -293,8 +324,12 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     const key = keyOf(t);
     const o = outcomes.get(key);
     const g: GameOutcome = { scenario: t.scenarioId, seed: t.seed, mirror: t.mirror, win: o !== undefined && o.winner === t.candidateSide, capped: o?.capped === true, failed: o === undefined };
+    if (defenderMode && arm === 'v5' && o !== undefined) {
+      g.winner = o.winner;
+      g.steps = o.steps;
+    }
     const m = measures.get(key);
-    if (arm === 'v5' && m !== undefined) {
+    if (arm === measureArm && m !== undefined) {
       const enemy = Object.keys(t.bots).find((s) => s !== t.candidateSide)!;
       g.measures = { ownCvpLost: m.cvpLost[t.candidateSide] ?? 0, enemyBrokenEnd: m.brokenEnd[enemy] ?? 0 };
     }
@@ -320,7 +355,7 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
 
   const defaults = DEFAULT_PARAMS2 as unknown as Record<string, number>;
   const defaultGames = gamesOf('default');
-  const reports: CandidateReport[] = candidates.map((c) => {
+  const reports: (CandidateReport | DefenderCandidateReport)[] = candidates.map((c) => {
     const games = gamesOf(c.hash);
     const evidence: CandidateEvidence = {
       v1: pairOf(plan, c.hash, 'v1', outcomesOf),
@@ -336,7 +371,8 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
       defaultCapped: defaultGames.capped,
       candidateFailed: games.failed,
     };
-    const verdicts = evaluateCandidate(evidence, { seed: `${opts.prefix}|${c.hash}`, resamples: opts.resamples });
+    const evalOpts = { seed: `${opts.prefix}|${c.hash}`, resamples: opts.resamples };
+    const verdicts = defenderMode ? evaluateDefenderCandidate(evidence, evalOpts) : evaluateCandidate(evidence, evalOpts);
     const genes: GeneDelta[] = (opts.space?.genes ?? []).flatMap((g) => {
       const value = (c.overrides[g.name] ?? defaults[g.name]) as number;
       return value === defaults[g.name] ? [] : [{ name: g.name, default: defaults[g.name]!, value, lo: g.lo, hi: g.hi, move: (value - defaults[g.name]!) / (g.hi - g.lo) }];
@@ -363,13 +399,14 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
         command: deps.manifest.command,
         runId: deps.manifest.id,
       },
-    };
+    } as CandidateReport | DefenderCandidateReport;
   });
 
   const accepted = reports.filter((r) => r.accepted).map((r) => r.hash);
   const summary = accepted.length > 0 ? `accepted: ${accepted.join(', ')}` : 'no accepted improvement';
-  const file: ValidationFile = {
+  const file = {
     version: 1,
+    ...(defenderMode ? { mode: 'defender' as const } : {}),
     run: { ...manifest, endedAt: new Date().toISOString() },
     campaign: opts.campaign,
     config: {
@@ -379,8 +416,9 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
       taskTimeoutMs: opts.taskTimeoutMs,
       workers: opts.workers,
       resamples: opts.resamples,
-      thresholds: THRESHOLDS,
+      thresholds: defenderMode ? DEFENDER_THRESHOLDS : THRESHOLDS,
       armSeeds: Object.fromEntries(plan.arms.map((a) => [a.id, a.seeds])) as Record<ArmId, number>,
+      ...(strongAttacker !== undefined ? { strongAttacker } : {}),
     },
     canaries: [...opts.canaries],
     canarySource: opts.canarySource,
@@ -390,7 +428,7 @@ export async function runValidation(opts: ValidateOptions, deps: ValidateDeps): 
     candidates: reports,
     accepted,
     summary,
-  };
+  } as ValidationFile | DefenderValidationFile;
   writeAtomic(join(opts.outDir, 'validation.json'), `${JSON.stringify(file, null, 2)}\n`);
   writeManifest(opts.outDir, { ...manifest, endedAt: file.run.endedAt }, null);
   if (opts.reportPath !== undefined) {

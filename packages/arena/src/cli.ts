@@ -35,7 +35,7 @@ import { runTune } from './tune/run';
 import { loadSpace, vectorHash } from './tune/space';
 import { checkAgainstSpace, loadCandidates } from './validate/candidates';
 import { compareCanaries, deriveCanaries, readCanaryGames } from './validate/canary';
-import { buildPlan, formatPlan } from './validate/plan';
+import { buildPlan, formatPlan, strongAttackerOf } from './validate/plan';
 import { FIXES_SEED_PREFIX, assertFixesSeedPrefix, buildFixesPlan, formatFixesPlan } from './validate/fixes-plan';
 import { renderFixesReport } from './validate/fixes-report';
 import { runFixesValidation, type FixesValidationFile } from './validate/fixes-run';
@@ -45,8 +45,8 @@ import { checkSearchEngine, loadSearchConfig, runSearchValidation, type SearchVa
 import { VALUE_PHASE_PREFIX, buildValuePlan, formatValuePlan } from './validate/value-plan';
 import { ValueRefusal, checkValueEngine, checkValueOutDir, loadValueConfig, runValueValidation } from './validate/value-run';
 import { renderValidationReport } from './validate/report';
-import { RATED_SCENARIOS, SURVEY_CANARIES } from './validate/scenarios';
-import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type ValidationFile } from './validate/run';
+import { RATED_SCENARIOS, SURVEY_CANARIES, loadDefenderCanaries } from './validate/scenarios';
+import { DEFAULT_VALIDATE_RESAMPLES, runValidation, type DefenderValidationFile, type ValidationFile } from './validate/run';
 import { isVariantSpec, resolveVariant } from './variant';
 
 /** Where the CLI writes; `env` stands in for `process.env` (tests pass their own). */
@@ -293,8 +293,8 @@ Commands:
       4, 8, 16 and 32 writes a config marked "partial" with no primary budget. The seed prefix scal is disjoint from tune-g, cal, val,
       valb, fixv, arena-, d<digits>, gate, sval, r4trn, r4sel and r4acc.
 
-  arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
-             [--canary-from <dir> [--canary-mirrored]] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
+  arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--mode attacker|defender] [--canaries <id,id,...>]
+             [--canary-from <dir> [--canary-mirrored]] [--config <json>] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
              [--record <mode>] [--max-steps 3000] [--timeout-ms 120000] [--resamples ${DEFAULT_VALIDATE_RESAMPLES}] [--report <file>]
   arena validate --plan ...        prints the games per arm and bot and the estimated core-seconds; plays nothing
   arena validate --report-only --out <dir> [--report <file>]
@@ -318,6 +318,20 @@ Commands:
       (--campaign-run, default: beside the candidates file). Seed prefixes of the campaign, calibration, gate and
       baselines are refused. A rerun of the same --out with another --max-steps or --record is refused. --record default ${DEFAULTS.record}. Exit code 0 also when no vector is accepted: read
       the report ("no accepted improvement").
+      --mode defender (default attacker = everything above, unchanged) is the Stage B validation of a defender vector
+      (DEF-005, DEF-006): the BASE is the default heuristic2 vector, the candidate plays the scenario's defender against an
+      attacker, the seed prefix is valb (--seed-prefix val is refused: those are Stage A's games), and the checks are
+      paired against the base on the same seeds: W1 defender vs the default H2 attacker (25 rated scenarios, 1000 games:
+      gain >= 0.03, paired 95% interval above 0, own casualty VP at most 10% higher), W2 vs the stronger attacker (500,
+      not lower by more than 0.02), W3 each defender canary scenario vs the default H2 attacker (20 games, at most 2 fewer
+      wins), W4 the held-out scenarios (200, not worse), W5 attacker-seat neutrality (the candidate and the base as
+      attacker vs the default H2 defender, 10 plain seeds on 25 scenarios = 250 games each: winner and action count must
+      equal), W6 vs random (500, not lower by more than 0.03, no swallowed error, no capped game). The stronger attacker
+      is the second opponent of --config (default experiments/tune/stageB.config.json); the canaries are those of
+      experiments/tune/stageB.canaries.json (pre-registered: the rated scenarios in which the default H2 defender won every
+      game against the default H2 attacker in the 6x6 matrix records) unless --canaries is given. --canary-from is Stage A
+      only. Acceptance needs W1-W6 and zero failed or capped games of the base and of the candidate, else "insufficient
+      data (rerun the same --out)". The report is <out>/M1-r2b-stageB-validation.md.
 
   arena validate --mode fixes --out <dir> [--engine-pin <sha>] [--workers 6] [--seed-prefix fixv] [--record <mode>]
              [--max-steps 3000] [--timeout-ms 120000] [--resamples ${DEFAULT_VALIDATE_RESAMPLES}] [--report <file>]
@@ -1069,24 +1083,26 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     'r3-config': { type: 'string' },
     force: { type: 'boolean' },
   });
-  const mode = oneOf(v, 'mode', ['attacker', 'fixes', 'search', 'value'], 'attacker');
+  const mode = oneOf(v, 'mode', ['attacker', 'defender', 'fixes', 'search', 'value'], 'attacker');
   if (mode === 'value') return cmdValidateValue(v, argv, io);
   for (const name of ['phase', 'r3-config', 'force']) {
     if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode value (the validation of the learned state value, VEX-001)`);
   }
   if (mode === 'search') return cmdValidateSearch(v, argv, io);
   for (const name of ['config', 'plan-only', 'exploratory-only']) {
+    if (name === 'config' && mode === 'defender') continue; // the stronger-attacker config of the Stage B validation (DEF-005)
     if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode search (the validation of the search bot, SEA-004) and --mode value`);
   }
   if (mode === 'fixes') return cmdValidateFixes(v, argv, io);
   if (optional(v, 'engine-pin') !== undefined) throw new UsageError('--engine-pin belongs to --mode fixes (the Stage A validation is pinned by the campaign run.json)');
   const outDir = resolve(required(v, 'out'));
-  const reportPath = resolve(optional(v, 'report') ?? join(outDir, 'M1-r2b-validation.md'));
+  const defenderMode = mode === 'defender';
+  const reportPath = resolve(optional(v, 'report') ?? join(outDir, defenderMode ? 'M1-r2b-stageB-validation.md' : 'M1-r2b-validation.md'));
 
   if (v['report-only'] === true) {
     const file = join(outDir, 'validation.json');
     if (!existsSync(file)) throw new UsageError(`--report-only: ${file} does not exist`);
-    const data = JSON.parse(readFileSync(file, 'utf8')) as ValidationFile;
+    const data = JSON.parse(readFileSync(file, 'utf8')) as ValidationFile | DefenderValidationFile;
     mkdirSync(dirname(reportPath), { recursive: true });
     writeFileSync(reportPath, renderValidationReport(data));
     io.stdout.write(`wrote ${reportPath}\n`);
@@ -1097,12 +1113,14 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
   const spacePath = required(v, 'space');
   const top = positiveInt(v, 'top', 3);
   const workers = positiveInt(v, 'workers', 6);
-  const prefix = optional(v, 'seed-prefix') ?? 'val';
+  const prefix = optional(v, 'seed-prefix') ?? (defenderMode ? 'valb' : 'val');
   const record = oneOf(v, 'record', RECORD_MODES, DEFAULTS.record);
   const maxSteps = positiveInt(v, 'max-steps', 3000);
   const taskTimeoutMs = positiveInt(v, 'timeout-ms', 120000);
   const resamples = positiveInt(v, 'resamples', DEFAULT_VALIDATE_RESAMPLES);
   const planOnly = v['plan'] === true;
+  if (!defenderMode && optional(v, 'config') !== undefined) throw new UsageError('--config belongs to --mode defender (the stronger attacker of W2 is its second opponent)');
+  if (defenderMode && optional(v, 'canary-from') !== undefined) throw new UsageError('--canary-from belongs to the Stage A validation: the defender canaries are pre-registered in experiments/tune/stageB.canaries.json');
   const note = (m: string): void => void io.stderr.write(`${m}\n`);
 
   let space: ReturnType<typeof loadSpace>;
@@ -1119,11 +1137,37 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     throw new UsageError((e as Error).message);
   }
 
-  // The canary scenarios: the 16 of the survey (pre-registered), or the list given. A list derived from data is advisory only.
+  // Defender mode: the stronger attacker of W2 is the second opponent of the Stage B config.
+  const configPath = optional(v, 'config') ?? join(REPO_ROOT, 'experiments/tune/stageB.config.json');
+  let strongAttacker: string | undefined;
+  if (defenderMode) {
+    try {
+      strongAttacker = strongAttackerOf(loadConfig(loadJsonFile(configPath, 'evaluation config')));
+    } catch (e) {
+      throw new UsageError(e instanceof UsageError ? e.message : `invalid evaluation config ${configPath}: ${(e as Error).message}`);
+    }
+  }
+
+  // The canary scenarios: the 16 of the survey (pre-registered; defender mode: the pre-registered defender list), or the list given. A list derived from data is advisory only.
   const given = optional(v, 'canaries');
   const from = optional(v, 'canary-from');
-  const canaries: string[] = given !== undefined ? parseCanaries(given) : [...SURVEY_CANARIES];
-  const canarySource = given !== undefined ? '--canaries' : 'pre-registered survey list (open-asl/experiments/M1-r2b-survey.md, section 4: the default wins 10 of 10 games vs pass)';
+  let canaries: string[];
+  let canarySource: string;
+  if (given !== undefined) {
+    canaries = parseCanaries(given);
+    canarySource = '--canaries';
+  } else if (defenderMode) {
+    const file = join(REPO_ROOT, 'experiments/tune/stageB.canaries.json');
+    try {
+      canaries = loadDefenderCanaries(loadJsonFile(file, 'defender canaries'));
+    } catch (e) {
+      throw new UsageError(e instanceof UsageError ? e.message : `invalid defender canaries ${file}: ${(e as Error).message}`);
+    }
+    canarySource = 'pre-registered defender canary list experiments/tune/stageB.canaries.json (rated scenarios in which the default H2 defender won every game against the default H2 attacker in the 6x6 matrix records runs/vspass-h2-21)';
+  } else {
+    canaries = [...SURVEY_CANARIES];
+    canarySource = 'pre-registered survey list (open-asl/experiments/M1-r2b-survey.md, section 4: the default wins 10 of 10 games vs pass)';
+  }
   let canaryAdvisory: { source: string; derived: string[]; onlyDerived: string[]; onlyUsed: string[] } | undefined;
   if (from !== undefined) {
     const dir = resolve(from);
@@ -1139,7 +1183,7 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
 
   let plan: ReturnType<typeof buildPlan>;
   try {
-    plan = buildPlan({ prefix, candidates: loaded.candidates, canaries });
+    plan = buildPlan({ prefix, candidates: loaded.candidates, canaries, ...(defenderMode ? { mode: 'defender' as const, strongAttacker: strongAttacker! } : {}) });
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
@@ -1165,19 +1209,28 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
     argv: [...argv],
     cwd: process.cwd(),
-    params: { candidates: candidatesPath, top, spaceFile: spacePath, seedPrefix: prefix, canaries, canarySource, record, maxSteps, taskTimeoutMs, resamples, workers },
+    params: { candidates: candidatesPath, top, spaceFile: spacePath, seedPrefix: prefix, canaries, canarySource, record, maxSteps, taskTimeoutMs, resamples, workers, ...(defenderMode ? { mode, config: configPath, strongAttacker } : {}) },
     startedAt: new Date().toISOString(),
     env: collectEnv(),
     git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
     engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
     diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
   };
-  const result = await runValidation(
-    { outDir, prefix, candidates: loaded.candidates, canaries, canarySource, ...(canaryAdvisory !== undefined ? { canaryAdvisory } : {}), campaign: { file: loaded.file, runJson: campaignRunPath, engineCommit: pinned, top }, space, workers, maxSteps, taskTimeoutMs, record, resamples, reportPath },
-    { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note },
-  );
-  for (const c of result.candidates) {
-    io.stdout.write(`candidate ${c.rank} ${c.hash.slice(0, 12)}: ${c.verdict} (V1 ${c.verdicts.v1.verdict}, V2 ${c.verdicts.v2.verdict}, V3 ${c.verdicts.v3.verdict}, V4 ${c.verdicts.v4.verdict}, V5 ${c.verdicts.v5.verdict}, V6 ${c.verdicts.v6.verdict})\n`);
+  const common = { outDir, prefix, candidates: loaded.candidates, canaries, canarySource, ...(canaryAdvisory !== undefined ? { canaryAdvisory } : {}), campaign: { file: loaded.file, runJson: campaignRunPath, engineCommit: pinned, top }, space, workers, maxSteps, taskTimeoutMs, record, resamples, reportPath };
+  const deps = { manifest, diff: git.diff, engine: { commit: engineGit.commit, dirty: engineGit.dirty }, log: note };
+  let result: ValidationFile | DefenderValidationFile;
+  if (defenderMode) {
+    const d = await runValidation({ ...common, mode: 'defender', strongAttacker: strongAttacker! }, deps);
+    for (const c of d.candidates) {
+      io.stdout.write(`candidate ${c.rank} ${c.hash.slice(0, 12)}: ${c.verdict} (W1 ${c.verdicts.w1.verdict}, W2 ${c.verdicts.w2.verdict}, W3 ${c.verdicts.w3.verdict}, W4 ${c.verdicts.w4.verdict}, W5 ${c.verdicts.w5.verdict}, W6 ${c.verdicts.w6.verdict})\n`);
+    }
+    result = d;
+  } else {
+    const a = await runValidation(common, deps);
+    for (const c of a.candidates) {
+      io.stdout.write(`candidate ${c.rank} ${c.hash.slice(0, 12)}: ${c.verdict} (V1 ${c.verdicts.v1.verdict}, V2 ${c.verdicts.v2.verdict}, V3 ${c.verdicts.v3.verdict}, V4 ${c.verdicts.v4.verdict}, V5 ${c.verdicts.v5.verdict}, V6 ${c.verdicts.v6.verdict})\n`);
+    }
+    result = a;
   }
   io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${reportPath}\n`);
   return 0;

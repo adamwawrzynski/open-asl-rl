@@ -1,4 +1,5 @@
 import { HELD_OUT_SCENARIOS } from '../tune/config';
+import { checkNeutrality, type NeutralityDifference, type NeutralityGame } from '../tune/neutrality';
 import { DEFAULT_RESAMPLES, pairedBootstrap, seedFrom, type PairedStats } from './stats';
 
 /**
@@ -30,9 +31,11 @@ export const THRESHOLDS = {
 export const EPS = 1e-9;
 
 export type VId = 'V1' | 'V2' | 'V3' | 'V4' | 'V5' | 'V6';
+/** The ids of the defender checks (DEF-005). */
+export type WId = 'W1' | 'W2' | 'W3' | 'W4' | 'W5' | 'W6';
 
 interface Base {
-  id: VId;
+  id: VId | WId;
   verdict: Verdict;
   /** One line that says why, with the numbers. */
   reason: string;
@@ -232,8 +235,11 @@ export interface GameOutcome {
   win: boolean;
   capped: boolean;
   failed: boolean;
-  /** V5 only: measures read from the replayed final state; absent for a failed game. */
+  /** V5 (attacker mode) and W1 (defender mode): measures read from the replayed final state; absent for a failed game. */
   measures?: { ownCvpLost: number; enemyBrokenEnd: number };
+  /** W5 only: the winning side (null: draw, capped or failed) and the number of actions, which the neutrality check compares. */
+  winner?: string | null;
+  steps?: number;
 }
 
 /** The same games of an arm played by the candidate and by the default vector. */
@@ -333,6 +339,20 @@ function metric(matched: { cand: GameOutcome; def: GameOutcome }[], pick: (m: No
   return { cand: c.mean, def: d.mean, measuredCand: c.n, measuredDef: d.n };
 }
 
+function completenessOf(e: Pick<CandidateEvidence, 'defaultFailed' | 'defaultCapped' | 'candidateFailed'>): Completeness {
+  const incomplete = e.defaultFailed + e.defaultCapped + e.candidateFailed;
+  return {
+    complete: incomplete === 0,
+    defaultFailed: e.defaultFailed,
+    defaultCapped: e.defaultCapped,
+    candidateFailed: e.candidateFailed,
+    reason:
+      incomplete === 0
+        ? 'every game of the default and of the candidate ended with a record and no cap'
+        : `insufficient data (rerun the same --out): ${e.defaultFailed} failed and ${e.defaultCapped} capped game(s) of the default, ${e.candidateFailed} failed game(s) of the candidate; a failed or capped game of the default is a non-win on the baseline side and would favour acceptance`,
+  };
+}
+
 /**
  * All six verdicts of one candidate from per-game outcomes. Failed and capped games are in the arms as non-wins, so they
  * stay in the denominators. The bootstrap of each arm is seeded from `opts.seed` and the arm's name.
@@ -350,19 +370,126 @@ export function evaluateCandidate(e: CandidateEvidence, opts: EvaluateOptions): 
   const v4 = verdictV4(a4.stats, a4.rows);
   const v5 = verdictV5(a5.stats, metric(a5.matched, (m) => m.ownCvpLost), metric(a5.matched, (m) => m.enemyBrokenEnd));
   const v6 = verdictV6(a6.stats, { swallowedErrors: e.swallowedErrors, capped: e.cappedGames });
-  const incomplete = e.defaultFailed + e.defaultCapped + e.candidateFailed;
-  const completeness: Completeness = {
-    complete: incomplete === 0,
-    defaultFailed: e.defaultFailed,
-    defaultCapped: e.defaultCapped,
-    candidateFailed: e.candidateFailed,
-    reason:
-      incomplete === 0
-        ? 'every game of the default and of the candidate ended with a record and no cap'
-        : `insufficient data (rerun the same --out): ${e.defaultFailed} failed and ${e.defaultCapped} capped game(s) of the default, ${e.candidateFailed} failed game(s) of the candidate; a failed or capped game of the default is a non-win on the baseline side and would favour acceptance`,
-  };
+  const completeness = completenessOf(e);
   const checked = overallVerdict([v1, v2, v3, v4, v5, v6].map((v) => v.verdict));
   // A reject stays a reject (a missing baseline game only favours acceptance); acceptance needs complete games.
   const verdict: Overall = checked === 'accepted' && !completeness.complete ? 'insufficient data' : checked;
   return { v1, v2, v3, v4, v5, v6, completeness, verdict, accepted: verdict === 'accepted' };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The defender acceptance verdicts W1-W6 (DEF-005)
+//
+// The six arm slots of the evidence (`v1`..`v6`) are, in defender mode, W1..W6: `v1` the defender against the default H2
+// attacker (with the casualty VP measures), `v2` against the stronger attacker, `v3` the canaries, `v4` the held-out
+// scenarios, `v5` the attacker-seat neutrality games, `v6` against `random`. The base is the default heuristic2 vector,
+// the `default` side of every pair.
+
+/** The thresholds of DEF-005. W2, W3, W4 and W6 are the Stage A checks V2, V3, V4 and V6 with their own ids; they share their numbers. */
+export const DEFENDER_THRESHOLDS = {
+  /** W1: at least this many games, a gain of at least `minGain` with a paired 95% interval above 0, the casualty VP at most `maxCvpWorsen` (relative) higher. */
+  w1: { minGames: 1000, minGain: 0.03, maxCvpWorsen: 0.1 },
+  w2: THRESHOLDS.v2,
+  w3: THRESHOLDS.v3,
+  w4: THRESHOLDS.v4,
+  /** W5: at least this many attacker-seat games (10 plain seeds on each of the 25 rated scenarios), every one with the base's winner and action count. */
+  w5: { minGames: 250 },
+  w6: THRESHOLDS.v6,
+} as const;
+
+type Relabel<T extends { id: string }, I extends string> = Omit<T, 'id'> & { id: I };
+
+export interface W1Result extends Base {
+  id: 'W1';
+  gain: number;
+  ciLo: number;
+  ciHi: number;
+  /** Casualty VP the defender lost per game (lower is better). */
+  ownCvp: MetricComparison;
+}
+
+/**
+ * W1: the defender against the default H2 attacker: a gain of at least 0.03 with the paired 95% interval above 0 over at
+ * least 1000 games, and the defender's own casualty VP per game at most 10% above the base's. An arm without a measured
+ * game is insufficient data.
+ */
+export function verdictW1(s: Pick<PairedStats, 'n' | 'diff' | 'lo' | 'hi'>, ownCvp: MetricComparison): W1Result {
+  const t = DEFENDER_THRESHOLDS.w1;
+  const out = { id: 'W1' as const, games: s.n, gain: s.diff, ciLo: s.lo, ciHi: s.hi, ownCvp };
+  if (s.n < t.minGames) return { ...out, verdict: 'insufficient data', reason: tooFew(s.n, t.minGames) };
+  if (ownCvp.measuredCand === 0 || ownCvp.measuredDef === 0) return { ...out, verdict: 'insufficient data', reason: 'no game with a casualty measure in one of the arms' };
+  const problems: string[] = [];
+  if (s.diff < t.minGain - EPS) problems.push(`gain ${f(s.diff)} is below ${t.minGain}`);
+  if (!(s.lo > 0)) problems.push(`the paired 95% interval [${f(s.lo)}, ${f(s.hi)}] does not lie above 0`);
+  if (ownCvp.cand > ownCvp.def * (1 + t.maxCvpWorsen) + EPS) problems.push(`own casualty VP ${f(ownCvp.cand, 3)} per game is more than ${pct(t.maxCvpWorsen)} above the base ${f(ownCvp.def, 3)}`);
+  return problems.length > 0
+    ? { ...out, verdict: 'fail', reason: problems.join('; ') }
+    : { ...out, verdict: 'pass', reason: `gain ${f(s.diff)}, interval [${f(s.lo)}, ${f(s.hi)}] above 0, casualty VP ${f(ownCvp.cand, 3)} vs ${f(ownCvp.def, 3)}` };
+}
+
+export interface W5Result extends Base {
+  id: 'W5';
+  /** Games in which the vector and the base differ in winner or action count (scenario and seed named). */
+  differences: NeutralityDifference[];
+}
+
+const neutralityGameOf = (g: GameOutcome): NeutralityGame => ({ scenarioId: g.scenario, seed: g.seed, mirror: g.mirror, winner: g.winner ?? null, actions: g.steps ?? 0 });
+
+/**
+ * W5: attacker-seat neutrality (DEF-004): the vector and the base play the attacker seat on the same games and every
+ * game has the same winner and action count. Any difference fails and is named; a failed game (no record), a game the
+ * base left capped, or fewer than 250 games leave the check unproven (insufficient data) unless a difference was already found.
+ */
+export function verdictW5(pair: ArmPair): W5Result {
+  const t = DEFENDER_THRESHOLDS.w5;
+  // A game without a record, or one the base could not finish (capped), cannot be compared: unproven, not a difference.
+  const failedIds = new Set([...pair.cand, ...pair.def].filter((g) => g.failed).map(idOf));
+  const baseCapped = pair.def.filter((g) => g.capped && !g.failed).map(idOf);
+  for (const id of baseCapped) failedIds.add(id);
+  const played = (games: GameOutcome[]): NeutralityGame[] => games.filter((g) => !failedIds.has(idOf(g))).map(neutralityGameOf);
+  const r = checkNeutrality(played(pair.cand), played(pair.def));
+  const out = { id: 'W5' as const, games: pair.cand.length, differences: r.differences };
+  if (r.differences.length > 0) {
+    const shown = r.differences.slice(0, 5).map((d) => `${d.scenarioId} seed ${d.seed}${d.mirror ? ' (mirrored)' : ''}: ${d.fields.join(' and ')}`);
+    const more = r.differences.length > shown.length ? ` and ${r.differences.length - shown.length} more` : '';
+    return { ...out, verdict: 'fail', reason: `${r.differences.length} game(s) differ from the base: ${shown.join('; ')}${more}` };
+  }
+  if (failedIds.size > 0) return { ...out, verdict: 'insufficient data', reason: `${failedIds.size} game(s) without a record in one of the arms or capped in the base` };
+  if (pair.cand.length < t.minGames) return { ...out, verdict: 'insufficient data', reason: tooFew(pair.cand.length, t.minGames) };
+  return { ...out, verdict: 'pass', reason: `${r.games} attacker-seat games with the winner and action count of the base` };
+}
+
+export interface DefenderVerdict {
+  w1: W1Result;
+  w2: Relabel<V2Result, 'W2'>;
+  w3: Relabel<V3Result, 'W3'>;
+  w4: Relabel<V4Result, 'W4'>;
+  w5: W5Result;
+  w6: Relabel<V6Result, 'W6'>;
+  completeness: Completeness;
+  verdict: Overall;
+  accepted: boolean;
+}
+
+/**
+ * All six defender verdicts of one candidate from per-game outcomes (the arm slots `v1`..`v6` of the evidence are W1..W6).
+ * Acceptance needs W1-W6 to pass and every game of the base and of the candidate to have ended with a record and no cap;
+ * a reject stays a reject.
+ */
+export function evaluateDefenderCandidate(e: CandidateEvidence, opts: EvaluateOptions): DefenderVerdict {
+  const a1 = paired(e.v1, 'W1', opts);
+  const a2 = paired(e.v2, 'W2', opts);
+  const a3 = paired(e.v3, 'W3', opts);
+  const a4 = paired(e.v4, 'W4', opts);
+  const a6 = paired(e.v6, 'W6', opts);
+  const w1 = verdictW1(a1.stats, metric(a1.matched, (m) => m.ownCvpLost));
+  const w2 = { ...verdictV2(a2.stats), id: 'W2' as const };
+  const w3 = { ...verdictV3(a3.rows, e.canaries), id: 'W3' as const };
+  const w4 = { ...verdictV4(a4.stats, a4.rows), id: 'W4' as const };
+  const w5 = verdictW5(e.v5);
+  const w6 = { ...verdictV6(a6.stats, { swallowedErrors: e.swallowedErrors, capped: e.cappedGames }), id: 'W6' as const };
+  const completeness = completenessOf(e);
+  const checked = overallVerdict([w1, w2, w3, w4, w5, w6].map((v) => v.verdict));
+  const verdict: Overall = checked === 'accepted' && !completeness.complete ? 'insufficient data' : checked;
+  return { w1, w2, w3, w4, w5, w6, completeness, verdict, accepted: verdict === 'accepted' };
 }

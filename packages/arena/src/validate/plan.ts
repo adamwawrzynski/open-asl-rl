@@ -1,4 +1,4 @@
-import { HELD_OUT_SCENARIOS } from '../tune/config';
+import { HELD_OUT_SCENARIOS, type EvalConfig } from '../tune/config';
 import { LONG_SCENARIOS, expandGauntlet, type GauntletTask, type OpponentRole } from '../gauntlet';
 import { R4_PREFIX_OWNERS } from '../seedPrefixes';
 import { RATED_SCENARIOS } from './scenarios';
@@ -8,7 +8,14 @@ import { RATED_SCENARIOS } from './scenarios';
  * fresh seeds (`val-<k>`, each plain and mirrored), and how much work that is. No game is played here.
  */
 
+/**
+ * The six arm slots. In the Stage A validation (`mode: 'attacker'`) they are the checks V1-V6 (TUN-007), in the defender
+ * validation (`mode: 'defender'`) the checks W1-W6 (DEF-005) in the same order; `ArmDef.name` is the label the report uses.
+ */
 export type ArmId = 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6';
+
+/** `attacker`: the Stage A validation of an attacker vector. `defender`: the Stage B validation of a defender vector (DEF-006). */
+export type ValidateMode = 'attacker' | 'defender';
 
 /** Seeds per scenario of every arm; each seed is played plain and mirrored, so an arm has scenarios x seeds x 2 games. */
 export const DEFAULT_ARM_SEEDS: Readonly<Record<ArmId, number>> = {
@@ -20,8 +27,15 @@ export const DEFAULT_ARM_SEEDS: Readonly<Record<ArmId, number>> = {
   v6: 10, // 25 x 20 = 500 vs random (the requirement names no count: the same as V2)
 };
 
+/** Seeds per scenario of the defender arms (DEF-005): W1 20 (1000 games), W2 10 (500), W3 10 (20 per canary), W4 25 (50 per held-out scenario), W5 10 plain (250), W6 10 (500). */
+export const DEFENDER_ARM_SEEDS: Readonly<Record<ArmId, number>> = { v1: 20, v2: 10, v3: 10, v4: 25, v5: 10, v6: 10 };
+
 export interface ArmDef {
   id: ArmId;
+  /** The label of the check: `V1`..`V6` or `W1`..`W6`. */
+  name: string;
+  /** Seeds are played plain and mirrored (two games per seed); false: plain only (W5). */
+  mirrored: boolean;
   /** What the arm judges, for the report. */
   label: string;
   opponent: string;
@@ -38,13 +52,39 @@ export function armDefs(canaries: readonly string[], seeds: Readonly<Record<ArmI
   if (outside.length > 0) throw new Error(`canary scenario(s) ${outside.join(', ')} are not among the 25 rated scenarios`);
   const rated = [...RATED_SCENARIOS];
   return [
-    { id: 'v1', label: 'attacker vs the default H2 defender, 25 rated scenarios', opponent: 'heuristic2', role: 'defender', scenarios: rated, seeds: seeds.v1 },
-    { id: 'v2', label: 'attacker vs pass, 25 rated scenarios', opponent: 'pass', role: 'defender', scenarios: rated, seeds: seeds.v2 },
-    { id: 'v3', label: 'attacker vs pass on the canary scenarios', opponent: 'pass', role: 'defender', scenarios: [...canaries], seeds: seeds.v3 },
-    { id: 'v4', label: 'attacker vs the default H2 defender, held-out scenarios', opponent: 'heuristic2', role: 'defender', scenarios: [...HELD_OUT_SCENARIOS], seeds: seeds.v4 },
-    { id: 'v5', label: 'defender vs the default H2 attacker, 25 rated scenarios', opponent: 'heuristic2', role: 'attacker', scenarios: rated, seeds: seeds.v5 },
-    { id: 'v6', label: 'attacker vs random, 25 rated scenarios', opponent: 'random', role: 'defender', scenarios: rated, seeds: seeds.v6 },
+    { id: 'v1', name: 'V1', mirrored: true, label: 'attacker vs the default H2 defender, 25 rated scenarios', opponent: 'heuristic2', role: 'defender', scenarios: rated, seeds: seeds.v1 },
+    { id: 'v2', name: 'V2', mirrored: true, label: 'attacker vs pass, 25 rated scenarios', opponent: 'pass', role: 'defender', scenarios: rated, seeds: seeds.v2 },
+    { id: 'v3', name: 'V3', mirrored: true, label: 'attacker vs pass on the canary scenarios', opponent: 'pass', role: 'defender', scenarios: [...canaries], seeds: seeds.v3 },
+    { id: 'v4', name: 'V4', mirrored: true, label: 'attacker vs the default H2 defender, held-out scenarios', opponent: 'heuristic2', role: 'defender', scenarios: [...HELD_OUT_SCENARIOS], seeds: seeds.v4 },
+    { id: 'v5', name: 'V5', mirrored: true, label: 'defender vs the default H2 attacker, 25 rated scenarios', opponent: 'heuristic2', role: 'attacker', scenarios: rated, seeds: seeds.v5 },
+    { id: 'v6', name: 'V6', mirrored: true, label: 'attacker vs random, 25 rated scenarios', opponent: 'random', role: 'defender', scenarios: rated, seeds: seeds.v6 },
   ];
+}
+
+/** The six defender arms of DEF-005; `strongAttacker` is the spec of the frozen stronger attacker (W2). Each canary must be one of the 25 rated scenarios. */
+export function defenderArmDefs(canaries: readonly string[], strongAttacker: string, seeds: Readonly<Record<ArmId, number>> = DEFENDER_ARM_SEEDS): ArmDef[] {
+  const outside = canaries.filter((id) => !RATED_SCENARIOS.includes(id));
+  if (outside.length > 0) throw new Error(`canary scenario(s) ${outside.join(', ')} are not among the 25 rated scenarios`);
+  const rated = [...RATED_SCENARIOS];
+  return [
+    { id: 'v1', name: 'W1', mirrored: true, label: 'defender vs the default H2 attacker, 25 rated scenarios', opponent: 'heuristic2', role: 'attacker', scenarios: rated, seeds: seeds.v1 },
+    { id: 'v2', name: 'W2', mirrored: true, label: 'defender vs the stronger attacker, 25 rated scenarios', opponent: strongAttacker, role: 'attacker', scenarios: rated, seeds: seeds.v2 },
+    { id: 'v3', name: 'W3', mirrored: true, label: 'defender vs the default H2 attacker on the defender canary scenarios', opponent: 'heuristic2', role: 'attacker', scenarios: [...canaries], seeds: seeds.v3 },
+    { id: 'v4', name: 'W4', mirrored: true, label: 'defender vs the default H2 attacker, held-out scenarios', opponent: 'heuristic2', role: 'attacker', scenarios: [...HELD_OUT_SCENARIOS], seeds: seeds.v4 },
+    { id: 'v5', name: 'W5', mirrored: false, label: 'attacker-seat neutrality: attacker vs the default H2 defender, 25 rated scenarios, plain seeds', opponent: 'heuristic2', role: 'defender', scenarios: rated, seeds: seeds.v5 },
+    { id: 'v6', name: 'W6', mirrored: true, label: 'defender vs random attacker, 25 rated scenarios', opponent: 'random', role: 'attacker', scenarios: rated, seeds: seeds.v6 },
+  ];
+}
+
+/**
+ * The frozen stronger attacker of W2: the second opponent of the Stage B config (the first is the default heuristic2
+ * attacker). Both must be attackers.
+ */
+export function strongAttackerOf(config: Pick<EvalConfig, 'opponents'>): string {
+  const second = config.opponents[1];
+  if (second === undefined) throw new Error('the config has no second opponent: the stronger attacker of W2 is the second opponent of the Stage B config');
+  if (second.role !== 'attacker') throw new Error(`the second opponent of the config (${second.spec.slice(0, 40)}) must have the role attacker, not ${second.role}`);
+  return second.spec;
 }
 
 /** Seed prefixes of other phases and baselines: a validation seed must not start like any of them. */
@@ -86,6 +126,7 @@ export interface PlanBot {
 }
 
 export interface Plan {
+  mode: ValidateMode;
   prefix: string;
   arms: ArmDef[];
   bots: PlanBot[];
@@ -108,11 +149,18 @@ export interface Plan {
 }
 
 export interface PlanOptions {
+  /** Default `attacker` (Stage A). */
+  mode?: ValidateMode;
+  /** The frozen stronger attacker of W2; required in defender mode. */
+  strongAttacker?: string;
   prefix: string;
   candidates: readonly { hash: string; spec: string }[];
   canaries: readonly string[];
   seeds?: Readonly<Record<ArmId, number>>;
 }
+
+/** Stage A's validation seeds are `val-<k>`: the defender validation must not reuse them. */
+const STAGE_A_PREFIX = 'val';
 
 const taskId = (t: GauntletTask): string => `${JSON.stringify(Object.entries(t.bots).sort())}|${t.scenarioId}|${t.seed}|${t.mirror}`;
 
@@ -123,7 +171,12 @@ const taskId = (t: GauntletTask): string => `${JSON.stringify(Object.entries(t.b
  */
 export function buildPlan(o: PlanOptions): Plan {
   assertSeedPrefix(o.prefix);
-  const arms = armDefs(o.canaries, o.seeds);
+  const mode = o.mode ?? 'attacker';
+  if (mode === 'defender') {
+    if (o.prefix === STAGE_A_PREFIX) throw new Error(`seed prefix "${o.prefix}" is the Stage A validation's: use another prefix (valb) so no Stage A game is reused`);
+    if (o.strongAttacker === undefined || o.strongAttacker.length === 0) throw new Error('defender mode needs the stronger attacker spec (the second opponent of the Stage B config)');
+  }
+  const arms = mode === 'defender' ? defenderArmDefs(o.canaries, o.strongAttacker!, o.seeds) : armDefs(o.canaries, o.seeds);
   const bots: PlanBot[] = [{ label: 'default', spec: 'heuristic2' }];
   for (const c of o.candidates) if (!bots.some((b) => b.label === c.hash)) bots.push({ label: c.hash, spec: c.spec });
 
@@ -135,12 +188,12 @@ export function buildPlan(o: PlanOptions): Plan {
         opponents: [{ spec: arm.opponent, role: arm.role }],
         scenarios: arm.scenarios,
         seeds: { prefix: o.prefix, count: arm.seeds },
-        mirrored: true,
+        mirrored: arm.mirrored,
         seats: 'attacker-only',
       });
-      const expected = arm.scenarios.length * arm.seeds * 2;
+      const expected = arm.scenarios.length * arm.seeds * (arm.mirrored ? 2 : 1);
       if (got.length !== expected) {
-        throw new Error(`${arm.id.toUpperCase()}: ${got.length} games for ${bot.label}, expected ${expected} (a bot does not support its side in some scenario)`);
+        throw new Error(`${arm.name}: ${got.length} games for ${bot.label}, expected ${expected} (a bot does not support its side in some scenario)`);
       }
       tasks.set(`${bot.label}|${arm.id}`, got);
     }
@@ -166,6 +219,7 @@ export function buildPlan(o: PlanOptions): Plan {
   const perArm = Object.fromEntries(arms.map((a) => [a.id, tasks.get(`default|${a.id}`)!.length])) as Record<ArmId, number>;
   const uniquePerBot = Object.fromEntries(bots.map((b) => [b.label, needed.get(b.label)!.size]));
   return {
+    mode,
     prefix: o.prefix,
     arms,
     bots,
@@ -188,20 +242,26 @@ const hours = (coreSeconds: number, workers: number): string => `${(coreSeconds 
 /** The plan as text: games per arm, per bot, in total, and the estimated core-seconds (`arena validate --plan`). */
 export function formatPlan(plan: Plan, workers: number): string {
   const lines: string[] = [];
-  lines.push(`validation plan: seed prefix ${plan.prefix} (seeds ${plan.prefix}-0 ...), each seed plain and mirrored`);
+  const defender = plan.mode === 'defender';
+  lines.push(`${defender ? 'defender ' : ''}validation plan: seed prefix ${plan.prefix} (seeds ${plan.prefix}-0 ...), each seed plain and mirrored${defender ? ' (W5: plain only)' : ''}`);
   lines.push('');
   lines.push('games per bot and arm (before sharing):');
   for (const arm of plan.arms) {
-    lines.push(`  ${arm.id.toUpperCase()}  ${String(plan.perArm[arm.id]).padStart(5)}  ${arm.label} (${arm.scenarios.length} scenarios x ${arm.seeds} seeds x 2)`);
+    lines.push(`  ${arm.name}  ${String(plan.perArm[arm.id]).padStart(5)}  ${arm.label} (${arm.scenarios.length} scenarios x ${arm.seeds} seeds x ${arm.mirrored ? 2 : 1})`);
   }
-  lines.push('  shared games are played once: V3 is inside V2, the first 20 seeds of V4 are V1\'s, and the default\'s V5 games are its V1 games');
+  lines.push(
+    defender
+      ? '  shared games are played once: W3 and the first 20 seeds of W4 are inside W1, and the base\'s W5 games are its W1 games (the base is the default heuristic2 vector)'
+      : '  shared games are played once: V3 is inside V2, the first 20 seeds of V4 are V1\'s, and the default\'s V5 games are its V1 games',
+  );
+  if (defender) lines.push(`  stronger attacker of W2: ${plan.arms[1]!.opponent.length > 60 ? `${plan.arms[1]!.opponent.slice(0, 60)}...` : plan.arms[1]!.opponent}`);
   lines.push('');
   lines.push(`bots (${plan.bots.length}, each plays the same games):`);
   for (const bot of plan.bots) lines.push(`  ${bot.label === 'default' ? 'default (heuristic2)' : bot.label.slice(0, 12)}  ${plan.uniquePerBot[bot.label]} unique games`);
   lines.push('');
   lines.push(`total: ${plan.totalGames} games`);
   lines.push(`estimated core-seconds, survey timings (long scenarios included, scaled from ${SURVEY_CORE_SECONDS} core-seconds for ${SURVEY_GAMES} games): ${Math.round(plan.surveyCoreSeconds)}; at ${workers} workers and perfect parallelism ${hours(plan.surveyCoreSeconds, workers)}, expect more with overhead`);
-  lines.push(`estimated core-seconds, calibration rate (${CALIBRATION_CORE_SECONDS} core-seconds per ${CALIBRATION_GAMES} games): ${Math.round(plan.estCoreSeconds)}; at ${workers} workers ${hours(plan.estCoreSeconds, workers)}. This one is only a floor: the calibration game mix has none of the long scenarios (sk-s34, sk-s36, sk-s28), which V1 and V4 include, and games against pass or random and as defender cost differently`);
+  lines.push(`estimated core-seconds, calibration rate (${CALIBRATION_CORE_SECONDS} core-seconds per ${CALIBRATION_GAMES} games): ${Math.round(plan.estCoreSeconds)}; at ${workers} workers ${hours(plan.estCoreSeconds, workers)}. This one is only a floor: the calibration game mix has none of the long scenarios (sk-s34, sk-s36, sk-s28), which ${defender ? 'W1 and W4' : 'V1 and V4'} include, and games against pass or random and as defender cost differently`);
   lines.push('both are estimates: time a 20-game probe (for example "arena run" of 20 games with the same --record) before committing the full run');
   return `${lines.join('\n')}\n`;
 }

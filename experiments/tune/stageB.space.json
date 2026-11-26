@@ -1,0 +1,62 @@
+{
+  "genes": [
+    {
+      "name": "pCounterattackRatio",
+      "lo": 0.5,
+      "hi": 4,
+      "scale": "log"
+    },
+    {
+      "name": "wPreserve",
+      "lo": 0,
+      "hi": 4,
+      "scale": "linear"
+    },
+    {
+      "name": "pDefFireEndBelow",
+      "lo": 0,
+      "hi": 0.5,
+      "scale": "linear"
+    }
+  ],
+  "fixed": {
+    "wPathExposure": 1,
+    "wPathCover": 0.5,
+    "pStopThreat": 2,
+    "wUrgency": 2,
+    "pAllInTurns": 1.5,
+    "maxActionsPerPhase": 150,
+    "pManeuverSurplus": 1.5,
+    "pMinSupportShare": 0.25,
+    "pMinDemand": 1,
+    "pBlockerRangeFactor": 2,
+    "pVehicleRange": 6,
+    "pSpareTargets": 1,
+    "pSwitchMargin": 0.2,
+    "wFire": 1,
+    "fireEndBelow": 0.3,
+    "pDefKeepAchieved": 1,
+    "wBreak": 1,
+    "wPin": 0.5,
+    "wKill": 1.2,
+    "wBlocker": 1,
+    "wHolder": 1,
+    "wOtherTarget": 0.6,
+    "pAlreadySuppressed": 0.2,
+    "wKillVp": 0.3,
+    "wFireOpportunity": 0.5,
+    "pOrdnanceHit": 0.4,
+    "pAfvKillGivenHit": 0.5,
+    "pSuppressedThreatFactor": 0.2,
+    "pStandInFp": 4,
+    "pStandInMorale": 7,
+    "wVetoRisk": 0.5,
+    "wLossRatio": 0.5,
+    "pSecretLengthMargin": 1,
+    "pMaxTurretChanges": 1,
+    "pAfvSupportRange": 5,
+    "useCcAdvance": true,
+    "vehiclesEnter": true,
+    "secretLengthLongest": true
+  }
+}
