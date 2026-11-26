@@ -25,6 +25,7 @@ import { ImitationPlayRefusal, checkImitationEngine, checkImitationOutDir, runIm
 import { IMITATION_SEED_PREFIX, buildImitationPlan, estimateImitationCoreSeconds, formatImitationPlan } from './imitation/plan';
 import { loadH2Leaderboard, resolveTeacher } from './imitation/teacher';
 import { DatasetError } from './imitation/dataset';
+import { ImitationGateInputError, runImitationGate } from './imitation/gateRun';
 import { ImitationExtractRefusal, runImitationExtract, type Extractor as ImitationExtractor } from './imitation/extractRun';
 import { ValueCostInputError } from './value/cost';
 import { runValueCostReport } from './value/costRun';
@@ -327,6 +328,20 @@ Commands:
       keys collide, stops the extraction (a replay or featurisation defect), nothing is left in <dir>; every other exclusion (no
       winner, a capped game, a mismatching checkpoint) is counted. The output is byte-identical for the same records. Refused with
       exit code 2: --in without records, an engine that is dirty or not the config's pin, a <dir> that already holds a dataset.
+  arena imitation-gate --dataset <dir> --model <dir> --baseline-predictions <json> --out <dir> [--resamples 2000] [--seed 1] [--force]
+      The offline gate on teacher agreement (IME-002): evaluates the trained model (<dir> of the trainer: model.json, config.json) on the
+      TEST split of the dataset (opened here for the first time) and compares the student's top-1 agreement with the teacher's choice
+      against four baselines on the same decisions: uniform choice (expected 1/n), the first legal action, the most frequent action
+      type of the train split followed by the first legal action of that type, and the context-free scorer (read from
+      --baseline-predictions, written by python -m asl_rl.baseline_predict from the trainer's useContext:false run). Ties go to the
+      lowest index everywhere. Pass iff the lower bound of the paired cluster bootstrap (clusters (scenario, baseSeed) from the
+      dataset's clusters.json, --resamples, --seed, 95% interval) of student minus EACH baseline is above 0.05 AND the student's top-3
+      agreement is above 0.70. Decisions: pass, "fail: not better than baseline" (the baselines not beaten are named; a low top-3 is
+      listed too), "fail: top-3 too low"; a failing gate stops the experiment (no acceptance run). Writes gate.json (the verdict
+      record, with the dataset hash and the model hash it evaluated) and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for a
+      failing gate, 2 for bad input (before anything is written): a model whose provenance dataset hash is not the sha256 of the
+      dataset's manifest.json, predictions or clusters.json that do not belong to or line up with the dataset, an invalid model, a
+      corrupt shard, an existing <dir>/gate.json or gate.md without --force.
 
   arena validate --candidates <best.json|history.jsonl|campaign dir> --space <json> --out <dir> [--canaries <id,id,...>]
              [--canary-from <dir> [--canary-mirrored]] [--top 3] [--workers 6] [--seed-prefix val] [--campaign-run <run.json>]
@@ -2164,6 +2179,27 @@ async function cmdImitationExtract(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/**
+ * `arena imitation-gate` (IME-002): the offline gate on teacher agreement. Exit 0 for a pass, 1 for a failing gate, 2 for bad input
+ * (a refusal comes before anything is written).
+ */
+async function cmdImitationGate(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { dataset: { type: 'string' }, model: { type: 'string' }, 'baseline-predictions': { type: 'string' }, out: { type: 'string' }, resamples: { type: 'string' }, seed: { type: 'string' }, force: { type: 'boolean' } });
+  const dataset = required(v, 'dataset');
+  const model = required(v, 'model');
+  const baselinePredictions = required(v, 'baseline-predictions');
+  const out = required(v, 'out');
+  const resamples = positiveInt(v, 'resamples', 2000);
+  const seedArg = optional(v, 'seed');
+  if (seedArg !== undefined && (!/^\d+$/.test(seedArg) || !Number.isSafeInteger(Number(seedArg)))) throw new UsageError(`--seed must be a non-negative integer, got "${seedArg}"`);
+  try {
+    return runImitationGate({ dataset, model, baselinePredictions, out, resamples, seed: seedArg === undefined ? 1 : Number(seedArg), force: v['force'] === true, commandLine: `arena ${argv.join(' ')}` }, io).exitCode;
+  } catch (e) {
+    if (e instanceof ImitationGateInputError) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2181,6 +2217,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'value-cost-report': cmdValueCostReport,
   'imitation-play': cmdImitationPlay,
   'imitation-extract': cmdImitationExtract,
+  'imitation-gate': cmdImitationGate,
   validate: cmdValidate,
 };
 

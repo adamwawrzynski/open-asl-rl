@@ -60,6 +60,13 @@ export class ImitationExtractDefect extends Error {}
 
 export const EXTRACT_SUMMARY_FILE = 'extract-summary.json';
 
+/**
+ * The cluster sidecar (IME-002): the dataset holds no seed per sample (only the split byte), but the gate's bootstrap resamples whole
+ * (scenario, baseSeed) clusters. `clusters.json` lists the cluster of every sample in dataset order as runs `[scenario, baseSeed, count]`
+ * and names the sha256 of `manifest.json` it belongs to; the gate checks it against the samples it decodes (scenario and split rule).
+ */
+export const CLUSTERS_FILE = 'clusters.json';
+
 /** The exclusions that mean a defect of the replay or the features, never a property of the game: they stop the extraction (design, Risks). */
 /** The strings are the fork's `EXCLUDE_NOT_LEGAL` and `EXCLUDE_KEY_COLLISION`; a test pins them to the fork's constants. */
 export const DEFECT_REASONS = ['chosen not legal', 'key collision'] as const;
@@ -117,6 +124,8 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
     source: { tool: 'arena imitation-extract', teacherSpec: opts.config.teacher.spec, playRun, files: fileInfo },
   };
 
+  const runs: [string, string, number][] = [];
+  let lastGame: string | null = null;
   async function* samples(): AsyncGenerator<ImitationSample> {
     for (const name of files) {
       const path = join(opts.inDir, name);
@@ -141,7 +150,14 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
         }
         // live: the writer builds the manifest from `summary` after the last sample, so the pairs must already be in it
         summary.teacherSeen = [...pairs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, p]) => ({ ...p }));
-        yield* out.samples as ImitationSample[];
+        for (const sample of out.samples as ImitationSample[]) {
+          // one run per game (a game's samples are consecutive), so the plain and the mirrored game of a seed are two runs of one cluster
+          const last = runs[runs.length - 1];
+          if (last !== undefined && lastGame === rec.key && last[0] === sample.meta.scenario && last[1] === sample.meta.baseSeed) last[2]++;
+          else runs.push([sample.meta.scenario, sample.meta.baseSeed, 1]);
+          lastGame = rec.key;
+          yield sample;
+        }
       }
       log(`imitation-extract: ${name}: ${n} records read; ${total.samples} samples so far`);
     }
@@ -168,6 +184,10 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
   const others = sorted(Object.fromEntries([...perScenario].filter(([s]) => !GATE_SCENARIOS.includes(s))));
   summary.counts.perScenario = { ...known, ...others };
   summary.counts.total.excluded = sorted(total.excluded);
+  writeFileSync(
+    join(opts.outDir, CLUSTERS_FILE),
+    `${JSON.stringify({ schema: 1, manifestSha256: createHash('sha256').update(readFileSync(join(opts.outDir, 'manifest.json'))).digest('hex'), samples: manifest.counts.samples, runs }, null, 2)}\n`,
+  );
   writeFileSync(join(opts.outDir, EXTRACT_SUMMARY_FILE), `${JSON.stringify(summary, null, 2)}\n`);
   log(`imitation-extract: ${manifest.counts.samples} samples from ${total.used} of ${total.games} games in ${manifest.shards.length} shards`);
   return { manifest, summary };

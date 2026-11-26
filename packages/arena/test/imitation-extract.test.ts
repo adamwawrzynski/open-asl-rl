@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { main, type CliIo } from '../src/cli';
 import { loadImitationConfig, type ImitationConfig } from '../src/imitation/config';
 import { readDataset } from '../src/imitation/dataset';
-import { DEFECT_REASONS, EXTRACT_SUMMARY_FILE, ImitationExtractDefect, runImitationExtract, type Extractor, type ImitationExtractDeps, type ImitationExtractOptions } from '../src/imitation/extractRun';
+import { CLUSTERS_FILE, DEFECT_REASONS, EXTRACT_SUMMARY_FILE, ImitationExtractDefect, runImitationExtract, type Extractor, type ImitationExtractDeps, type ImitationExtractOptions } from '../src/imitation/extractRun';
 import { buildImitationPlan } from '../src/imitation/plan';
 import { GATE_SCENARIOS } from '../src/search/gate';
 import { newRunId, toRunRef, type RunManifest } from '../src/provenance';
@@ -394,4 +395,32 @@ describe('[IMD-003] imitation-extract with the real extractor of the fork on a r
     await runImitationExtract({ inDir, outDir: join(dir, 'b'), config }, { engine: { commit: PIN, dirty: false } });
     for (const n of readdirSync(join(dir, 'a'))) expect(readFileSync(join(dir, 'a', n)).equals(readFileSync(join(dir, 'b', n))), n).toBe(true);
   }, 180_000);
+});
+
+describe('[IME-002] imitation-extract: the cluster sidecar the gate bootstraps over', () => {
+  it('writes clusters.json: the (scenario, baseSeed) of every sample in dataset order as runs, bound to the sha256 of manifest.json', async () => {
+    const inDir = writeRecords('in', GOOD());
+    const r = await runImitationExtract(opts(inDir), deps());
+    const doc = JSON.parse(readFileSync(join(dir, 'ds', CLUSTERS_FILE), 'utf8')) as { schema: number; manifestSha256: string; samples: number; runs: [string, string, number][] };
+    expect(doc.schema).toBe(1);
+    expect(doc.samples).toBe(r.manifest.counts.samples);
+    expect(doc.manifestSha256).toBe(createHash('sha256').update(readFileSync(join(dir, 'ds', 'manifest.json'))).digest('hex'));
+    // plain and mirrored game of one seed are two consecutive runs of the SAME cluster; the sample order is the dataset order
+    expect(doc.runs).toEqual([
+      [S[0]!, 'r5trn-1', 3],
+      [S[0]!, 'r5trn-1', 3],
+      [S[1]!, 'r5trn-2', 3],
+      [S[5]!, 'r5trn-3', 3],
+    ]);
+    // the runs are what the shards hold, sample by sample
+    const fromShards = [...readDataset(join(dir, 'ds')).samples()].map((s) => s.meta.scenario);
+    expect(doc.runs.flatMap(([sc, , n]) => Array<string>(n).fill(sc))).toEqual(fromShards);
+  });
+
+  it('is deterministic: the same records give a byte-identical clusters.json', async () => {
+    const inDir = writeRecords('in', GOOD());
+    await runImitationExtract(opts(inDir, { outDir: join(dir, 'a') }), deps());
+    await runImitationExtract(opts(inDir, { outDir: join(dir, 'b') }), deps());
+    expect(readFileSync(join(dir, 'a', CLUSTERS_FILE)).equals(readFileSync(join(dir, 'b', CLUSTERS_FILE)))).toBe(true);
+  });
 });

@@ -11,6 +11,7 @@ Layout: `asl_rl/` (package, imported from this directory, not installed), `tests
 uv run pytest
 uv run python -m asl_rl.train_bc --dataset <dir> --config <json> --out <dir>
 uv run python -m asl_rl.parity --model <model.json> --decisions <decisions.json> --out <logits.json>
+uv run python -m asl_rl.baseline_predict --dataset <dir> --baseline <dir of a useContext:false run> --out <predictions.json>
 ```
 
 `train_bc` trains `asl_rl.model.CandidateScorer` on the train split, keeps the epoch with the lowest validation loss and writes `model.json` (the model of
@@ -37,6 +38,15 @@ the trainer does not set it and only the CPU path is tested.
 
 The Node check of the export (`tests/test_train_bc.py`, the real `loadImitationModel` of the fork through its `tsx`) runs when the fork checkout is found
 (default: the sibling `open-asl` worktree, or `ASL_FORK_DIR`) and is skipped otherwise; the Python re-implementation of the loader rules always runs.
+
+## Context-free baseline for the gate (IME-002)
+
+`asl_rl.baseline_predict` is the only place the context-free baseline sees the TEST split (the trainer never reads it). It loads `baseline.pt` of a `train_bc` run with
+`"useContext": false` (the same configuration as the student's, trained on the same dataset: it refuses a baseline whose provenance dataset hash is not the sha256 of the
+dataset's `manifest.json`), scores the test split and writes `{schema, split, datasetHash, config, configHash, trainerCommit, tieBreak, samples, n, chosen, top3}`: per
+test sample in dataset order the candidate count `n`, the teacher's `chosen` index and the three best candidate indices (equal logits to the lowest index). `arena
+imitation-gate --baseline-predictions` reads it and refuses it when the dataset hash, the configuration (every key but `useContext`) or any `n` / `chosen` does not line up with
+what it decodes. Exit code 2 on a refusal; an existing `--out` is never overwritten.
 
 ## Parity fixture (IMP-003)
 
