@@ -1,0 +1,1161 @@
+{
+  "schema": 1,
+  "decision": "pass",
+  "pass": true,
+  "reason": "pass: the lower bound is above 0.05 against every baseline and the top-3 agreement 0.862 is above 0.70",
+  "notBeaten": [],
+  "top3Low": false,
+  "thresholds": {
+    "minLowerBound": 0.05,
+    "minTop3": 0.7
+  },
+  "settings": {
+    "resamples": 2000,
+    "seed": 1,
+    "force": false,
+    "overwrote": false,
+    "nonDefault": false
+  },
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 1,
+    "level": 0.95
+  },
+  "samples": 11041,
+  "clusters": 16,
+  "forced": 11870,
+  "dataset": {
+    "path": "/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-dataset",
+    "hash": "6edec130f8051a67742662525cc279153aea6186f75f910ab3d6708d3ebf8ee3",
+    "engineCommit": "afb82c606342f08b3571379d50d50d0277d4b0c8",
+    "counts": {
+      "train": 75330,
+      "validation": 10097,
+      "test": 11041
+    }
+  },
+  "model": {
+    "path": "/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-student/model.json",
+    "hash": "19a3c1564297c4e6a63505c507ca36c1c0df4b0146fe308ee24ecc3b8a5ce032",
+    "fileSha256": "80976c9503644b8368176a426d4675dacef2a87e40d8e15c4cb05cebe03d9f60",
+    "datasetHash": "6edec130f8051a67742662525cc279153aea6186f75f910ab3d6708d3ebf8ee3"
+  },
+  "baseline": {
+    "path": "/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-baseline-predictions.json",
+    "datasetHash": "6edec130f8051a67742662525cc279153aea6186f75f910ab3d6708d3ebf8ee3",
+    "configHash": "cfe1cb587f5ea9db1029c98b3ddd7035594accf95d86cbd093040b3da08a2307"
+  },
+  "overall": {
+    "student": {
+      "top1": 0.6189656733991487,
+      "top3": 0.8624218820758989
+    },
+    "uniform": {
+      "top1": 0.16278237976304863,
+      "top3": 0.4293850887502703
+    },
+    "firstLegal": {
+      "top1": 0.2392899193913595,
+      "top3": 0.5392627479394982
+    },
+    "majorityType": {
+      "top1": 0.30314283126528396,
+      "top3": 0.6097273797663255
+    },
+    "contextFree": {
+      "top1": 0.5585544787609817,
+      "top3": 0.8266461371252604
+    }
+  },
+  "comparisons": [
+    {
+      "baseline": "uniform",
+      "studentTop1": 0.6189656733991487,
+      "baselineTop1": 0.16278237976305412,
+      "diff": 0.45618329363609456,
+      "lo": 0.42734847176694973,
+      "hi": 0.49114000804213004
+    },
+    {
+      "baseline": "firstLegal",
+      "studentTop1": 0.6189656733991487,
+      "baselineTop1": 0.2392899193913595,
+      "diff": 0.3796757540077892,
+      "lo": 0.342222413575025,
+      "hi": 0.40791795440856227
+    },
+    {
+      "baseline": "majorityType",
+      "studentTop1": 0.6189656733991487,
+      "baselineTop1": 0.30314283126528396,
+      "diff": 0.3158228421338647,
+      "lo": 0.2810329402734541,
+      "hi": 0.3422681018832594
+    },
+    {
+      "baseline": "contextFree",
+      "studentTop1": 0.6189656733991487,
+      "baselineTop1": 0.5585544787609817,
+      "diff": 0.06041119463816691,
+      "lo": 0.05083310643379609,
+      "hi": 0.07309800108909438
+    }
+  ],
+  "perScenario": [
+    {
+      "name": "demo-armor",
+      "samples": 431,
+      "arms": {
+        "student": {
+          "top1": 0.35962877030162416,
+          "top3": 0.6148491879350348
+        },
+        "uniform": {
+          "top1": 0.09744315508902104,
+          "top3": 0.2563665882369001
+        },
+        "firstLegal": {
+          "top1": 0.22505800464037123,
+          "top3": 0.3480278422273782
+        },
+        "majorityType": {
+          "top1": 0.2296983758700696,
+          "top3": 0.382830626450116
+        },
+        "contextFree": {
+          "top1": 0.3433874709976798,
+          "top3": 0.5777262180974478
+        }
+      }
+    },
+    {
+      "name": "demo-crossroads",
+      "samples": 325,
+      "arms": {
+        "student": {
+          "top1": 0.8092307692307692,
+          "top3": 0.963076923076923
+        },
+        "uniform": {
+          "top1": 0.22132540449416055,
+          "top3": 0.5701300596363258
+        },
+        "firstLegal": {
+          "top1": 0.38153846153846155,
+          "top3": 0.8
+        },
+        "majorityType": {
+          "top1": 0.47384615384615386,
+          "top3": 0.8246153846153846
+        },
+        "contextFree": {
+          "top1": 0.72,
+          "top3": 0.9230769230769231
+        }
+      }
+    },
+    {
+      "name": "lma-10",
+      "samples": 1208,
+      "arms": {
+        "student": {
+          "top1": 0.6647350993377483,
+          "top3": 0.8783112582781457
+        },
+        "uniform": {
+          "top1": 0.13724841476441452,
+          "top3": 0.3637319992601295
+        },
+        "firstLegal": {
+          "top1": 0.26158940397350994,
+          "top3": 0.5637417218543046
+        },
+        "majorityType": {
+          "top1": 0.36258278145695366,
+          "top3": 0.5968543046357616
+        },
+        "contextFree": {
+          "top1": 0.5794701986754967,
+          "top3": 0.8278145695364238
+        }
+      }
+    },
+    {
+      "name": "lma-6",
+      "samples": 699,
+      "arms": {
+        "student": {
+          "top1": 0.6051502145922747,
+          "top3": 0.8898426323319027
+        },
+        "uniform": {
+          "top1": 0.1564891681429597,
+          "top3": 0.41152759026578906
+        },
+        "firstLegal": {
+          "top1": 0.23319027181688126,
+          "top3": 0.5021459227467812
+        },
+        "majorityType": {
+          "top1": 0.2932761087267525,
+          "top3": 0.6051502145922747
+        },
+        "contextFree": {
+          "top1": 0.5708154506437768,
+          "top3": 0.8669527896995708
+        }
+      }
+    },
+    {
+      "name": "lma-7",
+      "samples": 480,
+      "arms": {
+        "student": {
+          "top1": 0.7208333333333333,
+          "top3": 0.9145833333333333
+        },
+        "uniform": {
+          "top1": 0.21702627224624943,
+          "top3": 0.5489954834054138
+        },
+        "firstLegal": {
+          "top1": 0.42916666666666664,
+          "top3": 0.7520833333333333
+        },
+        "majorityType": {
+          "top1": 0.5,
+          "top3": 0.78125
+        },
+        "contextFree": {
+          "top1": 0.6729166666666667,
+          "top3": 0.8833333333333333
+        }
+      }
+    },
+    {
+      "name": "lma-8",
+      "samples": 1133,
+      "arms": {
+        "student": {
+          "top1": 0.6081200353045013,
+          "top3": 0.8879082082965578
+        },
+        "uniform": {
+          "top1": 0.1411238738151773,
+          "top3": 0.37747576972443875
+        },
+        "firstLegal": {
+          "top1": 0.19858781994704325,
+          "top3": 0.43601059135039716
+        },
+        "majorityType": {
+          "top1": 0.26301853486319504,
+          "top3": 0.5772285966460724
+        },
+        "contextFree": {
+          "top1": 0.5481023830538394,
+          "top3": 0.8375992939099736
+        }
+      }
+    },
+    {
+      "name": "lma-9",
+      "samples": 677,
+      "arms": {
+        "student": {
+          "top1": 0.6144756277695717,
+          "top3": 0.9039881831610044
+        },
+        "uniform": {
+          "top1": 0.1768907521207429,
+          "top3": 0.4560784602027014
+        },
+        "firstLegal": {
+          "top1": 0.2880354505169867,
+          "top3": 0.5775480059084195
+        },
+        "majorityType": {
+          "top1": 0.30132939438700146,
+          "top3": 0.6322008862629247
+        },
+        "contextFree": {
+          "top1": 0.55096011816839,
+          "top3": 0.8788774002954209
+        }
+      }
+    },
+    {
+      "name": "sk-s19",
+      "samples": 1082,
+      "arms": {
+        "student": {
+          "top1": 0.66728280961183,
+          "top3": 0.8863216266173752
+        },
+        "uniform": {
+          "top1": 0.2040339162690423,
+          "top3": 0.5413993458496447
+        },
+        "firstLegal": {
+          "top1": 0.2809611829944547,
+          "top3": 0.5979667282809612
+        },
+        "majorityType": {
+          "top1": 0.34842883548983367,
+          "top3": 0.6377079482439926
+        },
+        "contextFree": {
+          "top1": 0.600739371534196,
+          "top3": 0.8743068391866913
+        }
+      }
+    },
+    {
+      "name": "sk-s28",
+      "samples": 2061,
+      "arms": {
+        "student": {
+          "top1": 0.5405143134400776,
+          "top3": 0.8229015041242116
+        },
+        "uniform": {
+          "top1": 0.12569188126317685,
+          "top3": 0.34165594461437304
+        },
+        "firstLegal": {
+          "top1": 0.0975254730713246,
+          "top3": 0.40708393983503155
+        },
+        "majorityType": {
+          "top1": 0.16254245511887433,
+          "top3": 0.5094614264919942
+        },
+        "contextFree": {
+          "top1": 0.4997573993207181,
+          "top3": 0.7933042212518195
+        }
+      }
+    },
+    {
+      "name": "sk-s29",
+      "samples": 692,
+      "arms": {
+        "student": {
+          "top1": 0.6546242774566474,
+          "top3": 0.8684971098265896
+        },
+        "uniform": {
+          "top1": 0.17982486647484253,
+          "top3": 0.4614399173436035
+        },
+        "firstLegal": {
+          "top1": 0.3179190751445087,
+          "top3": 0.6748554913294798
+        },
+        "majorityType": {
+          "top1": 0.42052023121387283,
+          "top3": 0.7023121387283237
+        },
+        "contextFree": {
+          "top1": 0.5953757225433526,
+          "top3": 0.8395953757225434
+        }
+      }
+    },
+    {
+      "name": "sk-s31",
+      "samples": 448,
+      "arms": {
+        "student": {
+          "top1": 0.734375,
+          "top3": 0.921875
+        },
+        "uniform": {
+          "top1": 0.16334098992239202,
+          "top3": 0.42975511262431804
+        },
+        "firstLegal": {
+          "top1": 0.32142857142857145,
+          "top3": 0.6183035714285714
+        },
+        "majorityType": {
+          "top1": 0.390625,
+          "top3": 0.6629464285714286
+        },
+        "contextFree": {
+          "top1": 0.6428571428571429,
+          "top3": 0.84375
+        }
+      }
+    },
+    {
+      "name": "sk-s33",
+      "samples": 475,
+      "arms": {
+        "student": {
+          "top1": 0.7389473684210527,
+          "top3": 0.9136842105263158
+        },
+        "uniform": {
+          "top1": 0.19295490179307356,
+          "top3": 0.5030752316950088
+        },
+        "firstLegal": {
+          "top1": 0.3431578947368421,
+          "top3": 0.6610526315789473
+        },
+        "majorityType": {
+          "top1": 0.3957894736842105,
+          "top3": 0.7094736842105264
+        },
+        "contextFree": {
+          "top1": 0.6568421052631579,
+          "top3": 0.8757894736842106
+        }
+      }
+    },
+    {
+      "name": "sk-s7",
+      "samples": 559,
+      "arms": {
+        "student": {
+          "top1": 0.5581395348837209,
+          "top3": 0.8103756708407871
+        },
+        "uniform": {
+          "top1": 0.19008817482572427,
+          "top3": 0.49960262823388063
+        },
+        "firstLegal": {
+          "top1": 0.2504472271914132,
+          "top3": 0.5456171735241503
+        },
+        "majorityType": {
+          "top1": 0.29338103756708406,
+          "top3": 0.592128801431127
+        },
+        "contextFree": {
+          "top1": 0.4776386404293381,
+          "top3": 0.7584973166368515
+        }
+      }
+    },
+    {
+      "name": "sk-s8",
+      "samples": 771,
+      "arms": {
+        "student": {
+          "top1": 0.5940337224383917,
+          "top3": 0.8404669260700389
+        },
+        "uniform": {
+          "top1": 0.1932611962962455,
+          "top3": 0.5162297626889973
+        },
+        "firstLegal": {
+          "top1": 0.1867704280155642,
+          "top3": 0.5408560311284046
+        },
+        "majorityType": {
+          "top1": 0.23216601815823606,
+          "top3": 0.6575875486381323
+        },
+        "contextFree": {
+          "top1": 0.5317769130998703,
+          "top3": 0.8093385214007782
+        }
+      }
+    }
+  ],
+  "perActionType": [
+    {
+      "name": "acq.choose",
+      "samples": 1,
+      "arms": {
+        "student": {
+          "top1": 1,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.5,
+          "top3": 1
+        },
+        "firstLegal": {
+          "top1": 1,
+          "top3": 1
+        },
+        "majorityType": {
+          "top1": 1,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 1,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "advance",
+      "samples": 418,
+      "arms": {
+        "student": {
+          "top1": 0.423444976076555,
+          "top3": 0.7511961722488039
+        },
+        "uniform": {
+          "top1": 0.04315188750389226,
+          "top3": 0.12945566251167698
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.15789473684210525
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.15789473684210525
+        },
+        "contextFree": {
+          "top1": 0.3157894736842105,
+          "top3": 0.6196172248803827
+        }
+      }
+    },
+    {
+      "name": "cc.chooseHex",
+      "samples": 19,
+      "arms": {
+        "student": {
+          "top1": 0.5263157894736842,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.48245614035087725,
+          "top3": 1
+        },
+        "firstLegal": {
+          "top1": 1,
+          "top3": 1
+        },
+        "majorityType": {
+          "top1": 1,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 0.5789473684210527,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "cc.declare",
+      "samples": 224,
+      "arms": {
+        "student": {
+          "top1": 0.90625,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.48705357142857125,
+          "top3": 0.994642857142857
+        },
+        "firstLegal": {
+          "top1": 0.5625,
+          "top3": 1
+        },
+        "majorityType": {
+          "top1": 0.5625,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 0.5803571428571429,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "defFire",
+      "samples": 547,
+      "arms": {
+        "student": {
+          "top1": 0.5356489945155393,
+          "top3": 0.886654478976234
+        },
+        "uniform": {
+          "top1": 0.14853183518221108,
+          "top3": 0.43919696806948466
+        },
+        "firstLegal": {
+          "top1": 0.10054844606946983,
+          "top3": 0.43327239488117003
+        },
+        "majorityType": {
+          "top1": 0.10054844606946983,
+          "top3": 0.43327239488117003
+        },
+        "contextFree": {
+          "top1": 0.44972577696526506,
+          "top3": 0.8519195612431444
+        }
+      }
+    },
+    {
+      "name": "defFire.ordnance",
+      "samples": 95,
+      "arms": {
+        "student": {
+          "top1": 0.3473684210526316,
+          "top3": 0.7684210526315789
+        },
+        "uniform": {
+          "top1": 0.07661978474945885,
+          "top3": 0.22985935424837667
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0.3368421052631579,
+          "top3": 0.7894736842105263
+        }
+      }
+    },
+    {
+      "name": "defPass",
+      "samples": 491,
+      "arms": {
+        "student": {
+          "top1": 0.8513238289205702,
+          "top3": 0.9877800407331976
+        },
+        "uniform": {
+          "top1": 0.15597337937654873,
+          "top3": 0.44042522977934007
+        },
+        "firstLegal": {
+          "top1": 0.02240325865580448,
+          "top3": 0.12423625254582485
+        },
+        "majorityType": {
+          "top1": 0.02240325865580448,
+          "top3": 0.12423625254582485
+        },
+        "contextFree": {
+          "top1": 0.7841140529531568,
+          "top3": 0.9898167006109979
+        }
+      }
+    },
+    {
+      "name": "endPhase",
+      "samples": 1652,
+      "arms": {
+        "student": {
+          "top1": 0.9449152542372882,
+          "top3": 0.9830508474576272
+        },
+        "uniform": {
+          "top1": 0.08109686594335667,
+          "top3": 0.22876275279375047
+        },
+        "firstLegal": {
+          "top1": 1,
+          "top3": 1
+        },
+        "majorityType": {
+          "top1": 1,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 0.8438256658595642,
+          "top3": 0.9243341404358354
+        }
+      }
+    },
+    {
+      "name": "fire",
+      "samples": 493,
+      "arms": {
+        "student": {
+          "top1": 0.20892494929006086,
+          "top3": 0.6227180527383367
+        },
+        "uniform": {
+          "top1": 0.035711784407603295,
+          "top3": 0.10612115443984857
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.08113590263691683
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.08113590263691683
+        },
+        "contextFree": {
+          "top1": 0.12778904665314403,
+          "top3": 0.5618661257606491
+        }
+      }
+    },
+    {
+      "name": "fire.ordnance",
+      "samples": 364,
+      "arms": {
+        "student": {
+          "top1": 0.046703296703296704,
+          "top3": 0.4065934065934066
+        },
+        "uniform": {
+          "top1": 0.009866684724888759,
+          "top3": 0.02960005417466627
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0.06043956043956044,
+          "top3": 0.34615384615384615
+        }
+      }
+    },
+    {
+      "name": "move.end",
+      "samples": 672,
+      "arms": {
+        "student": {
+          "top1": 0.8586309523809523,
+          "top3": 0.9047619047619048
+        },
+        "uniform": {
+          "top1": 0.3058588113275602,
+          "top3": 0.732308576839829
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.375
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.7455357142857143
+        },
+        "contextFree": {
+          "top1": 0.7886904761904762,
+          "top3": 0.8377976190476191
+        }
+      }
+    },
+    {
+      "name": "move.start",
+      "samples": 940,
+      "arms": {
+        "student": {
+          "top1": 0.6053191489361702,
+          "top3": 0.8617021276595744
+        },
+        "uniform": {
+          "top1": 0.14967750398023902,
+          "top3": 0.41498995874922673
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.30851063829787234
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.30851063829787234
+        },
+        "contextFree": {
+          "top1": 0.5148936170212766,
+          "top3": 0.8095744680851064
+        }
+      }
+    },
+    {
+      "name": "move.step",
+      "samples": 3048,
+      "arms": {
+        "student": {
+          "top1": 0.43700787401574803,
+          "top3": 0.8356299212598425
+        },
+        "uniform": {
+          "top1": 0.1219798195553163,
+          "top3": 0.3659394586659448
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.4465223097112861
+        },
+        "majorityType": {
+          "top1": 0.2312992125984252,
+          "top3": 0.615485564304462
+        },
+        "contextFree": {
+          "top1": 0.41896325459317585,
+          "top3": 0.8261154855643045
+        }
+      }
+    },
+    {
+      "name": "rally.dmRemove",
+      "samples": 53,
+      "arms": {
+        "student": {
+          "top1": 0.9622641509433962,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.46383647798742134,
+          "top3": 0.9858490566037735
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 1
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 0.9811320754716981,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "rally.rally",
+      "samples": 142,
+      "arms": {
+        "student": {
+          "top1": 0.9788732394366197,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.3454332834614526,
+          "top3": 0.839116751792808
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.8591549295774648
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.8591549295774648
+        },
+        "contextFree": {
+          "top1": 0.9647887323943662,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "rally.selfRally",
+      "samples": 466,
+      "arms": {
+        "student": {
+          "top1": 0.8369098712446352,
+          "top3": 0.9656652360515021
+        },
+        "uniform": {
+          "top1": 0.36312883587561734,
+          "top3": 0.8608457350946623
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.98068669527897
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 0.7703862660944206,
+          "top3": 0.9377682403433476
+        }
+      }
+    },
+    {
+      "name": "rout.step",
+      "samples": 1186,
+      "arms": {
+        "student": {
+          "top1": 0.7124789207419899,
+          "top3": 0.9097807757166948
+        },
+        "uniform": {
+          "top1": 0.29712868621654837,
+          "top3": 0.7455175932196326
+        },
+        "firstLegal": {
+          "top1": 0.654300168634064,
+          "top3": 0.9047217537942664
+        },
+        "majorityType": {
+          "top1": 0.654300168634064,
+          "top3": 0.9047217537942664
+        },
+        "contextFree": {
+          "top1": 0.6897133220910624,
+          "top3": 0.8920741989881956
+        }
+      }
+    },
+    {
+      "name": "setup.place",
+      "samples": 2,
+      "arms": {
+        "student": {
+          "top1": 1,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.14285714285714285,
+          "top3": 0.42857142857142855
+        },
+        "firstLegal": {
+          "top1": 1,
+          "top3": 1
+        },
+        "majorityType": {
+          "top1": 1,
+          "top3": 1
+        },
+        "contextFree": {
+          "top1": 1,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "vehicle.face",
+      "samples": 48,
+      "arms": {
+        "student": {
+          "top1": 0,
+          "top3": 0.10416666666666667
+        },
+        "uniform": {
+          "top1": 0.018445958211129432,
+          "top3": 0.05533787463338827
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0,
+          "top3": 0.10416666666666667
+        }
+      }
+    },
+    {
+      "name": "vehicle.repair",
+      "samples": 42,
+      "arms": {
+        "student": {
+          "top1": 0.8809523809523809,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.37631330309901745,
+          "top3": 0.8789399092970521
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.7619047619047619
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.7857142857142857
+        },
+        "contextFree": {
+          "top1": 0.9285714285714286,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "vmove.end",
+      "samples": 27,
+      "arms": {
+        "student": {
+          "top1": 1,
+          "top3": 1
+        },
+        "uniform": {
+          "top1": 0.11710372684370975,
+          "top3": 0.35131118053112936
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.3333333333333333
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.48148148148148145
+        },
+        "contextFree": {
+          "top1": 1,
+          "top3": 1
+        }
+      }
+    },
+    {
+      "name": "vmove.smoke",
+      "samples": 8,
+      "arms": {
+        "student": {
+          "top1": 0.5,
+          "top3": 0.875
+        },
+        "uniform": {
+          "top1": 0.042348088334079714,
+          "top3": 0.12704426500223914
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0.375,
+          "top3": 0.75
+        }
+      }
+    },
+    {
+      "name": "vmove.start",
+      "samples": 50,
+      "arms": {
+        "student": {
+          "top1": 0.72,
+          "top3": 0.94
+        },
+        "uniform": {
+          "top1": 0.0536968946950258,
+          "top3": 0.16109068408507732
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0.06
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0.06
+        },
+        "contextFree": {
+          "top1": 0.46,
+          "top3": 0.74
+        }
+      }
+    },
+    {
+      "name": "vmove.stop",
+      "samples": 14,
+      "arms": {
+        "student": {
+          "top1": 0.6428571428571429,
+          "top3": 0.7857142857142857
+        },
+        "uniform": {
+          "top1": 0.06501130856720917,
+          "top3": 0.1950339257016276
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0,
+          "top3": 0.8571428571428571
+        }
+      }
+    },
+    {
+      "name": "vmove.turn",
+      "samples": 37,
+      "arms": {
+        "student": {
+          "top1": 0,
+          "top3": 0.32432432432432434
+        },
+        "uniform": {
+          "top1": 0.07516633330629553,
+          "top3": 0.22549899991888675
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0,
+          "top3": 0.10810810810810811
+        }
+      }
+    },
+    {
+      "name": "vmove.turret",
+      "samples": 2,
+      "arms": {
+        "student": {
+          "top1": 0,
+          "top3": 0
+        },
+        "uniform": {
+          "top1": 0.034482758620689655,
+          "top3": 0.10344827586206896
+        },
+        "firstLegal": {
+          "top1": 0,
+          "top3": 0
+        },
+        "majorityType": {
+          "top1": 0,
+          "top3": 0
+        },
+        "contextFree": {
+          "top1": 0,
+          "top3": 0
+        }
+      }
+    }
+  ],
+  "command": "arena imitation-gate --dataset /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-dataset --model /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-student --baseline-predictions /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-baseline-predictions.json --out /Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5-gate",
+  "loadavg": {
+    "before": [
+      14.1298828125,
+      36.3330078125,
+      55.38623046875
+    ],
+    "after": [
+      13.318359375,
+      35.7958984375,
+      55.0849609375
+    ]
+  }
+}

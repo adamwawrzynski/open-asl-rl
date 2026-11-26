@@ -8,5 +8,11 @@
   },
   "seedsPerScenario": 10,
   "budgetCoreSeconds": 170000,
-  "enginePin": "afb82c606342f08b3571379d50d50d0277d4b0c8"
+  "enginePin": "afb82c606342f08b3571379d50d50d0277d4b0c8",
+  "student": {
+    "modelPath": "experiments/r5-imitation/model.json",
+    "modelHash": "19a3c1564297c4e6a63505c507ca36c1c0df4b0146fe308ee24ecc3b8a5ce032",
+    "datasetHash": "6edec130f8051a67742662525cc279153aea6186f75f910ab3d6708d3ebf8ee3",
+    "gateRecord": "experiments/r5-imitation/gate.json"
+  }
 }
