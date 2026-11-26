@@ -48,11 +48,11 @@
 
 ## 8. Experiment (controller; starts only after the R3 calibration and validation and the R4 experiment have finished, one timed job at a time)
 
-- [ ] 8.1 Freeze the teacher and the data budget in `experiments/r5-imitation.json` from the R3 verdict; run `imitation-play --plan-only` and record the estimate
-- [ ] 8.2 Play the training games (`r5trn`), extract the dataset, train with the committed config, commit the model, the config and the dataset manifest
-- [ ] 8.3 Run `arena imitation-gate`; if it fails, stop and report (`M1-r5-gate.md`, untracked)
-- [ ] 8.4 Run the single-worker cost pass (`M1-r5-cost.md`, untracked)
-- [ ] 8.5 Run the acceptance (`M1-r5-validation.md`, untracked)
+- [x] 8.1 Freeze the teacher and the data budget in `experiments/r5-imitation.json` from the R3 verdict; run `imitation-play --plan-only` and record the estimate
+- [x] 8.2 Play the training games (`r5trn`), extract the dataset, train with the committed config, commit the model, the config and the dataset manifest
+- [x] 8.3 Run `arena imitation-gate`; if it fails, stop and report (`M1-r5-gate.md`, untracked)
+- [x] 8.4 Run the single-worker cost pass (`M1-r5-cost.md`, untracked)
+- [x] 8.5 Run the acceptance (`M1-r5-validation.md`, untracked)
 
 ## 9. Delivery
 
@@ -60,7 +60,7 @@
 
 ## 10. Verify
 
-- [ ] 10.1 `pnpm test` and `pnpm typecheck` in both repos, `uv run pytest` and `uv run ruff check` in `python/` (the known `play.test.ts` 5 s flake: rerun alone)
-- [ ] 10.2 Extend the requirement coverage script to IMD, IMP and IME (TypeScript and Python tests) and run it clean; `openspec validate imitation-r5 --strict`
+- [x] 10.1 `pnpm test` and `pnpm typecheck` in both repos, `uv run pytest` and `uv run ruff check` in `python/` (the known `play.test.ts` 5 s flake: rerun alone)
+- [x] 10.2 Extend the requirement coverage script to IMD, IMP and IME (TypeScript and Python tests) and run it clean; `openspec validate imitation-r5 --strict`
 - [ ] 10.3 At archive (after `search-bots-r3` and `learned-value-r4` are archived): re-run the conflict check against the canonical specs
-- [ ] 10.4 Commit locally on the two branches (explicit `git add`, never `git add -A`; the fork `.gitignore` local modification is not staged); the user pushes
+- [x] 10.4 Commit locally on the two branches (explicit `git add`, never `git add -A`; the fork `.gitignore` local modification is not staged); the user pushes
