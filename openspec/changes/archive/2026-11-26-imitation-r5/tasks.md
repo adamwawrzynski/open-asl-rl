@@ -56,11 +56,11 @@
 
 ## 9. Delivery
 
-- [ ] 9.1 Only if accepted AND gain over default Heuristic 2 at least 0.05 with the interval above 0: write the failing registry identity test, embed the model, register `imit` (after the search bots, before `heuristic2-v20`); otherwise commit only the model, config and verdict record [IME-005]
+- [ ] 9.1 Only if accepted AND gain over default Heuristic 2 at least 0.05 with the interval above 0: write the failing registry identity test, embed the model, register `imit` (after the search bots, before `heuristic2-v20`); otherwise commit only the model, config and verdict record [IME-005] — NOT DONE, by design: the acceptance verdict is rejected (2026-11-26), nothing is registered
 
 ## 10. Verify
 
 - [x] 10.1 `pnpm test` and `pnpm typecheck` in both repos, `uv run pytest` and `uv run ruff check` in `python/` (the known `play.test.ts` 5 s flake: rerun alone)
 - [x] 10.2 Extend the requirement coverage script to IMD, IMP and IME (TypeScript and Python tests) and run it clean; `openspec validate imitation-r5 --strict`
-- [ ] 10.3 At archive (after `search-bots-r3` and `learned-value-r4` are archived): re-run the conflict check against the canonical specs
+- [ ] 10.3 At archive (after `search-bots-r3` and `learned-value-r4` are archived): re-run the conflict check against the canonical specs — NOT DONE: archived without spec sync as a rejected change, so there is nothing to compare against the canonical specs
 - [x] 10.4 Commit locally on the two branches (explicit `git add`, never `git add -A`; the fork `.gitignore` local modification is not staged); the user pushes
