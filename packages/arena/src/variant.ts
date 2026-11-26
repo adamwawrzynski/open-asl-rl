@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFAULT_GREEDY2_CONFIG,
@@ -6,11 +6,14 @@ import {
   DEFAULT_PARAMS2,
   makeGreedy2Bot,
   makeHeuristic2Bot,
+  loadImitationModel,
   loadValueModel,
+  makeImitationBot,
   makeMcts2Bot,
   type BotRuntime,
   type Greedy2Config,
   type Heuristic2Params,
+  type ImitationModel,
   type Mcts2Config,
   type ValueModel,
 } from '@asl/bots';
@@ -29,6 +32,14 @@ import {
  * relative to the process cwd). The file is read, parsed and passed through the engine's `loadValueModel` whenever the
  * spec is validated or resolved, so a missing or invalid model is refused wherever a bad spec is, before any pool starts.
  * The spec stays text (the path), so workers resolve it for themselves; the bot's parameter hash includes the model hash.
+ *
+ * A fourth kind, `imit` (IMP-004), is the behaviour-cloned student: `imit+<base64url JSON>` with `model` (the path of an imitation
+ * model JSON file, REQUIRED), `temperature` (a number >= 0, default 0) and `base` (Heuristic 2 overrides of its fall-back play). It
+ * has no default configuration, so the bare id `imit` is a spec too, and an invalid one (the model is required). The model file
+ * is read, parsed and passed through the engine's `loadImitationModel` whenever the spec is validated or resolved (like `value`
+ * above), so a missing, unreadable or invalid model is refused wherever a bad spec is, before any pool starts. Every worker
+ * thread resolves the spec for itself and so reads the model file itself (a few MB at most, IMP-005); the model file must therefore
+ * not change while a run is in progress. Its sessions report search statistics like those of the search bots (`searches` 0).
  */
 
 /** Overrides of the Heuristic 2 parameter vector. */
@@ -36,14 +47,14 @@ export type VariantOverrides = Record<string, number | boolean>;
 /** Overrides of the default parameter vector (`heuristic2`) or of the default configuration (the search kinds): any JSON object, validated by kind. */
 export type VariantConfig = Record<string, unknown>;
 
-export type VariantKind = 'heuristic2' | 'greedy2' | 'mcts2';
-const KINDS: readonly VariantKind[] = ['heuristic2', 'greedy2', 'mcts2'];
-/** The kinds that have no registry entry, so that their bare id names the default configuration. */
-const SEARCH_KINDS: readonly VariantKind[] = ['greedy2', 'mcts2'];
+export type VariantKind = 'heuristic2' | 'greedy2' | 'mcts2' | 'imit';
+const KINDS: readonly VariantKind[] = ['heuristic2', 'greedy2', 'mcts2', 'imit'];
+/** The kinds that have no registry entry, so that their bare id is a spec (the default configuration; for `imit` an invalid one) and whose sessions report search statistics. */
+const SEARCH_KINDS: readonly VariantKind[] = ['greedy2', 'mcts2', 'imit'];
 const SEPARATOR = '+';
 const BASE64URL = /^[A-Za-z0-9_-]*$/;
 
-/** True for a spec of a kind with a search bot: `greedy2`, `mcts2`, or either followed by `+<payload>` (right or wrong). */
+/** True for a spec of a kind whose bot reports search statistics: `greedy2`, `mcts2`, `imit`, or any of them followed by `+<payload>` (right or wrong). */
 export function isSearchSpec(spec: string): boolean {
   return SEARCH_KINDS.some((kind) => spec === kind || spec.startsWith(kind + SEPARATOR));
 }
@@ -111,15 +122,33 @@ function configProblems(kind: 'greedy2' | 'mcts2', config: Record<string, unknow
 const VALUE_KEY = 'value';
 
 /**
- * The model a `value` path names, or the reason it cannot be loaded. The message names the key and the path; the cause
- * (file system error, JSON syntax error, or the loader's own message, which names the first offending field) follows it.
+ * The model a path under `key` names (`value` of `mcts2`, `model` of `imit`), or the reason it cannot be loaded. The message names
+ * the key and the path; the cause (file system error, JSON syntax error, or the loader's own message, which names the first
+ * offending field) follows it.
  */
-function loadModel(path: unknown): { model: ValueModel } | { problem: string } {
-  if (typeof path !== 'string' || path.length === 0) return { problem: `configuration key "${VALUE_KEY}" must be the path of a model file (a non-empty string), got ${typeof path === 'string' ? 'an empty string' : typeName(path)}` };
-  const where = `configuration key "${VALUE_KEY}" (model file "${path}")`;
+function loadModelFile<T>(key: string, path: unknown, load: (json: unknown) => T): { model: T } | { problem: string } {
+  if (typeof path !== 'string' || path.length === 0) return { problem: `configuration key "${key}" must be the path of a model file (a non-empty string), got ${typeof path === 'string' ? 'an empty string' : typeName(path)}` };
+  const where = `configuration key "${key}" (model file "${path}")`;
+  const full = resolve(path);
+  const cacheKey = `${key}\u0000${full}`;
+  // Per-process cache (IME-003): a spec is resolved for every game, and the model is up to 200000 weights of JSON; loading it in every game would charge the
+  // load to the cost of the bot. An entry is served only while the file's mtime AND size are those it was loaded under; any other state (changed, missing) loads afresh.
+  let stamp: { mtimeMs: number; size: number } | null = null;
+  try {
+    const st = statSync(full);
+    stamp = { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    modelCache.delete(cacheKey);
+  }
+  const cached = modelCache.get(cacheKey);
+  if (stamp !== null && cached !== undefined && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
+    cacheStats.hits++;
+    return { model: cached.model as T };
+  }
+  const started = performance.now();
   let text: string;
   try {
-    text = readFileSync(resolve(path), 'utf8');
+    text = readFileSync(full, 'utf8');
   } catch (e) {
     return { problem: `${where}: cannot read the file: ${e instanceof Error ? e.message : String(e)}` };
   }
@@ -127,13 +156,38 @@ function loadModel(path: unknown): { model: ValueModel } | { problem: string } {
   try {
     json = JSON.parse(text);
   } catch (e) {
+    modelCache.delete(cacheKey);
     return { problem: `${where}: the file is not JSON: ${e instanceof Error ? e.message : String(e)}` };
   }
   try {
-    return { model: loadValueModel(json) };
+    const model = load(json);
+    const ms = performance.now() - started;
+    cacheStats.loads++;
+    cacheStats.loadMs += ms;
+    cacheStats.lastLoad = { key, path: full, ms };
+    if (stamp !== null) modelCache.set(cacheKey, { ...stamp, model });
+    return { model };
   } catch (e) {
+    modelCache.delete(cacheKey);
     return { problem: `${where}: ${e instanceof Error ? e.message : String(e)}` };
   }
+}
+
+const modelCache = new Map<string, { mtimeMs: number; size: number; model: unknown }>();
+const cacheStats = { loads: 0, hits: 0, loadMs: 0, lastLoad: null as { key: string; path: string; ms: number } | null };
+
+/** The real loads (read, parse, validate) and cache hits of model files in this process, the milliseconds the loads took, and the last load. */
+export function modelCacheStats(): { loads: number; hits: number; loadMs: number; lastLoad: { key: string; path: string; ms: number } | null } {
+  return { ...cacheStats, lastLoad: cacheStats.lastLoad === null ? null : { ...cacheStats.lastLoad } };
+}
+
+/** Empties the model cache and its counters (tests). */
+export function clearModelCache(): void {
+  modelCache.clear();
+  cacheStats.loads = 0;
+  cacheStats.hits = 0;
+  cacheStats.loadMs = 0;
+  cacheStats.lastLoad = null;
 }
 
 /**
@@ -153,7 +207,7 @@ function buildSearchBot(kind: 'greedy2' | 'mcts2', config: Record<string, unknow
   // The model file: read only for `mcts2` (greedy2 has no `value`, reported above as an unknown key) and only when present.
   let model: ValueModel | undefined;
   if (kind === 'mcts2' && Object.hasOwn(config, VALUE_KEY)) {
-    const loaded = loadModel(config[VALUE_KEY]);
+    const loaded = loadModelFile(VALUE_KEY, config[VALUE_KEY], loadValueModel);
     if ('problem' in loaded) problems.push(loaded.problem);
     else model = loaded.model;
   }
@@ -167,9 +221,49 @@ function buildSearchBot(kind: 'greedy2' | 'mcts2', config: Record<string, unknow
   }
 }
 
+/** The keys of an `imit` spec (IMP-004). */
+const IMIT_KEYS: readonly string[] = ['model', 'temperature', 'base'];
+const IMIT_MODEL_KEY = 'model';
+
+/**
+ * The `imit` bot built with `config`, or the reasons it cannot be: unknown keys (every one named), the required `model` path (read
+ * and loaded here, so a bad file is refused now), the type of `temperature` and the Heuristic 2 vector `base` (every offending key);
+ * only when those are clean, the factory's own validation (the range of the temperature), which reports the first problem.
+ */
+function buildImitationBot(config: Record<string, unknown>): { bot: BotRuntime } | { problems: string[] } {
+  const problems: string[] = [];
+  for (const key of Object.keys(config)) {
+    if (!IMIT_KEYS.includes(key)) problems.push(`unknown configuration key "${key}" (known: ${IMIT_KEYS.join(', ')})`);
+  }
+  let model: ImitationModel | undefined;
+  if (!Object.hasOwn(config, IMIT_MODEL_KEY)) problems.push(`configuration key "${IMIT_MODEL_KEY}" is required: the path of an imitation model file`);
+  else {
+    const loaded = loadModelFile(IMIT_MODEL_KEY, config[IMIT_MODEL_KEY], loadImitationModel);
+    if ('problem' in loaded) problems.push(loaded.problem);
+    else model = loaded.model;
+  }
+  if (Object.hasOwn(config, 'temperature') && (typeof config.temperature !== 'number' || !Number.isFinite(config.temperature) || config.temperature < 0)) {
+    problems.push(`configuration key "temperature" must be a finite number >= 0, got ${typeof config.temperature === 'number' ? String(config.temperature) : typeName(config.temperature)}`);
+  }
+  if (Object.hasOwn(config, 'base')) {
+    if (isPlainObject(config.base)) problems.push(...parameterProblems(config.base).map((p) => `base: ${p}`));
+    else problems.push(`configuration key "base" must be an object of Heuristic 2 parameters, got ${typeName(config.base)}`);
+  }
+  if (problems.length > 0 || model === undefined) return { problems };
+  try {
+    return { bot: makeImitationBot({ model, ...(config.temperature !== undefined ? { temperature: config.temperature as number } : {}), ...(config.base !== undefined ? { base: config.base as Partial<Heuristic2Params> } : {}) }) };
+  } catch (e) {
+    return { problems: [e instanceof Error ? e.message : String(e)] };
+  }
+}
+
 /** The problems of `overrides` for a bot of kind `base` as messages that name the offending keys (empty = valid). */
 export function validateOverrides(base: string, overrides: Record<string, unknown>): string[] {
   if (base === 'heuristic2') return parameterProblems(overrides);
+  if (base === 'imit') {
+    const built = buildImitationBot(overrides);
+    return 'problems' in built ? built.problems : [];
+  }
   if (base === 'greedy2' || base === 'mcts2') {
     const built = buildSearchBot(base, overrides);
     return 'problems' in built ? built.problems : [];
@@ -238,7 +332,7 @@ export function resolveVariant(spec: string): BotRuntime {
     if (problems.length > 0) throw new Error(`invalid variant overrides: ${problems.join('; ')}`);
     return makeHeuristic2Bot(overrides as Partial<Heuristic2Params>);
   }
-  const built = buildSearchBot(kind, overrides);
+  const built = kind === 'imit' ? buildImitationBot(overrides) : buildSearchBot(kind, overrides);
   if ('problems' in built) throw new Error(`invalid variant overrides: ${built.problems.join('; ')}`);
   return built.bot;
 }

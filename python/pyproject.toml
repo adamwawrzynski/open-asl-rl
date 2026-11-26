@@ -1,0 +1,32 @@
+[project]
+name = "asl-rl"
+version = "0.1.0"
+description = "Open-ASL RL repo: Python trainer and dataset reader for behaviour cloning (R5)"
+readme = "README.md"
+# Design D3 says >=3.12. The lock was resolved offline (no download allowed) and uv then needs the cp312 wheel metadata of torch, which is not
+# in the cache; with >=3.13 (the installed 3.13.7) the cached cp313 wheel is enough. Widen it when the lock is next refreshed online.
+requires-python = ">=3.13"
+dependencies = [
+    "numpy>=2.0",
+    "torch==2.13.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+# An application, not an installable package: asl_rl is imported from the python/ directory (pytest `pythonpath`, `python -m` from here).
+package = false
+# The lock covers the Mac only: a universal lock needs the CUDA wheel metadata of torch (cuda-toolkit, nvidia-*), which is not cached offline.
+# The GPU box needs a lock refreshed online (drop this line, `uv lock`).
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 140

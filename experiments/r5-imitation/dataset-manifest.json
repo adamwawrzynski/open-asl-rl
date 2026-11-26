@@ -1,0 +1,537 @@
+{
+  "schema": 1,
+  "featureSchema": 1,
+  "actionTypes": [
+    "other",
+    "acq.choose",
+    "advance",
+    "cc.arranged",
+    "cc.chooseHex",
+    "cc.declare",
+    "concede",
+    "defFire",
+    "defFire.ordnance",
+    "defFire.pf",
+    "defMotion",
+    "defMotion.done",
+    "defMotion.turn",
+    "defMotion.turret",
+    "defPass",
+    "defRofDecline",
+    "defSmoke",
+    "endPhase",
+    "fire",
+    "fire.ordnance",
+    "fire.pf",
+    "gun.changeCa",
+    "move.cancel",
+    "move.drop",
+    "move.end",
+    "move.exit",
+    "move.manhandle",
+    "move.placeDc",
+    "move.recover",
+    "move.smoke",
+    "move.start",
+    "move.step",
+    "move.stopUnits",
+    "rally.dmKeep",
+    "rally.dmRemove",
+    "rally.rally",
+    "rally.rallyAll",
+    "rally.recover",
+    "rally.repair",
+    "rally.selfRally",
+    "rally.transfer",
+    "reactionFire",
+    "rout",
+    "rout.stay",
+    "rout.step",
+    "rout.stop",
+    "setup.deploy",
+    "setup.offboard",
+    "setup.place",
+    "ssr.oba",
+    "stack.leaderOn",
+    "sw.destroy",
+    "vehicle.face",
+    "vehicle.repair",
+    "vmove.bff",
+    "vmove.bffMg",
+    "vmove.ce",
+    "vmove.delay",
+    "vmove.end",
+    "vmove.smoke",
+    "vmove.start",
+    "vmove.stop",
+    "vmove.turn",
+    "vmove.turret",
+    "vmove.wreck"
+  ],
+  "contextFeatureNames": [
+    "P",
+    "M",
+    "A",
+    "pAtt",
+    "lAtt",
+    "aAtt",
+    "pDef",
+    "lDef",
+    "aDef",
+    "turnFrac",
+    "seShareAtt",
+    "scn:sk-s7",
+    "scn:sk-s8",
+    "scn:sk-s19",
+    "scn:sk-s28",
+    "scn:sk-s29",
+    "scn:sk-s31",
+    "scn:sk-s33",
+    "scn:lma-6",
+    "scn:lma-7",
+    "scn:lma-8",
+    "scn:lma-9",
+    "scn:lma-10",
+    "scn:demo-crossroads",
+    "scn:demo-armor",
+    "sideIsScenarioAttacker",
+    "phase:RPh",
+    "phase:PFPh",
+    "phase:MPh",
+    "phase:DFPh",
+    "phase:AFPh",
+    "phase:RtPh",
+    "phase:APh",
+    "phase:CCPh",
+    "phase:setup",
+    "phase:other",
+    "kind:acqChoice",
+    "kind:ccArrange",
+    "kind:ccDeclare",
+    "kind:ccHex",
+    "kind:firstFire",
+    "kind:motionFacing",
+    "kind:offboardSetup",
+    "kind:phase",
+    "kind:rofResidual",
+    "kind:setup",
+    "kind:other"
+  ],
+  "candidateFeatureNames": [
+    "nUnits",
+    "nSupportWeapons",
+    "isEndPhase",
+    "hasTargetHex",
+    "targetObjDist",
+    "unitObjDist",
+    "progress",
+    "enemyOnTarget",
+    "firepower",
+    "range",
+    "unknownPiece"
+  ],
+  "scenarios": [
+    "sk-s7",
+    "sk-s8",
+    "sk-s19",
+    "sk-s28",
+    "sk-s29",
+    "sk-s31",
+    "sk-s33",
+    "lma-6",
+    "lma-7",
+    "lma-8",
+    "lma-9",
+    "lma-10",
+    "demo-crossroads",
+    "demo-armor"
+  ],
+  "counts": {
+    "samples": 96468,
+    "candidates": 2159864,
+    "perSplit": {
+      "train": {
+        "samples": 75330,
+        "candidates": 1723325
+      },
+      "validation": {
+        "samples": 10097,
+        "candidates": 204346
+      },
+      "test": {
+        "samples": 11041,
+        "candidates": 232193
+      }
+    },
+    "perScenario": {
+      "sk-s7": {
+        "samples": 5301,
+        "candidates": 59493
+      },
+      "sk-s8": {
+        "samples": 6997,
+        "candidates": 65230
+      },
+      "sk-s19": {
+        "samples": 5495,
+        "candidates": 49371
+      },
+      "sk-s28": {
+        "samples": 19893,
+        "candidates": 787581
+      },
+      "sk-s29": {
+        "samples": 6458,
+        "candidates": 99566
+      },
+      "sk-s31": {
+        "samples": 4051,
+        "candidates": 66185
+      },
+      "sk-s33": {
+        "samples": 4876,
+        "candidates": 62973
+      },
+      "lma-6": {
+        "samples": 6872,
+        "candidates": 110694
+      },
+      "lma-7": {
+        "samples": 4411,
+        "candidates": 55925
+      },
+      "lma-8": {
+        "samples": 12012,
+        "candidates": 268246
+      },
+      "lma-9": {
+        "samples": 7174,
+        "candidates": 140231
+      },
+      "lma-10": {
+        "samples": 5833,
+        "candidates": 147099
+      },
+      "demo-crossroads": {
+        "samples": 2940,
+        "candidates": 24765
+      },
+      "demo-armor": {
+        "samples": 4155,
+        "candidates": 222505
+      }
+    },
+    "perSplitScenario": {
+      "train": {
+        "sk-s7": {
+          "samples": 4168,
+          "candidates": 47255
+        },
+        "sk-s8": {
+          "samples": 4959,
+          "candidates": 45966
+        },
+        "sk-s19": {
+          "samples": 3821,
+          "candidates": 34751
+        },
+        "sk-s28": {
+          "samples": 15944,
+          "candidates": 635841
+        },
+        "sk-s29": {
+          "samples": 5093,
+          "candidates": 79908
+        },
+        "sk-s31": {
+          "samples": 3211,
+          "candidates": 52872
+        },
+        "sk-s33": {
+          "samples": 3901,
+          "candidates": 50844
+        },
+        "lma-6": {
+          "samples": 5445,
+          "candidates": 88871
+        },
+        "lma-7": {
+          "samples": 3931,
+          "candidates": 50397
+        },
+        "lma-8": {
+          "samples": 9675,
+          "candidates": 215406
+        },
+        "lma-9": {
+          "samples": 5114,
+          "candidates": 99912
+        },
+        "lma-10": {
+          "samples": 4036,
+          "candidates": 101234
+        },
+        "demo-crossroads": {
+          "samples": 2308,
+          "candidates": 19458
+        },
+        "demo-armor": {
+          "samples": 3724,
+          "candidates": 200610
+        }
+      },
+      "validation": {
+        "sk-s7": {
+          "samples": 574,
+          "candidates": 6233
+        },
+        "sk-s8": {
+          "samples": 1267,
+          "candidates": 12302
+        },
+        "sk-s19": {
+          "samples": 592,
+          "candidates": 5232
+        },
+        "sk-s28": {
+          "samples": 1888,
+          "candidates": 75523
+        },
+        "sk-s29": {
+          "samples": 673,
+          "candidates": 9426
+        },
+        "sk-s31": {
+          "samples": 392,
+          "candidates": 6516
+        },
+        "sk-s33": {
+          "samples": 500,
+          "candidates": 6183
+        },
+        "lma-6": {
+          "samples": 728,
+          "candidates": 10562
+        },
+        "lma-7": {
+          "samples": 0,
+          "candidates": 0
+        },
+        "lma-8": {
+          "samples": 1204,
+          "candidates": 26812
+        },
+        "lma-9": {
+          "samples": 1383,
+          "candidates": 28867
+        },
+        "lma-10": {
+          "samples": 589,
+          "candidates": 14070
+        },
+        "demo-crossroads": {
+          "samples": 307,
+          "candidates": 2620
+        },
+        "demo-armor": {
+          "samples": 0,
+          "candidates": 0
+        }
+      },
+      "test": {
+        "sk-s7": {
+          "samples": 559,
+          "candidates": 6005
+        },
+        "sk-s8": {
+          "samples": 771,
+          "candidates": 6962
+        },
+        "sk-s19": {
+          "samples": 1082,
+          "candidates": 9388
+        },
+        "sk-s28": {
+          "samples": 2061,
+          "candidates": 76217
+        },
+        "sk-s29": {
+          "samples": 692,
+          "candidates": 10232
+        },
+        "sk-s31": {
+          "samples": 448,
+          "candidates": 6797
+        },
+        "sk-s33": {
+          "samples": 475,
+          "candidates": 5946
+        },
+        "lma-6": {
+          "samples": 699,
+          "candidates": 11261
+        },
+        "lma-7": {
+          "samples": 480,
+          "candidates": 5528
+        },
+        "lma-8": {
+          "samples": 1133,
+          "candidates": 26028
+        },
+        "lma-9": {
+          "samples": 677,
+          "candidates": 11452
+        },
+        "lma-10": {
+          "samples": 1208,
+          "candidates": 31795
+        },
+        "demo-crossroads": {
+          "samples": 325,
+          "candidates": 2687
+        },
+        "demo-armor": {
+          "samples": 431,
+          "candidates": 21895
+        }
+      }
+    }
+  },
+  "shards": [
+    {
+      "file": "shard-0000.bin",
+      "samples": 20000,
+      "bytes": 40235662,
+      "sha256": "09f8c05f6351dbf952950708751a10a51538d49110b994b731a2d83215411f78"
+    },
+    {
+      "file": "shard-0001.bin",
+      "samples": 20000,
+      "bytes": 20093918,
+      "sha256": "a3e9c43e2cc691f4fa76959567c42393238f4ee03269f1184bca388b84cd7a01"
+    },
+    {
+      "file": "shard-0002.bin",
+      "samples": 20000,
+      "bytes": 15643234,
+      "sha256": "d3db7de82d1706654c8707dc785a7ae0696235bef28b11b74c29af6b68e96f85"
+    },
+    {
+      "file": "shard-0003.bin",
+      "samples": 20000,
+      "bytes": 17281524,
+      "sha256": "2039dbaf93da26247fb269175d05cca1802cd84d9677f8173f540ddd8ee18995"
+    },
+    {
+      "file": "shard-0004.bin",
+      "samples": 16468,
+      "bytes": 25489474,
+      "sha256": "e57ad3813fdb07c4f30d79bd85b206135fa5d6514039f54a58db5f8ae9d6d724"
+    }
+  ],
+  "teacher": {
+    "id": "mcts2",
+    "paramsHash": "ddbffe80797bb7831780c906b99a7b9c8a7d06167e1c247ce11d5604da260d89"
+  },
+  "teacherSeen": [
+    {
+      "id": "mcts2",
+      "paramsHash": "ddbffe80797bb7831780c906b99a7b9c8a7d06167e1c247ce11d5604da260d89",
+      "games": 560
+    }
+  ],
+  "seedPrefixes": [
+    "r5trn"
+  ],
+  "splitRule": {
+    "text": "fnv1a32(scenario + '|' + baseSeed) % 10: 0 is test, 1 is validation, 2..9 is train (both mirrors of a seed and every turn of a game share a cluster)",
+    "hash": "fnv1a32 (FNV-1a, 32 bit, over the UTF-8 bytes)",
+    "modulus": 10,
+    "mapping": {
+      "test": [
+        0
+      ],
+      "validation": [
+        1
+      ],
+      "train": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    "splitByte": {
+      "train": 0,
+      "validation": 1,
+      "test": 2
+    }
+  },
+  "engineCommit": "afb82c606342f08b3571379d50d50d0277d4b0c8",
+  "metaLayout": {
+    "type": "uint32le",
+    "fields": {
+      "scenario": {
+        "shift": 0,
+        "bits": 8
+      },
+      "seat": {
+        "shift": 8,
+        "bits": 1
+      },
+      "mirror": {
+        "shift": 9,
+        "bits": 1
+      },
+      "turn": {
+        "shift": 16,
+        "bits": 8
+      }
+    },
+    "notes": {
+      "scenario": "index of the scenario id in the manifest `scenarios` list (the order of SEARCH_SCENARIOS)",
+      "seat": "1 when the acting side is the scenario attacker (the sideIsScenarioAttacker context flag), else 0",
+      "mirror": "1 for the mirrored variant of the game",
+      "turn": "game turn of the decision"
+    },
+    "reserved": "bits 10..15 and 24..31 are zero"
+  },
+  "sampleLayout": {
+    "byteOrder": "little-endian",
+    "record": [
+      "n: uint32 (candidate count)",
+      "context: float32 x contextFeatureNames.length",
+      "n x candidate: typeIndex uint16, then numeric float32 x candidateFeatureNames.length",
+      "chosen: uint32 (index into the n candidates)",
+      "meta: uint32 (see metaLayout)",
+      "split: uint8 (0 train, 1 validation, 2 test)"
+    ],
+    "sampleBytes": "13 + 4 * contextFeatureNames.length + n * (2 + 4 * candidateFeatureNames.length)"
+  },
+  "source": {
+    "extractions": 1,
+    "games": 560,
+    "used": 560,
+    "samples": 96468,
+    "forced": 11870,
+    "excluded": {},
+    "sources": [
+      {
+        "tool": "arena imitation-extract",
+        "teacherSpec": "mcts2+eyJzaW1zIjoxNn0",
+        "playRun": "20261126-094925-9d9b",
+        "files": [
+          {
+            "name": "games-0001.jsonl.gz",
+            "sha256": "e69dedce0830e174d11c8ca0b624bf5062ed942a961c781a55819d5b6fb0a62b"
+          }
+        ]
+      }
+    ]
+  }
+}

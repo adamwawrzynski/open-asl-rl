@@ -69,17 +69,17 @@ const f2 = (x: number): string => {
   const v = Number(x.toFixed(2));
   return (v === 0 ? 0 : v).toFixed(2);
 };
-const bit = (b: boolean): number => (b ? 1 : 0);
-const idOf = (g: SearchGame): string => `${g.scenario}|${g.seed}|${g.mirror ? 'mirror' : 'plain'}`;
-const seedNumber = (seed: string): number => {
+export const bit = (b: boolean): number => (b ? 1 : 0);
+export const idOf = (g: SearchGame): string => `${g.scenario}|${g.seed}|${g.mirror ? 'mirror' : 'plain'}`;
+export const seedNumber = (seed: string): number => {
   const m = /-(\d+)$/.exec(seed);
   return m === null ? Number.POSITIVE_INFINITY : Number(m[1]);
 };
 
-type Matched = { first: SearchGame; second: SearchGame };
+export type Matched = { first: SearchGame; second: SearchGame };
 
 /** The matched games of two arms: for each game of the first the game of the second with the same (scenario, seed, mirror). */
-function match(first: readonly SearchGame[], second: readonly SearchGame[], name: string): Matched[] {
+export function match(first: readonly SearchGame[], second: readonly SearchGame[], name: string): Matched[] {
   const byId = new Map(second.map((g) => [idOf(g), g]));
   if (byId.size !== second.length || new Set(first.map(idOf)).size !== first.length) throw new Error(`${name}: a (scenario, seed, mirror) appears twice in an arm`);
   if (first.length !== second.length) throw new Error(`${name}: the two arms' games differ (${first.length} against ${second.length}); every game needs its pair`);
@@ -91,7 +91,7 @@ function match(first: readonly SearchGame[], second: readonly SearchGame[], name
 }
 
 /** The `[first, second]` results of the matched games grouped by cluster (scenario, seed): both mirrors of a seed are one cluster. */
-function clustersOf(matched: readonly Matched[]): Pair[][] {
+export function clustersOf(matched: readonly Matched[]): Pair[][] {
   const by = new Map<string, Pair[]>();
   for (const m of matched) {
     const key = `${m.first.scenario}\u0000${m.first.seed}`;
