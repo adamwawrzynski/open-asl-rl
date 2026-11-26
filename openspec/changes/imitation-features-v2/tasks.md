@@ -13,7 +13,7 @@
 
 ## 3. Model, bot and trainer by schema
 
-- [ ] 3.1 Write failing tests (`IMF-002`): the R5 student plays 20 recorded decisions with the same actions; mismatch of schema and sizes refused; the arena spec string and `describe()` carry the schema
+- [ ] 3.1 Write failing tests (`IMF-002`): the R5 student plays 20 recorded decisions with the same actions; mismatch of schema and sizes refused; `describe()` carries the schema (the arena spec string names the model file only)
 - [ ] 3.2 Implement the model loader accepting schemas 1 and 2, the bot dispatching on `model.featureSchema`, and the acceptance seed prefix as a configuration value (`r5bacc-` a fourth family accepted only by the acceptance command and rejected by the others; the guard rejects `r5acc-`, `r5trn-`, `r5cost` and earlier prefixes there)
 - [ ] 3.3 Python: failing tests then the trainer reading its input sizes from the manifest and writing the schema into the model; the parity fixture and parity test for a schema 2 model (1e-4); the gate refuses a schema mismatch between model and dataset
 

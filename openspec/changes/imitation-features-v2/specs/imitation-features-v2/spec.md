@@ -66,7 +66,7 @@ A model (IMP-002 of the archived R5 change) SHALL carry its `featureSchema` (1 o
 feature names equal "the code's": they SHALL equal those of the schema the model names (schema 1: `FEATURE_SCHEMA` and the schema 1 lists; schema 2: `FEATURE_SCHEMA_V2` and the
 schema 2 lists), and the loader SHALL accept both schemas and refuse any other value and any input size that does not match the name lists of the model's schema. The forward pass SHALL be unchanged (the sizes come from the model). The `imit` bot SHALL featurise
 with the schema of the model it holds (a schema 1 model with `contextFeatures` / `candidateFeatures`, a schema 2 model with the schema 2 functions), so the rejected R5 student
-plays exactly as before (same actions on the same views). The arena spec string and `describe()` of `imit` SHALL include the schema. The Python trainer SHALL read its
+plays exactly as before (same actions on the same views). `describe()` of `imit` SHALL include the schema (its `params` and so its hash); the arena spec string keeps naming the model file only (as in R5) and the schema is read from that file, so the run records carry it through `describe()`. The Python trainer SHALL read its
 input sizes from the dataset manifest (no schema 1 constant), write the schema into the model, and a TypeScript / Python parity fixture SHALL exist for a schema 2
 model with logits equal to within 1e-4 absolute, as for schema 1 (IMP-003). A model of one schema and a dataset of the other SHALL be refused by the gate.
 
