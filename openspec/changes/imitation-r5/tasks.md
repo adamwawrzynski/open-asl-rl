@@ -35,8 +35,8 @@
 
 ## 6. Data play, gate and cost tooling
 
-- [ ] 6.1 Write failing tests for the teacher resolution (accepted R3 verdict gives `mcts2` at P, otherwise the best Heuristic 2 variant, with `source`) and for the data-play refusals (no teacher, over budget, wrong prefix) and resume [IME-001]
-- [ ] 6.2 Implement `arena imitation-play` (`--plan-only`, resumable `--out`, `--record actions`) and the extract-and-write command `arena imitation-extract`
+- [x] 6.1 Write failing tests for the teacher resolution (accepted R3 verdict gives `mcts2` at P, otherwise the best Heuristic 2 variant, with `source`) and for the data-play refusals (no teacher, over budget, wrong prefix) and resume [IME-001]
+- [x] 6.2 Implement `arena imitation-play` (`--plan-only`, resumable `--out`, `--record actions`) and the extract-and-write command `arena imitation-extract`
 - [ ] 6.3 Write failing tests for the gate arithmetic (baselines on synthetic decisions, pass, not better than a baseline, top-3 too low, dataset hash mismatch); implement `arena imitation-gate` and its report [IME-002]
 - [ ] 6.4 Write failing tests for the cost report (same positions for every arm, load recorded); implement `arena imitation-cost` and the fork's per-decision timer [IME-003, IMP-005]
 
