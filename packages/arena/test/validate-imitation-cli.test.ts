@@ -146,6 +146,8 @@ describe('IME-004 arena validate --mode imitation: bad invocations (exit 2, befo
     const w = make();
     for (const args of [
       ['validate', '--mode', 'value', '--phase', 'select', '--seed-prefix', 'r5acc', '--out', OUT(), '--config', w.configPath, '--r3-config', w.r3Path],
+      ['validate', '--mode', 'search', '--seed-prefix', 'r5acc', '--out', OUT(), '--config', w.r3Path],
+      ['imitation-cost', '--config', w.configPath, '--model', w.modelFile, '--out', OUT(), '--seed-prefix', 'r5acc', '--no-decision-samples'],
       ['imitation-play', '--config', w.configPath, '--out', OUT(), '--seed-prefix', 'r5acc', '--r3-config', w.r3Path],
     ]) {
       const c = io();

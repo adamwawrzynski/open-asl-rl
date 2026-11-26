@@ -198,7 +198,7 @@ export function renderImitationReport(v: ImitationValidationFile): string {
   out.push('## Integrity (PC6)');
   out.push('');
   const i = v.integrity.student;
-  out.push(`Student arm, over its ${v.student.games.planned} unique games: ${i.engineRejections} action(s) rejected by the engine (\`dispatchErrors\`), ${i.fallbacks} fall-back decision(s) to Heuristic 2 (\`searchStats.fallbacks\`), ${i.swallowedErrors} swallowed error(s) (\`searchStats.swallowedErrors\` and the engine's \`outcomeThrows\`; a scorer failure is counted here and not as a fall-back), ${v.student.games.failed} failed game(s), ${v.student.games.capped} capped game(s). Swallowed errors in the games of the other arms (informational): ${v.integrity.comparatorSwallowedErrors}.`);
+  out.push(`Student arm, over its ${v.student.games.planned} unique games: ${i.engineRejections} action(s) rejected by the engine (\`dispatchErrors\`), ${i.fallbacks} fall-back decision(s) to Heuristic 2 (\`searchStats.fallbacks\`), ${i.swallowedErrors} swallowed error(s) (\`searchStats.swallowedErrors\` and the engine's \`outcomeThrows\`; a scorer failure is counted here and not as a fall-back), ${v.student.games.failed} failed game(s), ${v.student.games.capped} capped game(s). Swallowed errors in the games of the other arms (informational): ${v.integrity.comparatorSwallowedErrors}. The engine diagnostics (\`dispatchErrors\`, \`outcomeThrows\`) are counted per game, not per seat: a rejection by the Heuristic 2 opponent inside a student game is charged to the student (the conservative reading, as in the value validation).`);
   out.push('');
   out.push(...failureSection(v));
   out.push(...protocolSection(v));

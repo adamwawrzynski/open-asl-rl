@@ -395,6 +395,106 @@ describe('IME-004 the run with a fake runner', () => {
   });
 });
 
+describe('IME-004 the guards and the cost through the run: PASS, DEF and ATT are told apart', () => {
+  const GUARD_SEEDS = { att: 2, pass: 10, def: 10 };
+  const costly = (g: Game): Play | undefined => (isStudentGame(g) && !(isStudentSpec(g.attacker) && g.defender === 'heuristic2') ? { ms: 50_000 } : undefined);
+
+  it('[IME-004] a student worse on PASS only: the PASS and DEF rows carry the right win rates (the defender wins are the defender seat\'s), PC4 fails and PC5 passes', async () => {
+    const w = make();
+    const file = await runImitationValidation(optionsOf(w, { seeds: GUARD_SEEDS }), depsOf(stubPool(script({ ...SAME, studentPass: 0.5 }))));
+    const row = (id: string) => file.arms.find((a) => `${a.group}.${a.arm}` === id)!;
+    expect(row('pass.student').winRate).toBeCloseTo(0.5, 0);
+    expect(row('pass.student').winRate).toBeLessThan(row('pass.h2').winRate - 0.15);
+    expect(row('def.student').winRate).toBeCloseTo(row('def.h2').winRate, 12);
+    expect(file.decision.pc4.verdict).toBe('fail');
+    expect(file.decision.pc4.diff).toBeCloseTo(row('pass.student').winRate - row('pass.h2').winRate, 12);
+    expect(file.decision.pc5.verdict).toBe('pass');
+    expect(file.outcome).toBe('rejected');
+  });
+
+  it('[IME-004] a student worse as a defender only: def.student wins are counted for the DEFENDER (0.6 of the games, not the attacker\'s 0.4), PC5 fails and PC4 passes', async () => {
+    const w = make();
+    const file = await runImitationValidation(optionsOf(w, { seeds: GUARD_SEEDS }), depsOf(stubPool(script({ ...SAME, studentDef: 0.45 }))));
+    const row = (id: string) => file.arms.find((a) => `${a.group}.${a.arm}` === id)!;
+    expect(row('def.student').winRate).toBeCloseTo(0.45, 0);
+    expect(row('def.student').winRate).toBeGreaterThan(0.3);
+    expect(row('def.h2').winRate).toBeCloseTo(0.7, 0);
+    expect(file.decision.pc5.verdict).toBe('fail');
+    expect(file.decision.pc5.diff).toBeCloseTo(row('def.student').winRate - row('def.h2').winRate, 12);
+    expect(file.decision.pc4.verdict).toBe('pass');
+    expect(file.outcome).toBe('rejected');
+  });
+
+  it('[IME-004] PC3 uses the ATT games only: student PASS and DEF games that are 100 times dearer (and more numerous) do not change the median', async () => {
+    const w = make();
+    const file = await runImitationValidation(optionsOf(w, { seeds: GUARD_SEEDS }), depsOf(stubPool(script(SAME, costly))));
+    expect(file.decision.pc3.studentMedian).toBe(0.5);
+    expect(file.decision.pc3.verdict).toBe('pass');
+    expect(file.studentOverH2).toBeCloseTo(0.5, 12);
+    expect(file.studentOverTeacher).toBeCloseTo(0.0125, 12);
+    expect(file.outcome).toBe('accepted');
+  });
+});
+
+describe('IME-003 the acceptance ratios for the cost cross-check', () => {
+  it('[IME-003] validation.json carries studentOverTeacher and studentOverH2 (the ATT medians, the keys the cost command reads)', async () => {
+    const w = make();
+    const file = await runImitationValidation(optionsOf(w), depsOf(stubPool(script(SAME))));
+    expect(file.studentOverTeacher).toBeCloseTo(0.5 / 40, 12);
+    expect(file.studentOverH2).toBeCloseTo(0.5, 12);
+    const onDisk = JSON.parse(readFileSync(validationPath(), 'utf8')) as Record<string, unknown>;
+    expect(onDisk['studentOverTeacher']).toBeCloseTo(0.0125, 12);
+    expect(onDisk['studentOverH2']).toBeCloseTo(0.5, 12);
+  });
+
+  it('[IME-003] the ratios are null when a median is unknown or zero', async () => {
+    const w = make();
+    const file = await runImitationValidation(optionsOf(w), depsOf(stubPool(script(SAME, (g) => (g.attacker === TEACHER.spec ? { fail: 'error' } : undefined)))));
+    expect(file.studentOverTeacher).toBeNull();
+    expect(file.studentOverH2).toBeCloseTo(0.5, 12);
+  });
+});
+
+describe('IME-006 the report cells', () => {
+  it('[IME-006] the arms table, the checks table, the leaderboards and the delivery line carry the numbers of validation.json in their cells', async () => {
+    const w = make();
+    const file = await runImitationValidation(optionsOf(w, { seeds: { att: 10, pass: 3, def: 3 } }), depsOf(stubPool(script({ ...SAME, studentPass: 0.5 }))));
+    const text = readFileSync(reportPath(), 'utf8');
+    const lines = text.split('\n');
+    const rowOf = (...needles: string[]): string[] => {
+      const l = lines.find((x) => x.startsWith('|') && needles.every((n) => x.includes(n)));
+      expect(l, needles.join(' / ')).toBeDefined();
+      return l!.split('|').slice(1, -1).map((c) => c.trim());
+    };
+    const f4 = (x: number): string => x.toFixed(4);
+    // arms table: Group | Arm | Games | Wins | Win rate | Median | p90 | Total | Failed | Capped | Fall-backs | Swallowed | Rejected
+    for (const a of file.arms) {
+      const cells = rowOf(a.group === 'att' ? 'ATT' : a.group === 'pass' ? 'PASS' : 'DEF', a.label, `| ${a.games} | ${a.wins} | ${f4(a.winRate)} |`);
+      expect(cells.slice(2, 5), `${a.group}.${a.arm}`).toEqual([String(a.games), String(a.wins), f4(a.winRate)]);
+      expect(cells[5]).toBe(a.median.toFixed(1));
+    }
+    // the checks table: the verdict column of each check
+    const d = file.decision;
+    const verdicts: [string, string][] = [['PC1', 'PASS'], ['PC2', 'PASS'], ['PC3', 'PASS'], ['PC4', 'FAIL'], ['PC5', 'PASS'], ['PC6', 'PASS'], ['PC7', 'PASS']];
+    for (const [id, v] of verdicts) expect(rowOf(`| ${id} `)[4], id).toBe(v);
+    expect(rowOf('| PC4 ')[1]).toBe(`${d.pc4.diff >= 0 ? '+' : ''}${f4(d.pc4.diff)}`);
+    expect(rowOf('| PC4 ')[2]).toBe(`[${f4(d.pc4.ciLo)}, ${f4(d.pc4.ciHi)}]`);
+    expect(rowOf('| PC3 ')[1]).toBe(f4(d.pc3.ratio));
+    // overall leaderboard: Group | Side | Opponent | Arm | Games | Wins | Win rate | Wilson
+    const o = file.leaderboard.overall.find((r) => r.group === 'pass' && r.arm === 'student')!;
+    expect(rowOf('| PASS | attacker | pass | student ')).toEqual(['PASS', 'attacker', 'pass', 'student', String(o.games), String(o.wins), f4(o.winRate), `[${f4(o.wilsonLo)}, ${f4(o.wilsonHi)}]`]);
+    expect(rowOf('| DEF | defender | heuristic2 | default H2 ')[3]).toBe('default H2');
+    // per-scenario cell of one scenario in DEF: wins/games rate [lo, hi] for student then default H2
+    const s = file.leaderboard.perScenario.find((r) => r.group === 'def' && r.scenario === 'sk-s7' && r.arm === 'student')!;
+    const cell = `${s.wins}/${s.games} ${s.winRate.toFixed(3)} [${s.wilsonLo.toFixed(3)}, ${s.wilsonHi.toFixed(3)}]`;
+    expect(rowOf('| sk-s7 ', cell)[1]).toBe(cell);
+    expect(text).toContain('Delivery (IME-005): not eligible');
+    expect(text).toMatch(/per game, not per seat/);
+    expect(text).toMatch(/distribution shift/);
+    expect(text).toMatch(/only for the 14 `SEARCH_SCENARIOS`/);
+  });
+});
+
 describe('IME-004 refusals of the run, before any game and before anything is written', () => {
   const refused = async (w: AcceptWorld, over: Partial<ImitationValidateOptions>, deps: Partial<ImitationValidateDeps>, pattern: RegExp, config?: ImitationAcceptConfig): Promise<void> => {
     const pool = stubPool(script(SAME));

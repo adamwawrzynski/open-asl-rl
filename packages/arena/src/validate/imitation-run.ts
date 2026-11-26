@@ -298,6 +298,9 @@ export interface ImitationValidationFile {
   teacher: { id: string; spec: string; kind: TeacherKind; reason: string; source: string; fingerprint: string };
   leaderboard: { overall: LeaderRow[]; perScenario: LeaderRow[] };
   decision: ImitationDecision;
+  /** The cost ratios of the acceptance games (ATT medians, student over teacher and over the default H2): the exact keys `arena imitation-cost --acceptance-ratios` reads for the cross-check of IME-003; null when a median is unknown or zero. */
+  studentOverTeacher: number | null;
+  studentOverH2: number | null;
   /** The games without a record (never dropped). */
   failures: ImitationFailure[];
   outcome: ImitationOutcome;
@@ -346,6 +349,9 @@ export function checkImitationAcceptOutDir(outDir: string, o: { engineCommit: st
   if (earlier.teacher !== undefined && earlier.teacher !== o.teacherSpec) throw new Error(`${outDir} holds the games of the teacher ${String(earlier.teacher)}, not ${o.teacherSpec}: an acceptance has one teacher; use a new --out`);
   return previous;
 }
+
+/** `student / reference` of two medians; null when either is unknown or the reference is not positive (the cost reader refuses nothing but a non-number). */
+const ratioOf = (student: number, reference: number): number | null => (Number.isFinite(student) && Number.isFinite(reference) && reference > 0 ? student / reference : null);
 
 const round2 = (xs: readonly number[]): number[] => xs.map((x) => Math.round(x * 100) / 100);
 
@@ -604,6 +610,8 @@ export async function runImitationValidation(opts: ImitationValidateOptions, dep
     teacher: { id: config.teacher.id, spec: teacherArm.spec, kind: plan.teacherKind, reason: config.teacher.reason, source: config.teacher.source, fingerprint: fingerprints[teacherArm.spec]! },
     leaderboard: { overall, perScenario },
     decision,
+    studentOverTeacher: ratioOf(armRow(evidence.att.student).median, armRow(evidence.att.teacher).median),
+    studentOverH2: ratioOf(armRow(evidence.att.student).median, armRow(evidence.att.h2).median),
     failures,
     outcome,
     summary: decision.summary,

@@ -473,6 +473,58 @@ describe('IME-005 delivery eligibility', () => {
   }
 });
 
+describe('IME-004 the guards through the real bootstrap: PC4 reads the pass games and PC5 the defender games, student against default H2', () => {
+  /** All arms win half of the games in ATT; PASS and DEF as given. The bootstrap is the real one with a fixed seed (no stand-in keyed by the name of the check). */
+  const world = (pass: [(k: number) => boolean, (k: number) => boolean], def: [(k: number) => boolean, (k: number) => boolean]): ImitationEvidence =>
+    evidence({
+      pass: { student: games(3, (_, k) => pass[0](k)), h2: games(3, (_, k) => pass[1](k)) },
+      def: { student: games(3, (_, k) => def[0](k)), h2: games(3, (_, k) => def[1](k)) },
+    });
+  const real = (e: ImitationEvidence) => decideImitation(e, { seed: 'r5acc|imitation', resamples: 200 });
+  const never = (): boolean => false;
+  const always = (): boolean => true;
+  const evenK = (k: number): boolean => k % 2 === 0;
+
+  it('[IME-004] the student loses on PASS only: PC4 fails with a negative difference, PC5 passes with 0; the verdict is rejected', () => {
+    const d = real(world([never, always], [evenK, evenK]));
+    expect(d.pc4).toMatchObject({ verdict: 'fail', diff: -1, games: 84, clusters: 42 });
+    expect(d.pc4.ciLo).toBeLessThan(-0.02);
+    expect(d.pc5).toMatchObject({ verdict: 'pass', diff: 0 });
+    expect(d.verdict).toBe('rejected');
+  });
+
+  it('[IME-004] the student loses as a defender only: PC5 fails, PC4 passes', () => {
+    const d = real(world([evenK, evenK], [never, always]));
+    expect(d.pc5).toMatchObject({ verdict: 'fail', diff: -1 });
+    expect(d.pc5.ciLo).toBeLessThan(-0.05);
+    expect(d.pc4).toMatchObject({ verdict: 'pass', diff: 0 });
+    expect(d.verdict).toBe('rejected');
+  });
+
+  it('[IME-004] the student is better on PASS and worse as a defender: the signs and the groups cannot be swapped (PC4 positive and passes, PC5 negative and fails)', () => {
+    const d = real(world([always, never], [never, always]));
+    expect(d.pc4).toMatchObject({ verdict: 'pass', diff: 1 });
+    expect(d.pc5).toMatchObject({ verdict: 'fail', diff: -1 });
+    // and the other way round
+    const e = real(world([never, always], [always, never]));
+    expect(e.pc4).toMatchObject({ verdict: 'fail', diff: -1 });
+    expect(e.pc5).toMatchObject({ verdict: 'pass', diff: 1 });
+  });
+
+  it('[IME-004] the difference of a guard is student minus default H2 over the pooled wins: 2 of 3 seeds against 1 of 3', () => {
+    const d = real(world([(k) => k < 2, (k) => k < 1], [(k) => k < 1, (k) => k < 2]));
+    expect(d.pc4.diff).toBeCloseTo(1 / 3, 12);
+    expect(d.pc5.diff).toBeCloseTo(-1 / 3, 12);
+  });
+
+  it('[IME-004] PC3 is the median over the ATT games only: expensive PASS and DEF games of the student do not enter it', () => {
+    const e = evidence();
+    e.pass.student = games(3, half, () => 500);
+    e.def.student = games(3, half, () => 500);
+    expect(real(e).pc3).toMatchObject({ studentMedian: 2, verdict: 'pass' });
+  });
+});
+
 describe('IME-004 the arithmetic is the paired cluster bootstrap of stats.ts', () => {
   it('[IME-004] the default statistic pairs the games by (scenario, seed, mirror) and clusters by (scenario, seed): 14 x 3 clusters of two games in ATT', () => {
     const seen: Record<string, { clusters: number; games: number }> = {};
