@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_PARAMS2 } from '@asl/bots';
+import { DEFAULT_PARAMS2, makeHeuristic2Bot, type Heuristic2Params } from '@asl/bots';
 import { scenarioById } from '@asl/content';
+import { hashValue } from '@asl/engine';
 import { attackerOfScenario } from '../src/attacker';
 import type { GauntletTask } from '../src/gauntlet';
 import { taskKey, type GameTask } from '../src/play';
@@ -156,7 +157,17 @@ const SPACE_FILE = new URL('../../../experiments/tune/stageB.space.json', import
 const BASE_FILE = new URL('../../../experiments/tune/stageB.base.json', import.meta.url);
 const stageB = (): SearchSpace => loadSpace(JSON.parse(readFileSync(SPACE_FILE, 'utf8')));
 const GENES = ['pCounterattackRatio', 'wPreserve', 'pDefFireEndBelow'];
-const DEFAULTS = DEFAULT_PARAMS2 as unknown as Record<string, number | boolean>;
+const LIVE_DEFAULTS = DEFAULT_PARAMS2 as unknown as Record<string, number | boolean>;
+const stageBSpaceRaw = JSON.parse(readFileSync(SPACE_FILE, 'utf8')) as { genes: { name: string }[]; fixed: Record<string, number | boolean> };
+/** The parameters the committed Stage B artifacts know: the genes and the fixed block of the space file (the 41 fields of the engine before FIX-007). */
+const ARTIFACT_KEYS = new Set([...stageBSpaceRaw.genes.map((g) => g.name), ...Object.keys(stageBSpaceRaw.fixed)]);
+/**
+ * The base vector the artifacts froze: the engine defaults restricted to the keys the artifacts know. It does not follow the
+ * parameter set of the pinned engine, only the values of those keys (a changed default of a known key still fails the tests).
+ */
+const DEFAULTS: Record<string, number | boolean> = Object.fromEntries(Object.entries(LIVE_DEFAULTS).filter(([k]) => ARTIFACT_KEYS.has(k)));
+/** The parameters the engine has and the artifacts do not (the six gated play-fix parameters of FIX-007): they come from the base at merge time. */
+const UNKNOWN_TO_ARTIFACTS = Object.keys(LIVE_DEFAULTS).filter((k) => !ARTIFACT_KEYS.has(k));
 
 /** A deterministic spread of unit-cube points: corners, centre and a van der Corput style fill. */
 function cubePoints(): number[][] {
@@ -168,6 +179,20 @@ function cubePoints(): number[][] {
 }
 
 describe('defender search space', () => {
+  it('DEF-001: the parameters the Stage B artifacts do not list are the gated play-fix flags, all at their disabled default 0, in the vector a candidate is merged into', () => {
+    expect(UNKNOWN_TO_ARTIFACTS.length).toBeGreaterThan(0); // the guard below is not vacuous
+    for (const k of UNKNOWN_TO_ARTIFACTS) {
+      expect(k, k).toMatch(/^fix[A-Z]/);
+      expect(LIVE_DEFAULTS[k], k).toBe(0);
+    }
+    for (const x of [[0, 0, 0], [0.5, 0.5, 0.5], [1, 1, 1]]) {
+      const v = decode(stageB(), x);
+      for (const k of UNKNOWN_TO_ARTIFACTS) expect(Object.hasOwn(v, k), k).toBe(false); // not searched, not fixed
+      const merged = makeHeuristic2Bot(v as Partial<Heuristic2Params>).describe().params as Record<string, unknown>;
+      for (const k of UNKNOWN_TO_ARTIFACTS) expect(merged[k], k).toBe(0); // so they are off in every game of the search
+    }
+  });
+
   it('DEF-001: the three genes, with their bounds and scales, and nothing else is searched', () => {
     const space = stageB();
     expect(space.genes).toEqual([
@@ -184,7 +209,7 @@ describe('defender search space', () => {
       const v = decode(space, x);
       const differing = Object.keys(DEFAULTS).filter((k) => v[k] !== DEFAULTS[k]);
       expect(differing.every((k) => GENES.includes(k)), differing.join()).toBe(true);
-      expect(Object.keys(v).sort()).toEqual(Object.keys(DEFAULTS).sort()); // every parameter is present: the base is fully specified
+      expect(Object.keys(v).sort()).toEqual(Object.keys(DEFAULTS).sort()); // every parameter the artifacts know is present: the base is fully specified
       expect(v['pCounterattackRatio'] as number).toBeGreaterThanOrEqual(0.5);
       expect(v['pCounterattackRatio'] as number).toBeLessThanOrEqual(4);
       expect(v['wPreserve'] as number).toBeGreaterThanOrEqual(0);
@@ -216,8 +241,8 @@ describe('defender search space', () => {
     expect(decoded).toEqual(DEFAULTS);
     const note = JSON.parse(readFileSync(BASE_FILE, 'utf8')) as { base: string; hash: string };
     expect(note.base).toBe('default');
-    expect(vectorHash(decoded)).toBe(vectorHash({}));
-    expect(vectorHash(decoded)).toBe(note.hash); // the space file's sibling records the base vector hash
+    expect(vectorHash(decoded)).toBe(vectorHash({})); // the live bot hash of the base, whatever the parameter set of the pinned engine
+    expect(hashValue(decoded)).toBe(note.hash); // the space file's sibling records the hash of the frozen base vector (the 41 fields it knew)
     expect(decode(space, encode(space, {}))).toEqual(DEFAULTS); // encode of an empty vector is the base too
   });
 });
@@ -238,7 +263,11 @@ describe('defender config', () => {
     expect(strong).toMatchObject({ role: 'attacker', weight: 0.5, gamesPerScenario: 16 });
     const decoded = decodeVariant(strong.spec);
     expect(decoded?.base).toBe('heuristic2');
-    expect(vectorHash(decoded!.overrides as Record<string, number | boolean>)).toMatch(/^599b09ff4eef/);
+    // `599b09ff4eef` is the hash of the frozen 41-field vector: the t0 overrides over the base the artifacts froze. The live bot
+    // hash of the same overrides also covers the six gated flags (FIX-007), so it is not what the config froze.
+    const overrides = decoded!.overrides as Record<string, number | boolean>;
+    expect(hashValue({ ...DEFAULTS, ...overrides })).toMatch(/^599b09ff4eef/);
+    for (const k of UNKNOWN_TO_ARTIFACTS) expect(Object.hasOwn(overrides, k), k).toBe(false); // the stronger attacker runs with the gated flags off
     expect(cfg.opponents.reduce((sum, o) => sum + o.weight, 0)).toBe(1);
     expect(cfg.seedBase).toBe('tune-d');
     expect(cfg.seedPrefix(0)).toBe('tune-d0');

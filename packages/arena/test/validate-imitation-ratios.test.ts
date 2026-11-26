@@ -35,11 +35,12 @@ const fingerprint = (spec: string): string => (spec === 'heuristic2' ? 'heuristi
 
 describe('IME-003 validation.json is the --acceptance-ratios file of arena imitation-cost, end to end', () => {
   it('[IME-003] the acceptance run writes the ratios, the cost command reads that very file and cross-checks both ratios against its own pass', async () => {
+    // the guard reads the world's own r4 path (absent here), not the real experiments/r4-value.json of the repository, whose pin is the real engine pin
     const w = acceptWorld(dir, { absolute: true });
     const acceptOut = join(dir, 'accept');
     // the acceptance: student 500 ms, default H2 1000 ms, teacher 40000 ms per game
     const file = await runImitationValidation(
-      { outDir: acceptOut, prefix: 'r5acc', workers: 1, maxSteps: 3000, taskTimeoutMs: 1_800_000, record: 'actions', resamples: 50, r3: R3, config: loadImitationAcceptConfig(w.configPath, { r3: R3 }), seeds: { att: 2, pass: 1, def: 1 } },
+      { outDir: acceptOut, prefix: 'r5acc', workers: 1, maxSteps: 3000, taskTimeoutMs: 1_800_000, record: 'actions', resamples: 50, r3: R3, config: loadImitationAcceptConfig(w.configPath, { r3: R3, repoRoot: w.root, r4Path: w.r4Path }), seeds: { att: 2, pass: 1, def: 1 } },
       { runTasks: stubPool(script(SAME)), manifest, engine: { commit: PIN, dirty: false }, fingerprint, loadavg: () => [1, 1, 1] },
     );
     expect(file.studentOverTeacher).toBeCloseTo(0.0125, 12);
