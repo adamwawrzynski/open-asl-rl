@@ -13,7 +13,8 @@ they are decoded from byte offsets (`np.frombuffer` on a slice, then copied to a
 
 Public API (everything raises `DatasetError` naming the dataset directory and, when it is about a shard, the shard file):
 
-- `load_manifest(dir)`: the manifest as a dict, checked (schema, featureSchema, layout, shard list, `counts.samples` against the shards).
+- `load_manifest(dir)`: the manifest as a dict, checked (schema, featureSchema 1 or 2, layout, shard list, `counts.samples` against the shards). The feature name lists
+  of the manifest give the sizes C and K: nothing here (nor in the trainer) knows the size of a schema's lists.
 - `verify(dir)`: integrity only, nothing is decoded: every shard present, byte length, sha256, structure (sample boundaries, split byte, reserved meta bits,
   scenario index, `chosen < n`), shard sample counts, and every count of the manifest (`counts.samples/candidates/perSplit/perScenario/perSplitScenario`) against
   the data. Returns a summary dict. The action type index of a candidate is NOT range-checked here (that needs the candidate bytes): an out-of-vocabulary
@@ -42,7 +43,8 @@ import numpy as np
 
 SPLIT_NAMES: tuple[str, ...] = ("train", "validation", "test")
 DATASET_SCHEMA = 1
-FEATURE_SCHEMA = 1
+# the feature schemas a manifest may name (R5: 1, R5b: 2); the name lists, and so the input sizes, are the manifest's own
+FEATURE_SCHEMAS = (1, 2)
 
 # The metadata word and the sample layout this reader implements; a manifest that says otherwise is refused.
 META_LAYOUT_FIELDS = {
@@ -142,8 +144,9 @@ def load_manifest(dir: str | Path) -> dict[str, Any]:
         raise bad("not a JSON object")
     if raw.get("schema") != DATASET_SCHEMA or isinstance(raw.get("schema"), bool):
         raise bad(f"schema is {raw.get('schema')!r}, this reader reads schema {DATASET_SCHEMA}")
-    if raw.get("featureSchema") != FEATURE_SCHEMA or isinstance(raw.get("featureSchema"), bool):
-        raise bad(f"featureSchema is {raw.get('featureSchema')!r}, this reader reads featureSchema {FEATURE_SCHEMA}")
+    fs = raw.get("featureSchema")
+    if not isinstance(fs, int) or isinstance(fs, bool) or fs not in FEATURE_SCHEMAS:
+        raise bad(f"featureSchema is {fs!r}, this reader reads featureSchema {' and '.join(map(str, FEATURE_SCHEMAS))}")
     for key in ("actionTypes", "contextFeatureNames", "candidateFeatureNames", "scenarios"):
         v = raw.get(key)
         if not isinstance(v, list) or not v or not all(isinstance(x, str) for x in v):

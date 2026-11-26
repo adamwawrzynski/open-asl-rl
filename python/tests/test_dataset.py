@@ -234,7 +234,7 @@ def test_IMD004_a_manifest_candidate_count_that_differs_from_the_data_is_refused
         dataset.verify(copy)
 
 
-@pytest.mark.parametrize("key,value", [("schema", 2), ("featureSchema", 2), ("schema", None), ("featureSchema", "1")])
+@pytest.mark.parametrize("key,value", [("schema", 2), ("featureSchema", 3), ("schema", None), ("featureSchema", "1")])
 def test_IMD004_a_wrong_sample_schema_or_feature_schema_version_is_refused(copy, key, value):
     edited_manifest(copy, lambda m: m.__setitem__(key, value))
     with pytest.raises(DatasetError, match=key):

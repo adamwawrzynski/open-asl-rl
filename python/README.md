@@ -1,6 +1,6 @@
 # asl_rl (Python side of the RL repo)
 
-Behaviour cloning for the Open-ASL bots (OpenSpec change `imitation-r5`). The only interface to the TypeScript side is the offline
+Behaviour cloning for the Open-ASL bots (OpenSpec changes `imitation-r5` and `imitation-features-v2`). The only interface to the TypeScript side is the offline
 dataset of IMD-004 (`manifest.json` plus `shard-*.bin`, see `packages/arena/src/imitation/dataset.ts`); `asl_rl.dataset` reads it.
 
 Layout: `asl_rl/` (package, imported from this directory, not installed), `tests/` (pytest), `pyproject.toml`, `uv.lock`.
@@ -18,6 +18,11 @@ uv run python -m asl_rl.baseline_predict --dataset <dir> --baseline <dir of a us
 IMP-002), `report.json` and `config.json` into `--out` (which must be empty or absent). It never reads the test split. Every refusal (unknown config key, more
 than 200000 weights, a non-empty `--out`, a corrupt dataset) prints `train_bc: refused: ...` and exits with code 2. With `"useContext": false` it trains the
 context-free baseline of IME-002: no `model.json` (it is never a bot model), the weights go to `baseline.pt` and the report says `"baseline": true`.
+
+Feature schemas (IMF-002): the manifest names its `featureSchema` (1, the R5 encoding with 47 / 11 inputs, or 2, the R5b encoding) and its name lists; the trainer
+reads the input sizes and the schema from the manifest only (it holds no size of either schema), builds the model with them and writes the schema and the lists into
+`model.json`. A schema 1 manifest gives exactly the output it gave before schema 2 existed (`tests/test_train_schema2.py` pins it with hashes); `asl_rl.parity`
+scores a model of either schema (it refuses any other `featureSchema` and name lists whose length is not the width of the first layers).
 
 Configuration keys (all optional; unknown keys are refused): `contextHidden` [64, 32], `candidateHidden` [64, 32], `headHidden` [64] (may be `[]`),
 `embeddingDim` 8, `lr` 0.001, `batchSize` 64, `maxEpochs` 50, `patience` 5, `weightDecay` 0.0 (AdamW), `seed` 0, `useContext` true, `stdFloor` 0.01.
@@ -72,6 +77,26 @@ UPDATE_PARITY=1 npx vitest run test/imitation-parity.test.ts
 # 3. the Python logits
 uv run python -m asl_rl.parity --model <fork>/.../model.json --decisions <fork>/.../decisions.json --out <fork>/.../logits.json
 ```
+
+### Schema 2 (IMF-002)
+
+The schema 2 fixture is `packages/bots/test/fixtures/imitation-parity-v2/` of the fork (`model.json`, `config.json`, `decisions.json`, `logits.json`): 24 decisions of real
+positions featurised by `contextFeaturesV2` / `candidateFeaturesV2`, and a small model trained by the real trainer on a dataset built from those decisions
+(`tests/parity_v2_fixture.py`: the teacher's choice is the candidate with the largest first number, every fourth decision validation). Regeneration, in this order:
+
+```
+# fork, packages/bots: the decisions (the file also carries featureSchema, the name lists and the action types)
+UPDATE_PARITY_V2=1 npx vitest run test/imitation-parity.test.ts
+# RL repo, python/: the dataset of the decisions, then a real run of the trainer (from a clean checkout so that provenance.trainerCommit is exact)
+(cd tests && PYTHONPATH=..:. uv run python parity_v2_fixture.py <fork>/packages/bots/test/fixtures/imitation-parity-v2/decisions.json <empty dir>/ds)
+uv run python -m asl_rl.train_bc --dataset <empty dir>/ds --config <fork>/packages/bots/test/fixtures/imitation-parity-v2/config.json --out <empty dir>/out
+cp <empty dir>/out/model.json <fork>/packages/bots/test/fixtures/imitation-parity-v2/model.json
+# the Python logits of the exported JSON
+uv run python -m asl_rl.parity --model <fork>/.../imitation-parity-v2/model.json --decisions <fork>/.../imitation-parity-v2/decisions.json --out <fork>/.../imitation-parity-v2/logits.json
+```
+
+`tests/test_parity_schema2.py` finds the fork checkout through `ASL_FORK_DIR_R5B` (default: the sibling `open-asl` worktree `r5b-features`) and skips the committed-fixture
+tests without it.
 
 `tests/test_parity.py` (when the fork checkout is found, see above) fails when the committed `logits.json` differs from what step 3 produces from the committed
 `model.json` and `decisions.json`. The committed model is trained on 60 samples with `stdFloor` 0.01 (in `config.json`); the tests of both repos check that the fixture is not degenerate (max |normalised

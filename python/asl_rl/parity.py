@@ -7,6 +7,10 @@ does it: float32 weights read as float64, float64 arithmetic, then each logit ro
 `asl_rl.model` or torch is used here: `tests/test_parity.py` checks these logits against the torch `CandidateScorer` forward of the trained model, which is what
 makes them "the Python logits" of IMP-003.
 
+The model names its feature schema (1: the R5 encoding, 2: the R5b one, IMF-002); the generator scores both with the same code, because the input sizes are those of
+the model (a model whose `featureSchema` is anything else, or whose feature name lists do not have the sizes of its first layers, is refused). The decisions are
+the vectors of that schema; a vector of the other schema's width is refused by its length. The output format is the same for both schemas.
+
 decisions file: `{"schema": 1, "decisions": [{"context": [C numbers], "candidates": [{"type": <index into actionTypes>, "numeric": [K numbers]}, ...]}, ...]}`
 (any further keys of a decision, e.g. `scenario`, are ignored). Every number must be a finite float32-exact value. A file that does not fit the model is
 refused (`parity: refused: ...`, exit code 2) and nothing is written.
@@ -26,6 +30,8 @@ from typing import Any
 
 import numpy as np
 
+# the feature schemas a model may name (R5: 1, R5b: 2); the sizes of its lists are its own, nothing here knows them
+FEATURE_SCHEMAS = (1, 2)
 STD_FLOOR = 1e-6  # (x - mean) / max(std, STD_FLOOR), as the loader and the forward pass of the fork
 
 
@@ -79,6 +85,10 @@ class Network:
     def __init__(self, doc: Any) -> None:
         if not isinstance(doc, dict):
             raise ParityError("the model must be a JSON object")
+        fs = doc.get("featureSchema")
+        if not isinstance(fs, int) or isinstance(fs, bool) or fs not in FEATURE_SCHEMAS:
+            raise ParityError(f"featureSchema is {fs!r}, the generator scores feature schemas {' and '.join(map(str, FEATURE_SCHEMAS))}")
+        self.feature_schema: int = fs
         try:
             arch = doc["architecture"]
             self.ctx_layers = self._dense(doc, "contextEncoder", arch["contextEncoder"])
@@ -98,6 +108,12 @@ class Network:
             )
         except (KeyError, TypeError, IndexError) as e:
             raise ParityError(f"the model document is incomplete or malformed ({type(e).__name__}: {e})") from e
+        for key, inputs in (("contextFeatureNames", self.ctx_dim), ("candidateFeatureNames", self.cand_dim)):
+            names = doc.get(key)
+            if not isinstance(names, list) or len(names) != inputs:
+                raise ParityError(
+                    f"{key} has {len(names) if isinstance(names, list) else None} names, the model of feature schema {fs} takes {inputs} inputs there"
+                )
         want_head_in = self.ctx_layers[-1][0].shape[0] + dim + self.cand_layers[-1][0].shape[0]
         if self.head_layers[0][0].shape[1] != want_head_in:
             raise ParityError(
