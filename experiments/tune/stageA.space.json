@@ -1,0 +1,158 @@
+{
+  "genes": [
+    {
+      "name": "wPathExposure",
+      "lo": 0,
+      "hi": 4,
+      "scale": "linear"
+    },
+    {
+      "name": "wPathCover",
+      "lo": 0,
+      "hi": 2,
+      "scale": "linear"
+    },
+    {
+      "name": "pStopThreat",
+      "lo": 0.5,
+      "hi": 16,
+      "scale": "log"
+    },
+    {
+      "name": "wUrgency",
+      "lo": 0,
+      "hi": 6,
+      "scale": "linear"
+    },
+    {
+      "name": "pAllInTurns",
+      "lo": 0,
+      "hi": 4,
+      "scale": "linear"
+    },
+    {
+      "name": "pManeuverSurplus",
+      "lo": 1,
+      "hi": 4,
+      "scale": "log"
+    },
+    {
+      "name": "pMinSupportShare",
+      "lo": 0,
+      "hi": 0.6,
+      "scale": "linear"
+    },
+    {
+      "name": "pBlockerRangeFactor",
+      "lo": 1,
+      "hi": 4,
+      "scale": "linear"
+    },
+    {
+      "name": "pSpareTargets",
+      "lo": 0,
+      "hi": 3,
+      "scale": "linear",
+      "integer": true
+    },
+    {
+      "name": "pSwitchMargin",
+      "lo": 0,
+      "hi": 0.6,
+      "scale": "linear"
+    },
+    {
+      "name": "fireEndBelow",
+      "lo": 0.03,
+      "hi": 1.5,
+      "scale": "log"
+    },
+    {
+      "name": "wBreak",
+      "lo": 0,
+      "hi": 3,
+      "scale": "linear"
+    },
+    {
+      "name": "wPin",
+      "lo": 0,
+      "hi": 2,
+      "scale": "linear"
+    },
+    {
+      "name": "wKill",
+      "lo": 0,
+      "hi": 4,
+      "scale": "linear"
+    },
+    {
+      "name": "wBlocker",
+      "lo": 0,
+      "hi": 3,
+      "scale": "linear"
+    },
+    {
+      "name": "wHolder",
+      "lo": 0,
+      "hi": 3,
+      "scale": "linear"
+    },
+    {
+      "name": "wOtherTarget",
+      "lo": 0,
+      "hi": 2,
+      "scale": "linear"
+    },
+    {
+      "name": "pAlreadySuppressed",
+      "lo": 0,
+      "hi": 1,
+      "scale": "linear"
+    },
+    {
+      "name": "wKillVp",
+      "lo": 0,
+      "hi": 1.5,
+      "scale": "linear"
+    },
+    {
+      "name": "wFireOpportunity",
+      "lo": 0,
+      "hi": 2,
+      "scale": "linear"
+    },
+    {
+      "name": "wVetoRisk",
+      "lo": 0,
+      "hi": 3,
+      "scale": "linear"
+    },
+    {
+      "name": "wLossRatio",
+      "lo": 0,
+      "hi": 3,
+      "scale": "linear"
+    }
+  ],
+  "fixed": {
+    "maxActionsPerPhase": 150,
+    "pMinDemand": 1,
+    "pVehicleRange": 6,
+    "pCounterattackRatio": 1.5,
+    "wPreserve": 1,
+    "wFire": 1,
+    "pDefFireEndBelow": 0.15,
+    "pDefKeepAchieved": 1,
+    "pOrdnanceHit": 0.4,
+    "pAfvKillGivenHit": 0.5,
+    "pSuppressedThreatFactor": 0.2,
+    "pStandInFp": 4,
+    "pStandInMorale": 7,
+    "pSecretLengthMargin": 1,
+    "pMaxTurretChanges": 1,
+    "pAfvSupportRange": 5,
+    "useCcAdvance": true,
+    "vehiclesEnter": true,
+    "secretLengthLongest": true
+  }
+}
