@@ -194,7 +194,7 @@ describe('the command line: refused with a usage error before any game, any pool
 
 // ---- R5 (imitation): r5trn and r5acc [IME-001] ----
 
-const R5 = ['r5trn', 'r5acc'] as const;
+const R5 = ['r5trn', 'r5acc', 'r5cost'] as const;
 /** Every prefix that another command owns, as an example seed each: refused by both imitation commands. */
 const OTHERS = [...R4, 'r4trn2', 'sval', 'sval-3', 'tune-g', 'cal', 'val', 'valb', 'fixv', 'arena', 'arena-', 'd0', 'd12', 'gate', 'scal', 'myprefix'];
 const accepts = (prefix: string, command: PrefixCommand): boolean => {
@@ -208,8 +208,8 @@ const accepts = (prefix: string, command: PrefixCommand): boolean => {
 
 describe('the ownership table of the R5 seed prefixes', () => {
   it('[IME-001] r5trn belongs to the imitation data play command and the generic arena run, r5acc to the imitation validation only', () => {
-    expect(R5_PREFIX_OWNERS).toEqual({ r5trn: ['run', 'imitation-play'], r5acc: ['validate-imitation'] });
-    expect(IMITATION_COMMAND_PREFIX).toEqual({ 'imitation-play': 'r5trn', 'validate-imitation': 'r5acc' });
+    expect(R5_PREFIX_OWNERS).toEqual({ r5trn: ['run', 'imitation-play'], r5acc: ['validate-imitation'], r5cost: ['imitation-cost'] });
+    expect(IMITATION_COMMAND_PREFIX).toEqual({ 'imitation-play': 'r5trn', 'imitation-cost': 'r5cost', 'validate-imitation': 'r5acc' });
   });
 
   it('[IME-001] table-driven: a command accepts an R5 prefix (and with a suffix) only when it owns it; every other command refuses it', () => {
@@ -226,8 +226,9 @@ describe('the ownership table of the R5 seed prefixes', () => {
   });
 
   it('[IME-001] the pre-existing commands refuse r5acc, and only arena run takes r5trn; the R4 ownership is unchanged', () => {
-    for (const command of PREFIX_COMMANDS.filter((c) => c !== 'imitation-play' && c !== 'validate-imitation')) {
+    for (const command of PREFIX_COMMANDS.filter((c) => c !== 'imitation-play' && c !== 'validate-imitation' && c !== 'imitation-cost')) {
       expect(accepts('r5acc', command), `${command} r5acc`).toBe(false);
+      expect(accepts('r5cost', command), `${command} r5cost`).toBe(false);
       expect(accepts('r5trn', command), `${command} r5trn`).toBe(command === 'run');
     }
     expect(accepts('r4trn', 'imitation-play')).toBe(false);
@@ -260,6 +261,13 @@ describe('the guards of the imitation commands', () => {
   it('[IME-001] validate-imitation takes r5acc* and nothing else: r5trn, sval, r4trn, r4sel, r4acc and every other owned prefix are refused', () => {
     for (const prefix of ['r5acc', 'r5acc2', 'r5acc-x']) expect(() => assertImitationPrefix(prefix, 'validate-imitation'), prefix).not.toThrow();
     for (const prefix of ['r5trn', 'r5trn2', ...OTHERS, '']) expect(() => assertImitationPrefix(prefix, 'validate-imitation'), prefix).toThrow(/prefix/);
+  });
+
+  it('[IME-003] imitation-cost takes r5cost* and nothing else: r5trn, r5acc, sval, r4trn, r4sel, r4acc, scal and every other owned prefix are refused', () => {
+    for (const prefix of ['r5cost', 'r5cost2', 'r5cost-x']) expect(() => assertImitationPrefix(prefix, 'imitation-cost'), prefix).not.toThrow();
+    for (const prefix of ['r5trn', 'r5acc', 'r5acc2', ...OTHERS, '']) expect(() => assertImitationPrefix(prefix, 'imitation-cost'), prefix).toThrow(/r5cost/);
+    expect(() => assertImitationPrefix('r5cost-3', 'imitation-play')).toThrow(/r5cost-3.*r5trn/);
+    expect(() => assertImitationPrefix('r5cost-3', 'validate-imitation')).toThrow(/r5cost-3.*r5acc/);
   });
 
   it('[IME-001] the refusal names the offending prefix and the family the command takes', () => {

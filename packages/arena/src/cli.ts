@@ -26,6 +26,8 @@ import { IMITATION_SEED_PREFIX, buildImitationPlan, estimateImitationCoreSeconds
 import { loadH2Leaderboard, resolveTeacher } from './imitation/teacher';
 import { DatasetError } from './imitation/dataset';
 import { ImitationGateInputError, runImitationGate } from './imitation/gateRun';
+import { COST_SEED_PREFIX, planCostGames } from './imitation/cost';
+import { ImitationCostRefusal, formatCostPlan, runImitationCost, studentSpecOf } from './imitation/costRun';
 import { ImitationExtractRefusal, runImitationExtract, type Extractor as ImitationExtractor } from './imitation/extractRun';
 import { ValueCostInputError } from './value/cost';
 import { runValueCostReport } from './value/costRun';
@@ -77,6 +79,8 @@ export interface CliIo {
     /** The fork's extractor of `arena imitation-extract` (a stand-in for the replay of the real games). */
     extractor?: ImitationExtractor;
     engine?: () => { commit: string | null; dirty: boolean };
+    /** `os.loadavg` of `arena imitation-cost` (read before and after the games). */
+    loadavg?: () => number[];
   };
 }
 
@@ -328,6 +332,25 @@ Commands:
       keys collide, stops the extraction (a replay or featurisation defect), nothing is left in <dir>; every other exclusion (no
       winner, a capped game, a mismatching checkpoint) is counted. The output is byte-identical for the same records. Refused with
       exit code 2: --in without records, an engine that is dirty or not the config's pin, a <dir> that already holds a dataset.
+  arena imitation-cost --config <experiments/r5-imitation.json> --model <model.json> --out <dir> [--seeds 4] [--seed-prefix r5cost]
+             [--decision-samples <json>] [--acceptance-ratios <json>] [--max-steps 3000] [--timeout-ms 1800000] [--plan-only]
+      The single-worker cost pass (IME-003, IMP-005). Plays ONE full game per arm, scenario and seed: the student (imit with the model),
+      the default heuristic2 and the teacher of the config, each as the attacker against the default heuristic2 defender, on the five
+      calibration scenarios (sk-s7, sk-s28, lma-6, lma-8, demo-crossroads), seeds <seed-prefix>-0 .. -(seeds-1) (plain, LOS grid), through
+      the pool with one worker; the cost of a game is the record wall ms / 1000 core-seconds. Reports per arm, per scenario and pooled the
+      median and the 90th percentile (nearest rank), the cost ratios student / teacher and student / default heuristic2, and the machine
+      load average before and after; every arm lists the same scenarios and seeds, and a game without a record makes the pass INCOMPLETE
+      (exit code 1, no ratio; run again with the same --out, which plays only the missing games). Run it after every other timed job on
+      the machine has finished. Seeds: r5cost* only (every other family is refused). --decision-samples reads the samples file of the
+      fork's per-decision timer (eval/imit-cost.eval.ts of the fork; run it from the fork worktree: COST_DIR=<records dir>
+      COST_MODEL=<model.json> COST_OUT=<samples.json> nice -n 10 ../../node_modules/.bin/vitest run --config vitest.eval.config.ts
+      eval/imit-cost.eval.ts, from packages/bots) and adds the median and p90 milliseconds of featurisation and scoring per decision; its
+      model hash must be the model's and its engine commit the config's pin. --acceptance-ratios reads { studentOverTeacher, studentOverH2 }
+      of the acceptance games for the cross-check (the two must agree within a factor of 1.5, else the report says so). Writes
+      imitation-cost.md, imitation-cost.json, the records, run.json and diffs/ into <dir>. --plan-only prints the plan and plays nothing.
+      Exit code 0 for a complete pass, 1 for an incomplete one, 2 for bad input (before any game): a seed prefix of another family, an
+      engine that is dirty or not the config's pin, an invalid model, samples of another model, a <dir> of another kind of command or
+      another student model, a watchdog of 300000 ms or less.
   arena imitation-gate --dataset <dir> --model <dir> --baseline-predictions <json> --out <dir> [--resamples 2000] [--seed 1] [--force]
       The offline gate on teacher agreement (IME-002): evaluates the trained model (<dir> of the trainer: model.json, config.json) on the
       TEST split of the dataset (opened here for the first time) and compares the student's top-1 agreement with the teacher's choice
@@ -2200,6 +2223,81 @@ async function cmdImitationGate(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/**
+ * `arena imitation-cost` (IME-003, IMP-005): the single-worker cost pass. Exit 0 for a complete pass, 1 for an incomplete one, 2 for bad input
+ * (a refusal comes before any game is played).
+ */
+async function cmdImitationCost(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    config: { type: 'string' },
+    model: { type: 'string' },
+    out: { type: 'string' },
+    seeds: { type: 'string' },
+    'seed-prefix': { type: 'string' },
+    'decision-samples': { type: 'string' },
+    'acceptance-ratios': { type: 'string' },
+    'max-steps': { type: 'string' },
+    'timeout-ms': { type: 'string' },
+    'plan-only': { type: 'boolean' },
+  });
+  const planOnly = v['plan-only'] === true;
+  const modelPath = resolve(required(v, 'model'));
+  const outDir = planOnly ? undefined : resolve(required(v, 'out'));
+  const configPath = resolve(optional(v, 'config') ?? IMITATION_CONFIG_DEFAULT);
+  const seeds = positiveInt(v, 'seeds', 4);
+  const maxSteps = positiveInt(v, 'max-steps', 3000);
+  const taskTimeoutMs = positiveInt(v, 'timeout-ms', 1_800_000);
+  if (taskTimeoutMs <= MIN_TIMEOUT_MS) throw new UsageError(`--timeout-ms ${taskTimeoutMs} must be above ${MIN_TIMEOUT_MS}: a watchdog at or below the 300 core-second line of the calibration would censor a slow game`);
+  const prefix = optional(v, 'seed-prefix') ?? COST_SEED_PREFIX;
+  const decisionSamples = optional(v, 'decision-samples');
+  const acceptanceRatios = optional(v, 'acceptance-ratios');
+  let config: ImitationConfig;
+  let plan: ReturnType<typeof planCostGames>;
+  try {
+    assertImitationPrefix(prefix, 'imitation-cost');
+    config = loadImitationConfig(configPath);
+    plan = planCostGames({ prefix, seeds, studentSpec: studentSpecOf(modelPath), teacherSpec: config.teacher.spec });
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  if (planOnly) {
+    io.stdout.write(formatCostPlan(plan, { seeds, prefix, teacherId: config.teacher.id }));
+    return 0;
+  }
+  const git = collectGit(REPO_ROOT);
+  const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
+  const manifest: RunManifest = {
+    id: newRunId(),
+    command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+    argv: [...argv],
+    cwd: process.cwd(),
+    params: { mode: 'imitation-cost', seedPrefix: prefix, seeds, maxSteps, taskTimeoutMs, workers: 1, config: configPath, model: modelPath, teacher: config.teacher },
+    startedAt: new Date().toISOString(),
+    env: collectEnv(),
+    git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
+    engineGit: { commit: engineGit.commit, branch: engineGit.branch, dirty: engineGit.dirty, diffHash: engineGit.diffHash },
+    diffFile: git.diff !== null ? `diffs/${git.diffHash}.patch` : null,
+  };
+  try {
+    const result = await runImitationCost(
+      { outDir: outDir!, config, modelPath, seeds, prefix, maxSteps, taskTimeoutMs, ...(decisionSamples !== undefined ? { decisionSamples } : {}), ...(acceptanceRatios !== undefined ? { acceptanceRatios } : {}), commandLine: `arena ${argv.join(' ')}` },
+      {
+        manifest,
+        diff: git.diff,
+        engine: { commit: engineGit.commit, dirty: engineGit.dirty },
+        ...(io.hooks?.runTasks !== undefined ? { runTasks: io.hooks.runTasks } : {}),
+        ...(io.hooks?.loadavg !== undefined ? { loadavg: io.hooks.loadavg } : {}),
+        log: (m) => void io.stderr.write(`${m}\n`),
+      },
+      io,
+    );
+    return result.exitCode;
+  } catch (e) {
+    if (e instanceof ImitationCostRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2218,6 +2316,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'imitation-play': cmdImitationPlay,
   'imitation-extract': cmdImitationExtract,
   'imitation-gate': cmdImitationGate,
+  'imitation-cost': cmdImitationCost,
   validate: cmdValidate,
 };
 

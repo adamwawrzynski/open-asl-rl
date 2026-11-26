@@ -7,7 +7,7 @@
  */
 
 /** The commands that take a seed prefix of some kind. */
-export const PREFIX_COMMANDS = ['run', 'tune', 'tune-calibrate', 'validate-attacker', 'validate-fixes', 'validate-search', 'validate-value', 'search-calibrate', 'search-gate', 'imitation-play', 'validate-imitation'] as const;
+export const PREFIX_COMMANDS = ['run', 'tune', 'tune-calibrate', 'validate-attacker', 'validate-fixes', 'validate-search', 'validate-value', 'search-calibrate', 'search-gate', 'imitation-play', 'imitation-cost', 'validate-imitation'] as const;
 export type PrefixCommand = (typeof PREFIX_COMMANDS)[number];
 
 const LABELS: Readonly<Record<PrefixCommand, string>> = {
@@ -21,6 +21,7 @@ const LABELS: Readonly<Record<PrefixCommand, string>> = {
   'search-calibrate': 'arena search-calibrate',
   'search-gate': 'arena search-gate',
   'imitation-play': 'arena imitation-play',
+  'imitation-cost': 'arena imitation-cost',
   'validate-imitation': 'arena validate --mode imitation',
 };
 
@@ -34,12 +35,12 @@ export const R4_PREFIX_OWNERS: Readonly<Record<string, PrefixCommand>> = Object.
 /**
  * Which commands own which R5 prefix (IME-001): `r5trn` (the imitation training games) is played by the data-play command
  * `arena imitation-play` and, like `r4trn`, by the generic `arena run`; `r5acc` (the acceptance run) only by `arena validate
- * --mode imitation`. `r5trn` and `r5acc` are disjoint from every earlier prefix, the R4 ones included.
+ * --mode imitation`; `r5cost` (the games of the cost pass, IME-003) only by `arena imitation-cost`. `r5trn` and `r5acc` are disjoint from every earlier prefix, the R4 ones included.
  */
-export const R5_PREFIX_OWNERS: Readonly<Record<string, readonly PrefixCommand[]>> = Object.freeze({ r5trn: ['run', 'imitation-play'], r5acc: ['validate-imitation'] });
+export const R5_PREFIX_OWNERS: Readonly<Record<string, readonly PrefixCommand[]>> = Object.freeze({ r5trn: ['run', 'imitation-play'], r5acc: ['validate-imitation'], r5cost: ['imitation-cost'] });
 
 /** The one seed family each imitation command takes (IME-001): the data play `r5trn`, the imitation validation `r5acc`. */
-export const IMITATION_COMMAND_PREFIX: Readonly<Record<'imitation-play' | 'validate-imitation', string>> = Object.freeze({ 'imitation-play': 'r5trn', 'validate-imitation': 'r5acc' });
+export const IMITATION_COMMAND_PREFIX: Readonly<Record<'imitation-play' | 'imitation-cost' | 'validate-imitation', string>> = Object.freeze({ 'imitation-play': 'r5trn', 'imitation-cost': 'r5cost', 'validate-imitation': 'r5acc' });
 
 /**
  * Refuses an R4 or R5 seed prefix (one that starts with `r4trn`, `r4sel`, `r4acc`, `r5trn` or `r5acc`) for every command but
