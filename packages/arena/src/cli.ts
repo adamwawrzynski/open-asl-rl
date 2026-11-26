@@ -118,8 +118,8 @@ Commands:
       --record <mode>      trajectory | events | actions (default ${DEFAULTS.record})
       --seed-prefix <p>    prefix of the game seeds (default "${DEFAULTS.seedPrefix}"); r4trn (the training data of the
                            learned-value experiment) and r5trn (the training games of the imitation experiment) are
-                           played here; r4sel and r4acc (the value validation, VEX-001) and r5acc (the imitation
-                           validation, IME-001) are refused
+                           played here; r4sel and r4acc (the value validation, VEX-001), r5acc (the imitation
+                           validation, IME-001) and r5bacc (the schema 2 imitation validation, IMF-005) are refused
       --max-steps <n>      actions after which a game is stopped as capped (default ${DEFAULTS.maxSteps})
       --workers <n>        worker threads (default: CPU count - 2, at least 1; here ${DEFAULTS.workers})
       --anchor <bot>       rating anchor of the leaderboard (default: pass when it is rated, else random when
@@ -312,7 +312,7 @@ Commands:
       seedPrefix, gamesPerCell, scenarios }; only the full run (budgets exactly 4,8,16,32,128, the five scenarios,
       --seeds 5, --max-steps 3000, --measure-sims 32) may write it: any other value needs --config-out; a run that did not measure all of
       4, 8, 16 and 32 writes a config marked "partial" with no primary budget. The seed prefix scal is disjoint from tune-g, cal, val,
-      valb, fixv, arena-, d<digits>, gate, sval, r4trn, r4sel, r4acc, r5trn and r5acc.
+      valb, fixv, arena-, d<digits>, gate, sval, r4trn, r4sel, r4acc, r5trn, r5acc and r5bacc.
 
   arena imitation-play --config <experiments/r5-imitation.json> --out <dir> [--r3-config <experiments/r3-search.json>] [--workers 5]
              [--seed-prefix r5trn] [--record actions] [--max-steps 3000] [--timeout-ms 1800000] [--plan-only]
@@ -328,7 +328,7 @@ Commands:
       the p90 core-seconds per game of its budget in the R3 calibration (--r3-config, default experiments/r3-search.json), a
       Heuristic 2 teacher at the survey rate. Refused with exit code 2, before any game and with nothing written: a config
       without a teacher, an estimate over the budget (the estimate and the budget are printed), a seed prefix that does not start with
-      r5trn (r5acc, sval, r4trn, r4sel, r4acc, the gate and tuning prefixes and every other prefix included), an engine that is dirty
+      r5trn (r5acc, r5bacc, sval, r4trn, r4sel, r4acc, the gate and tuning prefixes and every other prefix included), an engine that is dirty
       or not the config's pin, a watchdog of 300000 ms or less, and an --out played with another teacher, engine, --max-steps or
       --record. A game without a record (failed, crashed, timed out) is listed and ends the command with exit code 1: run it again.
       --resolve-teacher applies the rule of IME-001 and prints the "teacher" block for the config: mcts2 at the primary budget of
@@ -374,8 +374,9 @@ Commands:
       dataset's clusters.json, --resamples, --seed, 95% interval) of student minus EACH baseline is above 0.05 AND the student's top-3
       agreement is above 0.70. Decisions: pass, "fail: not better than baseline" (the baselines not beaten are named; a low top-3 is
       listed too), "fail: top-3 too low"; a failing gate stops the experiment (no acceptance run). Writes gate.json (the verdict
-      record, with the dataset hash and the model hash it evaluated) and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for a
-      failing gate, 2 for bad input (before anything is written): a model whose provenance dataset hash is not the sha256 of the
+      record, with the dataset hash, the model hash and the featureSchema it ran with) and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for a
+      failing gate, 2 for bad input (before anything is written, and before any sample is read): a model and a dataset of different feature schemas (IMF-002: both schemas
+      and both hashes are named), a model whose provenance dataset hash is not the sha256 of the
       dataset's manifest.json, predictions or clusters.json that do not belong to or line up with the dataset, an invalid model, a
       corrupt shard, an existing <dir>/gate.json or gate.md without --force.
 
@@ -501,13 +502,13 @@ Commands:
       only the missing games. Every refusal is exit code 2 before any game is played and before anything is written.
 
   arena validate --mode imitation --out <dir> [--config experiments/r5-imitation.json] [--r3-config experiments/r3-search.json] [--r4-config experiments/r4-value.json]
-             [--workers 5] [--timeout-ms 1800000] [--seed-prefix r5acc] [--report <file>]
+             [--workers 5] [--timeout-ms 1800000] [--seed-prefix <the acceptance prefix of the config>] [--report <file>]
   arena validate --mode imitation --plan-only --out <dir> ...   prints the plan (arms with their spec strings, games per arm in each group, the estimated core-seconds, "not calibrated" for the student); plays nothing and writes nothing
       The acceptance of the imitation student (IME-004, IME-005, IME-006): the student (the bot imit with the model of the config) against
-      the default heuristic2 and the teacher, on seeds r5acc-* (plain and mirrored) in the 14 search scenarios, grid LOS, --max-steps 3000 and a
+      the default heuristic2 and the teacher, on seeds <acceptance prefix>-* (r5acc-*, or r5bacc-* for the schema 2 student; plain and mirrored) in the 14 search scenarios, grid LOS, --max-steps 3000 and a
       per-game watchdog --timeout-ms (a limit of 300000 or less is refused; default 1800000), the same seeds in every arm. Group ATT (seeds
-      r5acc-0 .. 21, 616 games per arm): the arm as attacker vs the default H2 defender, arms student, default H2 and teacher; group PASS (r5acc-0 .. 13, 392):
-      attacker vs pass, arms student and default H2; group DEF (r5acc-0 .. 13, 392): the arm as defender vs the default H2 attacker, arms student and default H2.
+      <prefix>-0 .. 21, 616 games per arm): the arm as attacker vs the default H2 defender, arms student, default H2 and teacher; group PASS (<prefix>-0 .. 13, 392):
+      attacker vs pass, arms student and default H2; group DEF (<prefix>-0 .. 13, 392): the arm as defender vs the default H2 attacker, arms student and default H2.
       Checks PC1 strength, PC2 teacher gap (not applicable when the teacher's gain is under 0.05 or its interval does not exceed 0), PC3 cost (0.25 of a
       search teacher's median, 2 times the default H2's median for a Heuristic 2 teacher), PC4 pass guard, PC5 defender guard, PC6 integrity (student arm:
       engine rejections, fall-backs, swallowed errors, failed and capped games) and PC7 canaries, with paired intervals bootstrapped over (scenario, seed)
@@ -518,7 +519,10 @@ Commands:
       and for "insufficient data". --config is experiments/r5-imitation.json with the frozen teacher and "student": { modelPath (relative to the RL repo
       root), modelHash (the model must load and have it), datasetHash (the model's provenance must say it), gateRecord (the gate.json of arena imitation-gate,
       which must say pass for this model and dataset) } and enginePin (it must equal the pin of --r3-config, the pin of --r4-config when that file exists, and
-      the clean engine checkout; there is no override). Seed prefix: r5acc* only (every other prefix is refused, and every other command refuses r5acc).
+      the clean engine checkout; there is no override). Seed prefix (IMF-005): the config names the acceptance prefix with "acceptSeedPrefix": "r5acc" (the default, so the R5
+      config works unchanged) or "r5bacc" (R5b, the fourth seed family next to r5trn, r5cost and r5acc; the same arms, 616 / 392 / 392 games per arm and checks PC1-PC7 as R5); the
+      command takes that family only (--seed-prefix may add a suffix, r5bacc2; r5acc with an r5bacc config, r5bacc with an r5acc config, r5trn, r5cost, r4*, sval and every other
+      prefix are refused), and every other command refuses r5acc and r5bacc.
       Writes <out>/validation.json, the game records, run.json, diffs/ and the markdown report. Running again with the same --out plays only the missing games.
       Every refusal is exit code 2 before any game is played and before anything is written.
 
@@ -1611,7 +1615,7 @@ const IMITATION_RESAMPLES = 2000;
 const R4_CONFIG_DEFAULT = join(REPO_ROOT, 'experiments', 'r4-value.json');
 
 /**
- * `arena validate --mode imitation` (IME-004, IME-005, IME-006): the acceptance run of the imitation student on `r5acc` seeds. `v` holds the parsed
+ * `arena validate --mode imitation` (IME-004, IME-005, IME-006): the acceptance run of the imitation student on `r5acc` seeds (`r5bacc` when the config names it, IMF-005). `v` holds the parsed
  * options of `arena validate`; the options of the other validations do not apply. Every refusal (seed prefix, configs, model and dataset hashes,
  * gate record, engine pin, watchdog, the output directory of another run) is a usage error raised before the run is handed over, so no pool starts
  * and nothing is written.
@@ -1624,7 +1628,7 @@ async function cmdValidateImitation(v: Values, argv: string[], io: CliIo): Promi
   const workers = positiveInt(v, 'workers', 5);
   const taskTimeoutMs = positiveInt(v, 'timeout-ms', 1_800_000);
   if (taskTimeoutMs <= MIN_TIMEOUT_MS) throw new UsageError(`--timeout-ms ${taskTimeoutMs} must be above ${MIN_TIMEOUT_MS}: a watchdog at or below the 300 core-second line of the calibration would censor a slow game (a limit of 300000 or less is refused)`);
-  const prefix = optional(v, 'seed-prefix') ?? IMITATION_ACCEPT_PREFIX;
+  const explicitPrefix = optional(v, 'seed-prefix');
   const reportPath = resolve(optional(v, 'report') ?? IMITATION_REPORT_DEFAULT);
   const planOnly = v['plan-only'] === true;
   const configPath = resolve(optional(v, 'config') ?? IMITATION_CONFIG_DEFAULT);
@@ -1635,11 +1639,14 @@ async function cmdValidateImitation(v: Values, argv: string[], io: CliIo): Promi
   let r3: ReturnType<typeof loadSearchConfig>;
   let config: ReturnType<typeof loadImitationAcceptConfig>;
   let plan: ReturnType<typeof buildImitationAcceptPlan>;
+  let prefix = explicitPrefix ?? IMITATION_ACCEPT_PREFIX;
   try {
-    assertImitationPrefix(prefix, 'validate-imitation');
     r3 = loadSearchConfig(r3Path);
     config = loadImitationAcceptConfig(configPath, { r3, r4Path });
-    plan = buildImitationAcceptPlan({ prefix, studentSpec: studentSpecOf(config.student.modelFile), teacher: config.teacher });
+    // the acceptance prefix is a configuration value (IMF-005): r5acc by default (the R5 configuration), r5bacc when the configuration names it; the guard takes that family only
+    prefix = explicitPrefix ?? config.acceptSeedPrefix;
+    assertImitationPrefix(prefix, 'validate-imitation', config.acceptSeedPrefix);
+    plan = buildImitationAcceptPlan({ prefix, acceptPrefix: config.acceptSeedPrefix, studentSpec: studentSpecOf(config.student.modelFile), teacher: config.teacher });
   } catch (e) {
     throw new UsageError((e as Error).message);
   }

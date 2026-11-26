@@ -14,7 +14,7 @@ import { runTasks as poolRunTasks } from '../pool';
 import { toRunRef, writeManifest, type RunManifest } from '../provenance';
 import { forEachRecord, gameFiles, type RecordMode } from '../record';
 import { MIN_TIMEOUT_MS } from '../search/calibrateRun';
-import { assertImitationPrefix } from '../seedPrefixes';
+import { IMITATION_ACCEPT_PREFIXES, assertImitationPrefix } from '../seedPrefixes';
 import { DIAGNOSTICS_FILE, readStoredDiagnostics, type Diag } from '../tune/evaluate';
 import { writeAtomic } from '../tune/run';
 import { studentSpecOf } from '../imitation/costRun';
@@ -54,6 +54,8 @@ export interface ImitationAcceptConfig {
   file: string;
   teacher: Teacher;
   enginePin: string;
+  /** The seed family the acceptance plays: `acceptSeedPrefix` of the file, `r5acc` (R5) when it has none, `r5bacc` for R5b (IMF-005). */
+  acceptSeedPrefix: string;
   student: {
     /** As written in the file (relative to the RL repo root). */
     modelPath: string;
@@ -90,7 +92,8 @@ function readJson(path: string, what: string): unknown {
 
 /**
  * Reads and strictly validates the config of the acceptance (IME-004, "Refusals before any pool"): the frozen teacher (`loadImitationConfig`), the
- * `student` section (`modelPath`, `modelHash`, `datasetHash`, `gateRecord`, all strings), the engine pin (equal to the pin of the R3 config and,
+ * `student` section (`modelPath`, `modelHash`, `datasetHash`, `gateRecord`, all strings), the optional `acceptSeedPrefix` (`r5acc`, the default, or `r5bacc`: the seed
+ * family of the acceptance, IMF-005), the engine pin (equal to the pin of the R3 config and,
  * when that file exists and has one, of `experiments/r4-value.json`; clean and current when `engine` is given), the model (at the declared path,
  * loadable, with the declared hash and a provenance dataset hash equal to the declared one) and the gate record (a gate record that says `pass`,
  * made for this model file and this dataset). Every refusal names the file and the field.
@@ -106,6 +109,10 @@ export function loadImitationAcceptConfig(path: string, o: LoadAcceptConfigOptio
     if (typeof v !== 'string' || v.length === 0) throw new Error(`the experiment config ${path}: student.${k} is missing or not a non-empty string (IME-004)`);
     return v;
   };
+  const acceptSeedPrefix = raw['acceptSeedPrefix'] === undefined ? 'r5acc' : raw['acceptSeedPrefix'];
+  if (typeof acceptSeedPrefix !== 'string' || !(IMITATION_ACCEPT_PREFIXES as readonly string[]).includes(acceptSeedPrefix)) {
+    throw new Error(`the experiment config ${path}: acceptSeedPrefix must be ${IMITATION_ACCEPT_PREFIXES.map((p) => `"${p}"`).join(' or ')} (the seed family of the acceptance, default "r5acc"), got ${JSON.stringify(raw['acceptSeedPrefix'] ?? null)} (IMF-005)`);
+  }
   const modelPath = str('modelPath');
   const modelHash = str('modelHash');
   const datasetHash = str('datasetHash');
@@ -158,7 +165,7 @@ export function loadImitationAcceptConfig(path: string, o: LoadAcceptConfigOptio
   if (gModel['fileSha256'] !== sha256(modelBytes)) {
     throw new Error(`the gate record ${gateFile} evaluated a model file with sha256 ${String(gModel['fileSha256'])}, the file ${modelFile} has ${sha256(modelBytes)}: the model file changed after the gate`);
   }
-  return { file: path, teacher: base.teacher, enginePin: pin, student: { modelPath, modelFile, modelHash, datasetHash }, gate: { file: gateFile, decision, modelHash, datasetHash }, r4 };
+  return { file: path, teacher: base.teacher, enginePin: pin, acceptSeedPrefix, student: { modelPath, modelFile, modelHash, datasetHash }, gate: { file: gateFile, decision, modelHash, datasetHash }, r4 };
 }
 
 function checkImitationEngineAsError(engine: { commit: string | null; dirty: boolean }, pin: string): void {
@@ -172,7 +179,7 @@ function checkImitationEngineAsError(engine: { commit: string | null; dirty: boo
 
 export interface ImitationValidateOptions {
   outDir: string;
-  /** Seed prefix: `r5acc`. */
+  /** Seed prefix: `r5acc*`, or `r5bacc*` when `config.acceptSeedPrefix` names it. */
   prefix: string;
   workers: number;
   maxSteps: number;
@@ -357,7 +364,7 @@ const round2 = (xs: readonly number[]): number[] => xs.map((x) => Math.round(x *
 
 /**
  * Plays the games of the plan that have no record in `outDir` yet and judges them with `decideImitation` (IME-004, IME-005). Refuses, before anything
- * is written or played (an `ImitationValidationRefusal`): a seed prefix that is not `r5acc*`, a watchdog at or under 300 s, an engine that is not the
+ * is written or played (an `ImitationValidationRefusal`): a seed prefix that is not the acceptance prefix of the config (`r5acc*`, or `r5bacc*` for R5b), a watchdog at or under 300 s, an engine that is not the
  * recorded pin or dirty, a config whose pin is not R3's, a reused directory of another kind of run, another engine, `--max-steps`, `--record`,
  * student or teacher, and a student whose spec resolves like the default Heuristic 2 or like the teacher (the engine would not be using the model).
  */
@@ -372,13 +379,13 @@ export async function runImitationValidation(opts: ImitationValidateOptions, dep
 
   // every refusal below is an ImitationValidationRefusal (exit 2 in the CLI): nothing has been played or written yet
   const preflight = () => {
-    assertImitationPrefix(opts.prefix, 'validate-imitation');
+    assertImitationPrefix(opts.prefix, 'validate-imitation', config.acceptSeedPrefix);
     if (opts.taskTimeoutMs <= MIN_TIMEOUT_MS) {
       throw new Error(`--timeout-ms ${opts.taskTimeoutMs} is not above ${MIN_TIMEOUT_MS} ms (the 300 core-second line of the calibration): a watchdog at or below it would censor a slow game`);
     }
     if (config.enginePin !== opts.r3.enginePin) throw new Error(`the enginePin ${config.enginePin} of ${config.file} is not the engine pin ${opts.r3.enginePin} of ${opts.r3.file} (IME-004)`);
     checkImitationEngineAsError(deps.engine, config.enginePin);
-    const plan = buildImitationAcceptPlan({ prefix: opts.prefix, studentSpec, teacher: config.teacher, ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}) });
+    const plan = buildImitationAcceptPlan({ prefix: opts.prefix, acceptPrefix: config.acceptSeedPrefix, studentSpec, teacher: config.teacher, ...(opts.seeds !== undefined ? { seeds: opts.seeds } : {}) });
     const previous = checkImitationAcceptOutDir(opts.outDir, { engineCommit: deps.engine.commit, maxSteps: opts.maxSteps, record: opts.record, studentSpec: plan.arms[0]!.spec, teacherSpec: config.teacher.spec });
     const fingerprints: Record<string, string> = {};
     for (const t of plan.games) for (const spec of Object.values(t.bots)) fingerprints[spec] ??= fingerprint(spec);

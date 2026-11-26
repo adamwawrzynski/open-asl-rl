@@ -12,7 +12,7 @@ import { SEARCH_SCENARIOS, searchCanaries, uniqueSorted } from './search-plan';
  * defender against the default H2 attacker: student and default H2). No game is played here.
  */
 
-/** The seed family of the acceptance run (IME-001): only `arena validate --mode imitation` takes it. */
+/** The seed family of the acceptance run of R5 (IME-001), the default one: only `arena validate --mode imitation` takes it. R5b's is `r5bacc` (IMF-005), named by the experiment configuration. */
 export const IMITATION_ACCEPT_PREFIX = 'r5acc';
 
 /** Seeds per scenario (each seed plain and mirrored): 22 for ATT (616 games per arm) and 14 for PASS and DEF (392). */
@@ -60,8 +60,10 @@ export interface ImitationPlan {
 }
 
 export interface ImitationPlanOptions {
-  /** `r5acc*`. */
+  /** `r5acc*`, or `r5bacc*` when the experiment configuration names it as its acceptance prefix. */
   prefix: string;
+  /** The acceptance prefix the experiment configuration names (`acceptSeedPrefix`): `r5acc` (the default) or `r5bacc`. The prefix must start with it. */
+  acceptPrefix?: string;
   /** The student's spec: the `imit` variant of the model path. */
   studentSpec: string;
   teacher: { id: string; spec: string };
@@ -82,11 +84,11 @@ const GROUP_DEFS: readonly { id: ImitationGroupId; name: string; label: string; 
 ];
 
 /**
- * Plans the games. Refuses a seed prefix that is not `r5acc*`, a teacher that is the student or the default Heuristic 2 (the
+ * Plans the games. Refuses a seed prefix that does not start with the acceptance prefix of the configuration (`r5acc`, or `r5bacc` for R5b), a teacher that is the student or the default Heuristic 2 (the
  * comparison would be vacuous), and a bot that does not support its side in some scenario (a group never shrinks its denominator).
  */
 export function buildImitationAcceptPlan(o: ImitationPlanOptions): ImitationPlan {
-  assertImitationPrefix(o.prefix, 'validate-imitation');
+  assertImitationPrefix(o.prefix, 'validate-imitation', o.acceptPrefix);
   const teacherSpec = canonicalSpec(o.teacher.spec);
   if (teacherSpec === canonicalSpec(o.studentSpec)) throw new Error(`the teacher ${o.teacher.id} is the student's own spec: the teacher arm must be another bot`);
   if (teacherSpec === 'heuristic2') throw new Error('the teacher is the default Heuristic 2, which is the comparator of every group: the teacher arm must be another bot');
