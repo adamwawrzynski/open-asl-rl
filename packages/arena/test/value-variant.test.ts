@@ -146,7 +146,9 @@ describe('specs without a value are unchanged', () => {
     // Computed at the pin of R3 (078a6ff) and at this one (65d1b28): equal.
     const hashOf = (spec: string): string => resolveVariant(spec).describe().paramsHash;
     expect(hashOf(encodeVariant('mcts2', { sims: 32 }))).toBe('eff0b5e56ef0291f47b8bcb8abff4a4b773420e4506c1d883c3e74bdbaf4a4d2');
-    expect(hashOf('mcts2')).toBe('eff0b5e56ef0291f47b8bcb8abff4a4b773420e4506c1d883c3e74bdbaf4a4d2');
+    // The bare spec is the registered default, which became 16 simulations when mcts2 was registered (SEA-006, fork 7a67c2c).
+    expect(hashOf('mcts2')).toBe('ddbffe80797bb7831780c906b99a7b9c8a7d06167e1c247ce11d5604da260d89');
+    expect(hashOf(encodeVariant('mcts2', { sims: 16 }))).toBe(hashOf('mcts2'));
     expect(hashOf(encodeVariant('mcts2', { sims: 8, opponentTurns: 2, depthTurns: 2 }))).toBe('e4ec90e43fda44d3dd208af10d0dc467774624ec0d945101655ded735276c420');
     expect(hashOf(encodeVariant('greedy2', { k: 5 }))).toBe('52cfd660b8745a5f7f4b8d074dbc92c38fde27a732263ea76bc43baa24bbe7e7');
     expect(encodeVariant('mcts2', { sims: 32 })).toBe('mcts2+eyJzaW1zIjozMn0');

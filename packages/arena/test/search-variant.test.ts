@@ -145,7 +145,9 @@ describe('search bot specs: the default configuration', () => {
       expect(fingerprintOf(encodeVariant(id, {}), undefined)).toBe(botFingerprint(direct));
       expect(() => matchup(id)).not.toThrow();
     }
-    expect(fingerprintOf(encodeVariant('mcts2', { sims: 32 }), undefined)).toBe(fingerprintOf('mcts2', undefined));
+    // The default is the validated primary budget, 16 simulations (SEA-006).
+    expect(fingerprintOf(encodeVariant('mcts2', { sims: 16 }), undefined)).toBe(fingerprintOf('mcts2', undefined));
+    expect(fingerprintOf(encodeVariant('mcts2', { sims: 32 }), undefined)).not.toBe(fingerprintOf('mcts2', undefined));
     expect(fingerprintOf('mcts2', undefined)).not.toBe(fingerprintOf('heuristic2', undefined));
     expect(fingerprintOf('greedy2', undefined)).not.toBe(fingerprintOf('heuristic2', undefined));
   });

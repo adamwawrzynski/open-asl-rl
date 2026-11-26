@@ -60,6 +60,6 @@
 
 ## 10. Verify
 
-- [ ] 10.1 `pnpm test` and `pnpm typecheck` in the RL repo; `pnpm --filter @asl/bots test` plus bots and web typecheck in the fork, all green
-- [ ] 10.2 Requirement coverage: every ID of this change (EVL-001..003, SRC-001..009, SEA-001..006) appears in at least one test title; reuse `scripts/check-requirement-coverage.mjs` from the R2b change (extended to the new ID prefixes); run it
-- [ ] 10.3 Commit locally on the two branches with explicit staging; the user pushes (no push or PR step)
+- [x] 10.1 `pnpm test` and `pnpm typecheck` in the RL repo; `pnpm --filter @asl/bots test` plus bots and web typecheck in the fork, all green
+- [x] 10.2 Requirement coverage: every ID of this change (EVL-001..003, SRC-001..009, SEA-001..006) appears in at least one test title; reuse `scripts/check-requirement-coverage.mjs` from the R2b change (extended to the new ID prefixes); run it
+- [x] 10.3 Commit locally on the two branches with explicit staging; the user pushes (no push or PR step)
