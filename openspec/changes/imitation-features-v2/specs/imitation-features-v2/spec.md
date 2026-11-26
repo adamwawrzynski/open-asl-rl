@@ -20,12 +20,12 @@ the Heuristic 2 planner with the threat map of `side`, capped at `PATH_COST_CAP`
   `targetX`, `targetY`, `startX`, `startY` (the target hex and the stack's start hex in map coordinates, minus the map's minimum and divided by the map's extent, in [0, 1]; 0 when absent).
 - Candidate (group B, for the pieces the action names, or for the moving stack as in schema 1): `pinnedShare` and `brokenShare` (the fraction of the acting pieces
   that are pinned / broken, as `isPinned` / `isBroken`); `leaderPresent` (1 when a leader is among them); `stackSize` (the number of units on the start hex);
-  `mfLeft` (the remaining movement factors of the moving stack, as the rules' `unit.mf` query minus the spent ones that `moveState` records; 0 when no move is
+  `mfLeft` (the remaining movement factors of the moving stack, as the rules' `unit.mf` query minus the spent ones that `moveState` records, the minimum over the stack's units that are not stopped, for an action that names a unit of the stack; 0 when no move is
   in progress).
-- Context (group C): `nOwnMovable` (own pieces on the map that are neither pinned nor broken); `nEnemyVisible` (enemy pieces in the view); `frontDist` (the smallest
-  hex distance between an own and an enemy piece of the view, capped at 30; 30 when there is no enemy in the view); `turnsLeft` (`scenario.turns - view.turn`,
+- Context (group C): `nOwnMovable` (own pieces on the map that are neither pinned nor broken); `nEnemyVisible` (enemy pieces in the view); both count pieces of every kind except weapons (counters of kind `sw`); `frontDist` (the smallest
+  hex distance between an own and an enemy piece of the view, capped at 30; 30 when there is no enemy in the view or `side` has no piece on the map); `turnsLeft` (`scenario.turns - view.turn`,
   at least 0); `victoryFrac` (the mean over the victory observations of `side` of `min(1, current / required)` of their first metric; 0 when `side` has none or the
-  rules cannot observe them).
+  rules cannot observe them; nested `all` / `any` observations count; a `required` of 0 or less counts as 1 and a hidden requirement as 0; the ratio is not inverted for a `<` or `<=` condition).
 A piece that the action names and the view lacks keeps the schema 1 rule (`unknownPiece` 1, its piece-dependent entries 0). Every entry SHALL be finite. All functions
 SHALL be pure: no random numbers, no clock, no mutation of the view, nothing observable kept between calls (a memo keyed by the immutable view object is allowed).
 
@@ -107,7 +107,7 @@ of any count with the R5 manifest SHALL stop the extraction and be reported (a d
 random among the candidates whose (type index, numeric vector) is identical to the recorded one, over all decisions and per action type for the types with at
 least 100 decisions. `arena imitation-featcost` SHALL report, on 2000 decisions drawn by a fixed seed from the training split and replayed to their views, the
 median and p90 wall time of featurising one decision (context plus all candidates) with schema 2 and schema 1, with the machine load before and after, and the projected cost of
-one game: the median per-decision time multiplied by the median number of decisions per game of the R5 student arm (read from the R5 acceptance record). Both commands SHALL read only the TRAIN and VALIDATION splits (the test split of IMD-004 is opened once, by the gate of IME-002, and never before the model file is written, IMP-001);
+one game: the MEAN per-decision time (the median would understate it: a few large fire decisions with hundreds of candidates dominate a game's cost) multiplied by the median number of decisions per game of the R5 student arm (read from the R5 acceptance record). Both commands SHALL read only the TRAIN and VALIDATION splits (the test split of IMD-004 is opened once, by the gate of IME-002, and never before the model file is written, IMP-001);
 the ceiling command SHALL refuse the test split always (it is not an option of the command). The experiment SHALL stop,
 before any training, and report when any of these holds on the schema 2 dataset: the ceiling over all decisions of the VALIDATION split is below 0.90; the ceiling of `move.step` on
 the VALIDATION split is below 0.85; the projected cost of one game is above 3.0 core-seconds (a margin under the PC3 limit, which for the teacher of this experiment, `mcts2` at 16 simulations as in R5, is 0.25 of its median, 4.2 core-seconds at the R5 measurement; PC3 itself is decided by the acceptance, not by this projection).
@@ -131,7 +131,7 @@ that only memorises a position also raises it) and not evidence of strength: IMF
 - **THEN** its report contains the ceiling of the test split, computed in the same single opening of that split
 
 #### Scenario: Cost projection
-- **WHEN** the median featurisation time is 4 ms per decision and the student arm's median is 600 decisions per game
+- **WHEN** the mean featurisation time is 4 ms per decision and the student arm's median is 600 decisions per game
 - **THEN** the projected cost is 2.4 core-seconds and the check passes; at 6 ms it is 3.6 and the check fails
 
 ### Requirement: IMF-005 — Experiment, acceptance and report
