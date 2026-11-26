@@ -26,6 +26,8 @@ import { IMITATION_SEED_PREFIX, buildImitationPlan, estimateImitationCoreSeconds
 import { loadH2Leaderboard, resolveTeacher } from './imitation/teacher';
 import { DatasetError } from './imitation/dataset';
 import { ImitationGateInputError, runImitationGate } from './imitation/gateRun';
+import { ImitationCeilingRefusal, runImitationCeiling } from './imitation/ceilingRun';
+import { ImitationFeatcostRefusal, runImitationFeatcost } from './imitation/featcostRun';
 import { COST_SEED_PREFIX, planCostGames } from './imitation/cost';
 import { ImitationCostRefusal, formatCostPlan, runImitationCost, studentSpecOf } from './imitation/costRun';
 import { ImitationExtractRefusal, runImitationExtract, type Extractor as ImitationExtractor } from './imitation/extractRun';
@@ -375,6 +377,33 @@ Commands:
       Exit code 0 for a complete pass, 1 for an incomplete one, 2 for bad input (before any game): a seed prefix of another family, an
       engine that is dirty or not the config's pin, an invalid model, samples of another model, a <dir> of another kind of command or
       another student model, a watchdog of 300000 ms or less.
+  arena imitation-ceiling --dataset <dir> --split train|validation [--out <dir>]
+      The separability ceiling of a split of the dataset (IMF-004), a check BEFORE any training: for every decision an oracle picks uniformly
+      at random among the candidates whose (action type index, numeric vector) is identical to the recorded one (float32 values compared
+      exactly as stored), so it agrees with the teacher with probability 1/k when k candidates (the recorded one included) are identical;
+      the ceiling is the mean of that over the decisions, overall and per action type for the types with at least 100 decisions. On the
+      VALIDATION split the experiment STOPS (exit code 2, the refusal code, naming the failed condition and its threshold) when the
+      ceiling over all decisions is below 0.90 or the ceiling of move.step is below 0.85 (a move.step with fewer than 100 decisions cannot
+      be judged and fails); the thresholds are fixed in the code, there is no flag for them. On the train split the numbers are reported and
+      decide nothing (exit 0). A passing ceiling is a necessary condition, not evidence of strength. Only the TRAIN and VALIDATION splits are
+      read: --split test is refused ALWAYS (exit code 2, before the dataset is opened): the test split is opened once, by the gate of IME-002,
+      which adds the ceiling of the test split to its report. --out writes imitation-ceiling.json (the verdict record: the numbers and the
+      thresholds) and imitation-ceiling.md into <dir>; without --out nothing is written.
+  arena imitation-featcost --samples <featcost-samples.json> --r5-accept <dir> [--dataset <dir>] [--engine-pin <commit>] [--out <dir>] [--pilot]
+      The featurisation cost check (IMF-004), a check BEFORE any training: the projected cost of one game of the schema 2 student = the MEAN
+      per-decision schema 2 featurisation time (the median would understate it: a few large fire decisions dominate a game) x the MEDIAN
+      number of decisions per game of the R5 student arm. --samples is the output of the fork sampler (eval/featcost.eval.ts, 2000
+      decisions drawn by the fixed seed imf004-featcost from the TRAIN split of the recorded r5trn games, replayed to their views and timed
+      with schema 2 and schema 1 on cold views; run it from the fork worktree, packages/bots, alone on a quiet machine: COST_DIR=<r5trn records
+      dir> COST_MANIFEST=<dataset manifest.json> COST_OUT=<featcost-samples.json> nice -n 10 ../../node_modules/.bin/vitest run --config
+      vitest.eval.config.ts eval/featcost.eval.ts). --r5-accept is the R5 acceptance directory (validation.json and games-*.jsonl.gz): the
+      decisions per game are searchStats.<seat>.decisions of the seat that played imit in every game record, and must add up to the student
+      aggregates of validation.json. Reports the mean, median and p90 of both schemas, the machine load before and after (from the samples
+      file), the projection and the verdict; exit code 2 (the refusal code, naming the threshold) when the projection is above 3.0
+      core-seconds, which is a constant (no flag). --dataset checks the samples were drawn from that dataset (only its manifest.json is read),
+      --engine-pin that the sampler ran at that engine commit. A samples file that is not the IMF-004 draw (not 2000 decisions, not the fixed
+      seed, a pilot) is refused; --pilot reports a pilot file (COST_PILOT=1) as NOT the IMF-004 measurement (exit 0). No dataset sample is
+      read. --out writes imitation-featcost.json and imitation-featcost.md into <dir>; without --out nothing is written.
   arena imitation-gate --dataset <dir> --model <dir> --baseline-predictions <json> --out <dir> [--resamples 2000] [--seed 1] [--force]
       The offline gate on teacher agreement (IME-002): evaluates the trained model (<dir> of the trainer: model.json, config.json) on the
       TEST split of the dataset (opened here for the first time) and compares the student's top-1 agreement with the teacher's choice
@@ -385,7 +414,8 @@ Commands:
       dataset's clusters.json, --resamples, --seed, 95% interval) of student minus EACH baseline is above 0.05 AND the student's top-3
       agreement is above 0.70. Decisions: pass, "fail: not better than baseline" (the baselines not beaten are named; a low top-3 is
       listed too), "fail: top-3 too low"; a failing gate stops the experiment (no acceptance run). Writes gate.json (the verdict
-      record, with the dataset hash, the model hash and the featureSchema it ran with) and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for a
+      record, with the dataset hash, the model hash and the featureSchema it ran with, and the separability ceiling of the test split of
+      IMF-004, overall and per action type, computed in the same single pass over the test split) and gate.md into <dir>. Plays no game. Exit code 0 for pass, 1 for a
       failing gate, 2 for bad input (before anything is written, and before any sample is read): a model and a dataset of different feature schemas (IMF-002: both schemas
       and both hashes are named), a model whose provenance dataset hash is not the sha256 of the
       dataset's manifest.json, predictions or clusters.json that do not belong to or line up with the dataset, an invalid model, a
@@ -2504,6 +2534,48 @@ async function cmdImitationCost(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/**
+ * `arena imitation-ceiling` (IMF-004): the separability ceiling of the train or validation split. Exit 0 for a pass (or a train report), 2 for a failed
+ * check (the experiment stops before any training) or a bad input; the test split is refused always.
+ */
+async function cmdImitationCeiling(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { dataset: { type: 'string' }, split: { type: 'string' }, out: { type: 'string' } });
+  const dataset = required(v, 'dataset');
+  const split = required(v, 'split');
+  const out = optional(v, 'out');
+  try {
+    const r = await runImitationCeiling({ dataset, split, ...(out !== undefined ? { out } : {}), commandLine: `arena ${argv.join(' ')}` }, io);
+    if (r.exitCode !== 0) {
+      io.stderr.write(`imitation-ceiling: the experiment stops before any training (IMF-004): ${r.record.conditions.filter((c) => !c.pass).map((c) => c.reason).join('; ')}\n`);
+    }
+    return r.exitCode;
+  } catch (e) {
+    if (e instanceof ImitationCeilingRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
+/**
+ * `arena imitation-featcost` (IMF-004): the projected featurisation cost of one game. Exit 0 for a pass (or a pilot report), 2 when the projection is above the
+ * threshold or for a bad input (the refusal comes before anything is written).
+ */
+async function cmdImitationFeatcost(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { samples: { type: 'string' }, 'r5-accept': { type: 'string' }, dataset: { type: 'string' }, 'engine-pin': { type: 'string' }, out: { type: 'string' }, pilot: { type: 'boolean' } });
+  const samples = required(v, 'samples');
+  const r5Accept = required(v, 'r5-accept');
+  const dataset = optional(v, 'dataset');
+  const enginePin = optional(v, 'engine-pin');
+  const out = optional(v, 'out');
+  try {
+    const r = runImitationFeatcost({ samples, r5Accept, ...(dataset !== undefined ? { dataset } : {}), ...(enginePin !== undefined ? { enginePin } : {}), ...(out !== undefined ? { out } : {}), ...(v['pilot'] === true ? { pilot: true } : {}), commandLine: `arena ${argv.join(' ')}` }, io);
+    if (r.exitCode !== 0) io.stderr.write(`imitation-featcost: the experiment stops before any training (IMF-004): ${r.record.reason}\n`);
+    return r.exitCode;
+  } catch (e) {
+    if (e instanceof ImitationFeatcostRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2523,6 +2595,8 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'imitation-extract': cmdImitationExtract,
   'imitation-gate': cmdImitationGate,
   'imitation-cost': cmdImitationCost,
+  'imitation-ceiling': cmdImitationCeiling,
+  'imitation-featcost': cmdImitationFeatcost,
   validate: cmdValidate,
 };
 

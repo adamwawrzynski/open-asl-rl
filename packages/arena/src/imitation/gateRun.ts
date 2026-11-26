@@ -4,6 +4,7 @@ import { loadavg as osLoadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { loadImitationModel, scoreCandidates, type ImitationModel } from '@asl/bots';
+import { CEILING_THRESHOLDS, CeilingAccumulator, type CeilingStats } from './ceiling';
 import { CLUSTERS_FILE } from './extractRun';
 import { DatasetError, clusterSplit, readDataset, type SplitName } from './dataset';
 import { DEFAULT_RESAMPLES, DEFAULT_SEED, MIN_LOWER_BOUND, gateSettings, type GateSettings, MIN_TOP3, evaluateGate, renderGateReport, scoreDecision, typeFrequencyRanking, type GateEvaluation, type RawDecision } from './gate';
@@ -23,6 +24,9 @@ import { DEFAULT_RESAMPLES, DEFAULT_SEED, MIN_LOWER_BOUND, gateSettings, type Ga
  *
  * Feature schemas (IMF-002). The model names its feature schema (1 the R5 encoding, 2 the R5b one) and so does the dataset manifest; a model of one schema with a dataset of the
  * other is refused before the reader is opened, naming both schemas and both hashes, and `gate.json` carries the `featureSchema` the gate ran with.
+ *
+ * The separability ceiling of the TEST split (IMF-004) is added to the report (`ceiling` of gate.json, a section of gate.md): it is accumulated from the test samples
+ * as the single pass below decodes them, so the test split is opened once and there is no second read.
  *
  * Every refusal (an `ImitationGateInputError`, exit code 2) comes before anything is written.
  */
@@ -77,6 +81,8 @@ export interface GateRecord {
   comparisons: GateEvaluation['comparisons'];
   perScenario: GateEvaluation['perScenario'];
   perActionType: GateEvaluation['perActionType'];
+  /** The separability ceiling of the test split, overall and per action type (IMF-004); the gate has no threshold on it. */
+  ceiling: { split: 'test' } & CeilingStats;
   command: string;
   loadavg: { before: number[]; after: number[] };
 }
@@ -255,6 +261,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   const clusters = clusterOfEachSample(runs);
   const typeCounts = new Array<number>(manifest.actionTypes.length).fill(0);
   const raws: RawDecision[] = [];
+  const ceilingAcc = new CeilingAccumulator();
   let forced = manifest.source.forced;
   let testIndex = 0;
   let index = 0;
@@ -275,6 +282,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
         continue;
       }
       deps.onScore?.(n);
+      ceilingAcc.add(s.candidates, s.chosen, manifest.actionTypes[s.candidates[s.chosen]!.typeIndex]!);
       raws.push({
         scenario: s.meta.scenario,
         baseSeed: cluster.baseSeed,
@@ -333,6 +341,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
     comparisons: evaluation.comparisons,
     perScenario: evaluation.perScenario,
     perActionType: evaluation.perActionType,
+    ceiling: { split: 'test', ...ceilingAcc.result(CEILING_THRESHOLDS.minTypeDecisions) },
     command: opts.commandLine,
     loadavg: { before: loadBefore, after: loadAfter },
   };
@@ -340,12 +349,13 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   writeAtomic(gateJsonPath, `${JSON.stringify(record, null, 2)}\n`);
   writeAtomic(
     gateMdPath,
-    renderGateReport({ evaluation, featureSchema: model.featureSchema, forced, settings, dataset: record.dataset, model: record.model, baseline: { path: baselinePath, configHash: baseline.configHash }, command: opts.commandLine, loadavg: record.loadavg }),
+    renderGateReport({ evaluation, featureSchema: model.featureSchema, forced, settings, dataset: record.dataset, model: record.model, baseline: { path: baselinePath, configHash: baseline.configHash }, ceiling: record.ceiling, command: opts.commandLine, loadavg: record.loadavg }),
   );
   const top = evaluation.overall.student;
   io.stdout.write(
     `imitation-gate: ${evaluation.samples} test decisions in ${evaluation.clusters} clusters; student top-1 ${top.top1.toFixed(4)}, top-3 ${top.top3.toFixed(4)}\n` +
       evaluation.comparisons.map((c) => `  vs ${c.baseline}: baseline top-1 ${c.baselineTop1.toFixed(4)}, difference ${c.diff.toFixed(4)}, lower bound ${c.lo.toFixed(4)}`).join('\n') +
+      `\ntest ceiling ${record.ceiling.ceiling === null ? 'n/a' : record.ceiling.ceiling.toFixed(4)} (IMF-004: the best top-1 any scorer of these features can reach on the test decisions)` +
       `\nverdict: ${d.label}\n${d.reason}\n` +
       (d.pass ? '' : 'the gate stops the experiment: no acceptance run\n') +
       `wrote ${gateJsonPath} and ${gateMdPath}\n`,

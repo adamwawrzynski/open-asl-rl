@@ -8,6 +8,7 @@
  * that way and the Python trainer's report says so (`tieBreak`). The other baselines are deterministic rankings with the same tie rule.
  */
 import { pairedClusterBootstrap } from '../validate/stats';
+import { CEILING_EXPLANATION, ceilingTable, ceilingUnlistedNote, type CeilingStats } from './ceiling';
 
 /** The baselines of IME-002, in the order of the spec. */
 export const BASELINES = ['uniform', 'firstLegal', 'majorityType', 'contextFree'] as const;
@@ -260,6 +261,8 @@ export interface GateReportInput {
   dataset: { path: string; hash: string; engineCommit: string; counts: { train: number; validation: number; test: number } };
   model: { path: string; hash: string; fileSha256: string; datasetHash: string };
   baseline: { path: string; configHash: string };
+  /** The separability ceiling of the test split (IMF-004), computed in the same pass; its section is left out when absent. */
+  ceiling?: CeilingStats;
   /** The bootstrap settings of the run and whether it overwrote an earlier gate record. */
   settings: GateSettings;
   command: string;
@@ -318,6 +321,11 @@ export function renderGateReport(r: GateReportInput): string {
   L.push('| baseline | top-1 | student top-1 | difference | lower bound | upper bound | beaten (lower bound above 0.05) |', '|---|---:|---:|---:|---:|---:|---|');
   for (const c of e.comparisons) L.push(`| ${ARM_LABELS[c.baseline]} | ${f4(c.baselineTop1)} | ${f4(c.studentTop1)} | ${f4(c.diff)} | ${f4(c.lo)} | ${f4(c.hi)} | ${c.lo > MIN_LOWER_BOUND ? 'yes' : 'NO'} |`);
   L.push('', `Student top-1 ${f4(e.overall.student.top1)}, top-3 ${f4(e.overall.student.top3)} (the gate needs top-3 above ${MIN_TOP3.toFixed(2)}).`, '');
+  if (r.ceiling !== undefined) {
+    L.push('## Separability ceiling of the test split (IMF-004)', '', CEILING_EXPLANATION, '');
+    L.push(`Ceiling over all ${r.ceiling.decisions} test decisions: ${r.ceiling.ceiling === null ? 'n/a' : f4(r.ceiling.ceiling)} (student top-1 ${f4(e.overall.student.top1)}). Computed in the single opening of the test split, from the same decisions the student is scored on; the gate has no threshold on it (the thresholds of IMF-004 are on the validation split, checked before training).`, '');
+    L.push(...ceilingTable(r.ceiling), '', ceilingUnlistedNote(r.ceiling), '');
+  }
   L.push('## Per scenario', '', ...armTable(e.perScenario, 'scenario'), '');
   L.push('## Per action type', '', 'The action type of the teacher\'s chosen action.', '', ...armTable(e.perActionType, 'action type'), '');
   return `${L.join('\n')}\n`;
