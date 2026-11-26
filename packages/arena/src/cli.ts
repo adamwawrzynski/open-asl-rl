@@ -336,7 +336,7 @@ Commands:
       else the best registered Heuristic 2 variant of --h2-leaderboard ({ source, variants: [{ id, attackerWinRate }] }). A rejected
       verdict gives the variant; NO verdict (no --r3-validation, a missing file) is refused with exit code 2 unless
       --teacher-fallback h2 is given, and a variant without a listed win rate is marked as not ranked.
-  arena imitation-extract --in <dir> --out <dir> --config <experiments/r5-imitation.json>
+  arena imitation-extract --in <dir> --out <dir> --config <experiments/r5-imitation.json> [--feature-schema 1|2] [--same-as <r5 manifest.json>]
       Turns the records of an imitation-play run into the dataset of IMD-004: replays every game with the engine (the extractor of
       the fork), takes the decisions of the teacher seat with more than one legal action, and writes the shards (shard-NNNN.bin), the
       manifest.json (teacher, seed prefixes, engine commit, counts per split and scenario, sha256 of every shard) and
@@ -345,6 +345,12 @@ Commands:
       keys collide, stops the extraction (a replay or featurisation defect), nothing is left in <dir>; every other exclusion (no
       winner, a capped game, a mismatching checkpoint) is counted. The output is byte-identical for the same records. Refused with
       exit code 2: --in without records, an engine that is dirty or not the config's pin, a <dir> that already holds a dataset.
+      --feature-schema 1|2 (default 1: the R5 extraction, byte for byte) chooses the features of the vectors (IMF-003): 2 is the richer
+      encoding; the manifest names the schema and its name lists, and the records are sized by them. --same-as <r5 manifest.json> makes
+      it the re-extraction of the R5 records: after the last game the games, used games, samples, forced decisions, candidates, exclusions,
+      per-split, per-scenario counts, the teacher and the seed prefixes must equal those of that manifest, else exit code 2 listing both
+      numbers of every count that differs and nothing is left in <dir> (no manifest); otherwise the sha256 of that manifest file (its
+      dataset hash) and its engine commit go into the new manifest's source (sources[].derivedFrom). No game is played.
   arena imitation-cost --config <experiments/r5-imitation.json> --model <model.json> --out <dir> [--seeds 4] [--seed-prefix r5cost]
              (--decision-samples <json> | --no-decision-samples) [--acceptance-ratios <json>] [--max-steps 3000] [--timeout-ms 1800000] [--plan-only]
       The single-worker cost pass (IME-003, IMP-005). Plays ONE full game per arm, scenario and seed: the student (imit with the model),
@@ -2357,10 +2363,16 @@ async function cmdImitationExtract(argv: string[], io: CliIo): Promise<number> {
     out: { type: 'string' },
     config: { type: 'string' },
     'shard-samples': { type: 'string' },
+    'feature-schema': { type: 'string' },
+    'same-as': { type: 'string' },
   });
   const inDir = resolve(required(v, 'in'));
   const outDir = resolve(required(v, 'out'));
   const configPath = resolve(optional(v, 'config') ?? IMITATION_CONFIG_DEFAULT);
+  const schemaArg = optional(v, 'feature-schema');
+  if (schemaArg !== undefined && schemaArg !== '1' && schemaArg !== '2') throw new UsageError(`--feature-schema must be 1 or 2, got "${schemaArg}"`);
+  const featureSchema: 1 | 2 = schemaArg === '2' ? 2 : 1;
+  const sameAs = optional(v, 'same-as') === undefined ? undefined : resolve(required(v, 'same-as'));
   const shardSamples = optional(v, 'shard-samples') === undefined ? undefined : positiveInt(v, 'shard-samples', 1);
   let config: ImitationConfig;
   try {
@@ -2376,11 +2388,12 @@ async function cmdImitationExtract(argv: string[], io: CliIo): Promise<number> {
   }
   try {
     const result = await runImitationExtract(
-      { inDir, outDir, config, ...(shardSamples !== undefined ? { shardSamples } : {}) },
+      { inDir, outDir, config, featureSchema, ...(sameAs !== undefined ? { sameAs } : {}), ...(shardSamples !== undefined ? { shardSamples } : {}) },
       { engine: { commit: engineGit.commit, dirty: engineGit.dirty }, ...(io.hooks?.extractor !== undefined ? { extractor: io.hooks.extractor } : {}), log: (m) => void io.stderr.write(`${m}\n`) },
     );
     const t = result.summary.counts.total;
-    io.stdout.write(`imitation-extract: ${t.games} games, ${t.used} used, ${result.manifest.counts.samples} samples (${t.forced} forced decisions left out), ${result.manifest.shards.length} shards; excluded ${JSON.stringify(t.excluded)}\n`);
+    io.stdout.write(`imitation-extract: ${t.games} games, ${t.used} used, ${result.manifest.counts.samples} samples (${t.forced} forced decisions left out), ${result.manifest.shards.length} shards; excluded ${JSON.stringify(t.excluded)}; feature schema ${result.manifest.featureSchema}\n`);
+    if (result.derivedFrom !== undefined) io.stdout.write(`imitation-extract: games, used, samples, forced, exclusions and per-split counts equal those of the R5 manifest ${sameAs!} (dataset hash ${result.derivedFrom.datasetHash})\n`);
     io.stdout.write(`wrote ${join(outDir, 'manifest.json')} and ${join(outDir, 'extract-summary.json')}\n`);
     return 0;
   } catch (e) {

@@ -120,17 +120,7 @@ describe('[IMF-002] arena imitation-gate: a model and a dataset of different fea
     expect(() => gate(i)).toThrow(/feature schema 1.*feature schema \(none\)/s);
   });
 
-  it('[IMF-002] a model and a dataset of the same schema pass the schema check: schema 1 reaches the clusters file, schema 2 reaches the dataset reader', () => {
-    const one = inputs(1, 1, 'one');
-    expect(() => gate(one)).toThrow(/clusters\.json does not exist/); // the fixture dataset has no clusters.json: the dataset was opened, so the schema check let it through
-    const two = inputs(2, 2, 'two');
-    let message = '';
-    try {
-      gate(two);
-    } catch (e) {
-      message = (e as Error).message;
-    }
-    expect(message).not.toMatch(/the model has feature schema|feature schema 2.*feature schema 1/);
-    expect(message).not.toBe(''); // the reader of the schema 2 dataset is the extraction unit's (IMF-003); until then it is the dataset reader that refuses it
+  it('[IMF-002] a model and a dataset of the same schema pass the schema check: both reach the clusters file (the dataset reader reads schema 1 and 2, IMF-003)', () => {
+    for (const schema of [1, 2] as const) expect(() => gate(inputs(schema, schema, `s${schema}`)), String(schema)).toThrow(/clusters\.json does not exist/); // the fixture dataset has no clusters.json: the dataset was opened, so the schema check let it through
   });
 });

@@ -248,7 +248,8 @@ describe('[IMD-004] verified reading', () => {
     };
     tweak((m) => (m['schema'] = 2));
     expect(() => readDataset(out('d'))).toThrow(/schema/);
-    tweak((m) => (m['featureSchema'] = FEATURE_SCHEMA + 1));
+    // the reader reads feature schemas 1 and 2 since IMF-003 (the schema 2 cases are in imitation-extract-v2.test.ts): the next one is refused
+    tweak((m) => (m['featureSchema'] = FEATURE_SCHEMA + 2));
     expect(() => readDataset(out('d'))).toThrow(/featureSchema/);
     tweak((m) => (m['contextFeatureNames'] = [...(m['contextFeatureNames'] as string[])].reverse()));
     expect(() => readDataset(out('d'))).toThrow(/contextFeatureNames/);

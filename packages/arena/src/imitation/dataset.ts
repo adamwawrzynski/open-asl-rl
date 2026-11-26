@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { ACTION_TYPES, CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES, FEATURE_SCHEMA } from '@asl/bots';
+import { ACTION_TYPES, FEATURE_LISTS, isFeatureSchemaId, type FeatureSchemaId } from '@asl/bots';
 import { GATE_SCENARIOS as SEARCH_SCENARIOS } from '../search/gate';
 import { fnv1a32 } from '../value/split';
 import { checkSampleShape, DatasetError } from './sample';
@@ -14,7 +14,7 @@ export { DatasetError } from './sample';
 // the order is the scenario index of the metadata word. A test compares it with the fork's list.
 
 /**
- * The imitation dataset (R5, IMD-004): shards of flat little-endian binary files plus `manifest.json`, the only interface between the
+ * The imitation dataset (R5, IMD-004; feature schemas 1 and 2, IMF-002/IMF-003): shards of flat little-endian binary files plus `manifest.json`, the only interface between the
  * TypeScript side and the Python trainer. Layout of one sample (C = number of context features, K = number of candidate numeric
  * features, n = candidate count; offsets in bytes from the start of the sample; every number is little-endian):
  *
@@ -91,9 +91,25 @@ export const DEFAULT_SHARD_SAMPLES = 20000;
 const SHARD_FILE = /^shard-\d{4,}\.bin$/;
 const MAX_SCENARIO = 255;
 const MAX_TURN = 255;
-const C = CONTEXT_FEATURE_NAMES.length;
-const K = CANDIDATE_FEATURE_NAMES.length;
-const SEAT_FLAG = CONTEXT_FEATURE_NAMES.indexOf('sideIsScenarioAttacker');
+
+/** The feature schemas of the dataset, as named in a message. */
+const SCHEMAS_READ = '1 and 2';
+
+/** What one feature schema fixes in the layout: C context floats, K candidate floats and the index of the seat flag in the context. */
+interface Sizes {
+  schema: FeatureSchemaId;
+  contextNames: readonly string[];
+  candidateNames: readonly string[];
+  C: number;
+  K: number;
+  seatFlag: number;
+}
+
+function sizesOf(schema: unknown): Sizes {
+  if (!isFeatureSchemaId(schema)) throw new DatasetError(`feature schema ${JSON.stringify(schema)} is unknown: the dataset tools know feature schemas ${SCHEMAS_READ}`);
+  const lists = FEATURE_LISTS[schema];
+  return { schema, contextNames: lists.contextNames, candidateNames: lists.candidateNames, C: lists.contextNames.length, K: lists.candidateNames.length, seatFlag: lists.contextNames.indexOf('sideIsScenarioAttacker') };
+}
 
 export interface Count {
   samples: number;
@@ -147,26 +163,34 @@ export interface WriteOptions {
   teacher: { id: string; paramsHash: string };
   /** The seed prefixes the games were played under (e.g. `['r5trn']`). */
   seedPrefixes: string[];
+  /** The feature schema of the vectors (default 1, the R5 dataset): its name lists give the sizes of the records and go into the manifest. */
+  featureSchema?: FeatureSchemaId;
   /** The engine pin (the submodule commit) the features were computed with. */
   engineCommit: string;
   /** The summary JSON of every extraction the samples come from: the manifest prints their `teacherSeen` pairs and source counts. */
   summaries?: readonly ExtractSummary[];
+  /**
+   * Called with the finished manifest (counts, source) before it is written; a throw stops the write: the shards written so far are removed and no
+   * manifest is left (IMF-003: the comparison with the R5 manifest).
+   */
+  verify?: (manifest: Manifest) => void;
 }
 
 const zeroCount = (): Count => ({ samples: 0, candidates: 0 });
 const emptyByScenario = (): Record<string, Count> => Object.fromEntries(SEARCH_SCENARIOS.map((s) => [s, zeroCount()]));
 
 /** Encodes one sample (layout at the top of the file), refusing what does not fit the format. `at` names the sample in errors. */
-function encodeSample(raw: ImitationSample, at: string): { bytes: Buffer; split: SplitName; scenario: string; candidates: number } {
+function encodeSample(raw: ImitationSample, at: string, z: Sizes): { bytes: Buffer; split: SplitName; scenario: string; candidates: number } {
   const s = checkSampleShape(raw, at);
   const n = s.candidates.length;
   if (n < 1) throw new DatasetError(`${at}: candidates is empty`);
-  if (s.context.length !== C) throw new DatasetError(`${at}: context has ${s.context.length} entries, expected ${C}`);
+  const { C, K } = z;
+  if (s.context.length !== C) throw new DatasetError(`${at}: context has ${s.context.length} entries, expected ${C} (feature schema ${z.schema})`);
   if (!Number.isInteger(s.chosen) || s.chosen < 0 || s.chosen >= n) throw new DatasetError(`${at}: chosen ${s.chosen} is not an index of the ${n} candidates`);
   const scenario = SEARCH_SCENARIOS.indexOf(s.meta.scenario);
   if (scenario < 0 || scenario > MAX_SCENARIO) throw new DatasetError(`${at}: scenario "${s.meta.scenario}" is not one of the 14 SEARCH_SCENARIOS`);
   if (!Number.isInteger(s.meta.turn) || s.meta.turn < 0 || s.meta.turn > MAX_TURN) throw new DatasetError(`${at}: turn ${s.meta.turn} is outside 0..${MAX_TURN} (the metadata word holds 8 bits)`);
-  const seat = s.context[SEAT_FLAG];
+  const seat = s.context[z.seatFlag];
   if (seat !== 0 && seat !== 1) throw new DatasetError(`${at}: context sideIsScenarioAttacker is ${String(seat)}, expected 0 or 1`);
   const split = clusterSplit(s.meta.scenario, s.meta.baseSeed);
 
@@ -184,7 +208,7 @@ function encodeSample(raw: ImitationSample, at: string): { bytes: Buffer; split:
   s.context.forEach((v, i) => put(v, `context[${i}]`));
   s.candidates.forEach((c, i) => {
     if (!Number.isInteger(c.typeIndex) || c.typeIndex < 0 || c.typeIndex >= ACTION_TYPES.length) throw new DatasetError(`${at}: candidates[${i}].typeIndex ${c.typeIndex} is outside 0..${ACTION_TYPES.length - 1}`);
-    if (c.numeric.length !== K) throw new DatasetError(`${at}: candidates[${i}].numeric has ${c.numeric.length} entries, expected ${K}`);
+    if (c.numeric.length !== K) throw new DatasetError(`${at}: candidates[${i}].numeric has ${c.numeric.length} entries, expected ${K} (feature schema ${z.schema})`);
     buf.writeUInt16LE(c.typeIndex, p);
     p += 2;
     c.numeric.forEach((v, j) => put(v, `candidates[${i}].numeric[${j}]`));
@@ -232,6 +256,7 @@ export async function writeDataset(samples: Iterable<ImitationSample> | AsyncIte
   if (!Number.isInteger(shardSamples) || shardSamples < 1) throw new DatasetError(`shardSamples must be a whole number of at least 1, got ${shardSamples}`);
   if (options.seedPrefixes.length === 0 || options.seedPrefixes.some((p) => typeof p !== 'string' || p === '')) throw new DatasetError('seedPrefixes must be a non-empty list of non-empty strings');
   if (options.engineCommit === '') throw new DatasetError('engineCommit must not be empty');
+  const z = sizesOf(options.featureSchema ?? 1);
   mkdirSync(outDir, { recursive: true });
   if (readdirSync(outDir).some((f) => f === 'manifest.json' || SHARD_FILE.test(f))) throw new DatasetError(`${outDir} already holds a dataset; refusing to overwrite it`);
 
@@ -255,7 +280,7 @@ export async function writeDataset(samples: Iterable<ImitationSample> | AsyncIte
     let index = 0;
     for await (const raw of samples) {
       const m = (raw as Partial<ImitationSample> | null)?.meta;
-      const e = encodeSample(raw, `sample #${index}${m ? ` (${String(m.scenario)}, seed ${String(m.seed)}, decision ${String(m.decisionIndex)})` : ''}`);
+      const e = encodeSample(raw, `sample #${index}${m ? ` (${String(m.scenario)}, seed ${String(m.seed)}, decision ${String(m.decisionIndex)})` : ''}`, z);
       index++;
       chunks.push(e.bytes);
       inShard++;
@@ -269,10 +294,10 @@ export async function writeDataset(samples: Iterable<ImitationSample> | AsyncIte
     if (total.samples === 0) throw new DatasetError('no samples to write');
     const manifest: Manifest = {
       schema: DATASET_SCHEMA,
-      featureSchema: FEATURE_SCHEMA,
+      featureSchema: z.schema,
       actionTypes: [...ACTION_TYPES],
-      contextFeatureNames: [...CONTEXT_FEATURE_NAMES],
-      candidateFeatureNames: [...CANDIDATE_FEATURE_NAMES],
+      contextFeatureNames: [...z.contextNames],
+      candidateFeatureNames: [...z.candidateNames],
       scenarios: [...SEARCH_SCENARIOS],
       counts: { samples: total.samples, candidates: total.candidates, perSplit, perScenario, perSplitScenario },
       shards,
@@ -285,6 +310,7 @@ export async function writeDataset(samples: Iterable<ImitationSample> | AsyncIte
       sampleLayout: SAMPLE_LAYOUT,
     };
     const ordered = orderManifest(manifest);
+    options.verify?.(JSON.parse(JSON.stringify(ordered)) as Manifest);
     writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(ordered, null, 2) + '\n');
     return JSON.parse(JSON.stringify(ordered)) as Manifest;
   } catch (e) {
@@ -340,11 +366,14 @@ function checkManifest(dir: string, raw: unknown): Manifest {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return bad('not a JSON object');
   const m = raw as Record<string, unknown>;
   if (m['schema'] !== DATASET_SCHEMA) bad(`schema is ${String(m['schema'])}, this reader reads schema ${DATASET_SCHEMA}`);
-  if (m['featureSchema'] !== FEATURE_SCHEMA) bad(`featureSchema is ${String(m['featureSchema'])}, the code is at ${FEATURE_SCHEMA}`);
+  const named = m['featureSchema'];
+  if (!isFeatureSchemaId(named)) bad(`featureSchema is ${JSON.stringify(named) ?? 'missing'}, this reader reads feature schemas ${SCHEMAS_READ}`);
+  // the lists of the schema the manifest names are the code's for that schema (the sizes of the records come from them)
+  const z = sizesOf(named);
   const same: [string, unknown][] = [
     ['actionTypes', [...ACTION_TYPES]],
-    ['contextFeatureNames', [...CONTEXT_FEATURE_NAMES]],
-    ['candidateFeatureNames', [...CANDIDATE_FEATURE_NAMES]],
+    ['contextFeatureNames', [...z.contextNames]],
+    ['candidateFeatureNames', [...z.candidateNames]],
     ['scenarios', [...SEARCH_SCENARIOS]],
     ['metaLayout', JSON.parse(JSON.stringify(META_LAYOUT))],
     ['sampleLayout', JSON.parse(JSON.stringify(SAMPLE_LAYOUT))],
@@ -365,8 +394,8 @@ function checkManifest(dir: string, raw: unknown): Manifest {
 }
 
 /**
- * Opens a dataset: reads the manifest, refuses it when its schema, feature schema, vocabulary, feature names, scenario list or layout differ from
- * the code's, and verifies EVERY shard (present, byte length, sha256) before anything is decoded; the refusal names the shard. The returned reader
+ * Opens a dataset: reads the manifest, refuses it when its schema is not 1, its feature schema is not 1 or 2, or its vocabulary, feature names (those of
+ * the feature schema it names), scenario list or layout differ from the code's, and verifies EVERY shard (present, byte length, sha256) before anything is decoded; the refusal names the shard. The returned reader
  * decodes lazily and only the requested splits.
  */
 export function readDataset(dir: string, options: ReadOptions = {}): DatasetReader {
@@ -389,12 +418,14 @@ export function readDataset(dir: string, options: ReadOptions = {}): DatasetRead
   return {
     manifest,
     *samples(): Generator<DecodedSample> {
-      for (const info of manifest.shards) yield* decodeShard(checkShard(dir, info), info, wanted, options.onDecode);
+      const z = sizesOf(manifest.featureSchema);
+      for (const info of manifest.shards) yield* decodeShard(checkShard(dir, info), info, wanted, options.onDecode, z);
     },
   };
 }
 
-function* decodeShard(buf: Buffer, info: ShardInfo, wanted: ReadonlySet<number>, onDecode: ReadOptions['onDecode']): Generator<DecodedSample> {
+function* decodeShard(buf: Buffer, info: ShardInfo, wanted: ReadonlySet<number>, onDecode: ReadOptions['onDecode'], z: Sizes): Generator<DecodedSample> {
+  const { C, K } = z;
   const bad = (k: number, msg: string): never => {
     throw new DatasetError(`shard ${info.file}: sample ${k}: ${msg}`);
   };

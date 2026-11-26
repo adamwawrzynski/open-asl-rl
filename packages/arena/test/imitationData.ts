@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES } from '@asl/bots';
+import { CANDIDATE_FEATURE_NAMES, CONTEXT_FEATURE_NAMES, FEATURE_LISTS } from '@asl/bots';
 import { GATE_SCENARIOS as SEARCH_SCENARIOS } from '../src/search/gate';
 import { fnv1a32 } from '../src/value/split';
 import type { ExtractSummary, ImitationSample } from '../src/imitation/sample';
@@ -34,6 +34,8 @@ export interface SampleSpec {
   /** Candidate count. */
   n?: number;
   rnd?: () => number;
+  /** The feature schema of the vectors (default 1): the schema 2 vectors are the schema 1 values followed by extra values, as the real schema 2 features are. */
+  featureSchema?: 1 | 2;
 }
 
 /** One synthetic sample. Values are doubles that are NOT exactly float32 (so the writer's rounding is visible). */
@@ -49,6 +51,13 @@ export function makeSample(spec: SampleSpec): ImitationSample {
     numeric: Array.from({ length: CANDIDATE_FEATURE_NAMES.length }, () => rnd() / 3 - 0.1),
   }));
   const mirror = spec.mirror ?? false;
+  if (spec.featureSchema === 2) {
+    // the extra entries come from their own generator, so the decisions (the draws above) are those of the schema 1 sample
+    const extra = mulberry32(fnv1a32(`${spec.scenario}|${spec.baseSeed}|${spec.decisionIndex ?? 0}`));
+    const lists = FEATURE_LISTS[2];
+    while (context.length < lists.contextNames.length) context.push(Math.floor(extra() * 100) / 4);
+    for (const c of candidates) while (c.numeric.length < lists.candidateNames.length) c.numeric.push(extra() * 2 - 1);
+  }
   return {
     context,
     candidates,

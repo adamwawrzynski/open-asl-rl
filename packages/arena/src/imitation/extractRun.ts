@@ -7,6 +7,7 @@ import { assertImitationPrefix, IMITATION_COMMAND_PREFIX } from '../seedPrefixes
 import { GATE_SCENARIOS } from '../search/gate';
 import type { DecisionOutput, DecisionRecord, ExtractOptions } from '../../../../vendor/open-asl/packages/bots/eval/decision-extract';
 import type { ImitationConfig } from './config';
+import { isFeatureSchemaId, type FeatureSchemaId } from '@asl/bots';
 import { DatasetError, writeDataset, type Manifest } from './dataset';
 import { checkImitationEngine } from './dataplay';
 import type { ExtractSummary, ImitationSample, SummaryCounts } from './sample';
@@ -17,6 +18,11 @@ import type { ExtractSummary, ImitationSample, SummaryCounts } from './sample';
  * writer (unit B2): nothing of either is reimplemented here. This module reads the records of the directory one game at a time
  * (a game's samples go to the writer as they come, so the dataset is never held in memory), refuses every record that is not a
  * training game, stops on a replay or featurisation defect and keeps the counts that the manifest does not.
+ *
+ * The feature schema is a parameter (IMF-003, default 1 = the R5 extraction, unchanged): the fork's extractor featurises with it and the writer sizes the records
+ * and names the lists by it. `sameAs` (the manifest of the R5 dataset) turns the extraction into the re-extraction of the stored R5 records: after the last
+ * game every count must equal the R5 manifest's, else the extraction is refused (both counts named) and nothing is left; the sha256 of that manifest file
+ * (the dataset hash, as the trainer stores it) goes into `source`.
  */
 
 /** The two functions of the fork's extractor this module uses; tests pass a stand-in. */
@@ -35,6 +41,19 @@ export interface ImitationExtractOptions {
   seedPrefix?: string;
   /** Samples per shard (the writer's default is 20000). */
   shardSamples?: number;
+  /** The feature schema of the vectors: 1 (default, the R5 dataset) or 2 (IMF-003). */
+  featureSchema?: FeatureSchemaId;
+  /** The `manifest.json` of the R5 dataset these records were extracted into: the counts must equal it (IMF-003) and its hash is recorded. */
+  sameAs?: string;
+}
+
+/** What the manifest records of the R5 dataset a schema 2 dataset was derived from (`source.sources[i].derivedFrom`). */
+export interface DerivedFrom {
+  /** sha256 of the R5 `manifest.json` file: the dataset hash of the trainer's provenance. */
+  datasetHash: string;
+  featureSchema: number;
+  /** The engine commit the R5 dataset was extracted at. */
+  engineCommit: string;
 }
 
 export interface ImitationExtractDeps {
@@ -50,6 +69,8 @@ export interface ImitationExtractDeps {
 export interface ImitationExtractResult {
   manifest: Manifest;
   summary: ExtractSummary;
+  /** Set when `sameAs` was given. */
+  derivedFrom?: DerivedFrom;
 }
 
 /** A bad input of the extraction (no records, a record of another seed family, no samples): reported with exit code 2. */
@@ -86,6 +107,52 @@ function addCounts(into: SummaryCounts, from: SummaryCounts): void {
   for (const [reason, n] of Object.entries(from.excluded)) into.excluded[reason] = (into.excluded[reason] ?? 0) + n;
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Reads the manifest of the R5 dataset: refuses a file that is missing, not JSON, not a schema 1 dataset manifest with counts and source. */
+function readR5Manifest(path: string): { manifest: Manifest; derivedFrom: DerivedFrom } {
+  if (!existsSync(path)) throw new ImitationExtractRefusal(`--same-as ${path} does not exist`);
+  const bytes = readFileSync(path);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(bytes.toString('utf8'));
+  } catch (e) {
+    throw new ImitationExtractRefusal(`--same-as ${path} is not valid JSON (${(e as Error).message})`);
+  }
+  if (!isObject(raw) || !isObject(raw['counts']) || !isObject(raw['source']) || !isObject(raw['counts']['perSplit'])) throw new ImitationExtractRefusal(`--same-as ${path} is not a dataset manifest (no counts and source)`);
+  if (raw['featureSchema'] !== 1) throw new ImitationExtractRefusal(`--same-as ${path} has featureSchema ${JSON.stringify(raw['featureSchema'])}: the comparison is with the R5 dataset, which is featureSchema 1`);
+  const engineCommit = typeof raw['engineCommit'] === 'string' ? raw['engineCommit'] : '';
+  return { manifest: raw as unknown as Manifest, derivedFrom: { datasetHash: createHash('sha256').update(bytes).digest('hex'), featureSchema: 1, engineCommit } };
+}
+
+const SPLITS = ['train', 'validation', 'test'] as const;
+
+/**
+ * The counts of the new manifest that differ from the R5 manifest, each as `label: this extraction A, the R5 manifest B` (games, used, samples, forced, candidates, every
+ * exclusion reason, every split, scenario and split x scenario count) and the teacher and seed prefixes. Empty when the extraction reproduces the R5 dataset.
+ */
+export function differencesFromR5(now: Manifest, r5: Manifest): string[] {
+  const out: string[] = [];
+  const num = (label: string, a: unknown, b: unknown): void => {
+    if (a !== b) out.push(`${label}: this extraction ${String(a)}, the R5 manifest ${String(b)}`);
+  };
+  const count = (label: string, a: { samples?: number; candidates?: number } | undefined, b: { samples?: number; candidates?: number } | undefined): void => {
+    num(`${label} samples`, a?.samples ?? 0, b?.samples ?? 0);
+    num(`${label} candidates`, a?.candidates ?? 0, b?.candidates ?? 0);
+  };
+  for (const k of ['games', 'used', 'samples', 'forced'] as const) num(k, now.source[k], r5.source[k]);
+  num('candidates', now.counts.candidates, r5.counts.candidates);
+  const reasons = [...new Set([...Object.keys(now.source.excluded), ...Object.keys(r5.source.excluded ?? {})])].sort();
+  for (const reason of reasons) num(`excluded ${reason}`, now.source.excluded[reason] ?? 0, r5.source.excluded?.[reason] ?? 0);
+  for (const sp of SPLITS) count(sp, now.counts.perSplit[sp], r5.counts.perSplit[sp]);
+  for (const sc of new Set([...Object.keys(now.counts.perScenario), ...Object.keys(r5.counts.perScenario ?? {})])) count(sc, now.counts.perScenario[sc], r5.counts.perScenario?.[sc]);
+  for (const sp of SPLITS) for (const sc of new Set([...Object.keys(now.counts.perSplitScenario[sp]), ...Object.keys(r5.counts.perSplitScenario?.[sp] ?? {})])) count(`${sp} ${sc}`, now.counts.perSplitScenario[sp][sc], r5.counts.perSplitScenario?.[sp]?.[sc]);
+  if (JSON.stringify(now.teacher) !== JSON.stringify(r5.teacher)) out.push(`teacher: this extraction ${JSON.stringify(now.teacher)}, the R5 manifest ${JSON.stringify(r5.teacher)}`);
+  if (JSON.stringify(now.teacherSeen) !== JSON.stringify(r5.teacherSeen)) out.push(`teacherSeen: this extraction ${JSON.stringify(now.teacherSeen)}, the R5 manifest ${JSON.stringify(r5.teacherSeen)}`);
+  if (JSON.stringify(now.seedPrefixes) !== JSON.stringify(r5.seedPrefixes)) out.push(`seedPrefixes: this extraction ${JSON.stringify(now.seedPrefixes)}, the R5 manifest ${JSON.stringify(r5.seedPrefixes)}`);
+  return out;
+}
+
 const sorted = <T>(o: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
 /**
@@ -98,11 +165,14 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
   const fingerprint = deps.fingerprint ?? ((spec: string) => fingerprintOf(spec, undefined));
   const prefix = opts.seedPrefix ?? IMITATION_COMMAND_PREFIX['imitation-play'];
   assertImitationPrefix(prefix, 'imitation-play');
+  const featureSchema: FeatureSchemaId = opts.featureSchema ?? 1;
+  if (!isFeatureSchemaId(featureSchema)) throw new ImitationExtractRefusal(`--feature-schema ${JSON.stringify(opts.featureSchema)}: the extraction knows feature schemas 1 and 2`);
   checkImitationEngine(deps.engine, opts.config.enginePin);
   if (!existsSync(opts.inDir)) throw new ImitationExtractRefusal(`--in ${opts.inDir} does not exist`);
   const files = gameFiles(opts.inDir);
   if (files.length === 0) throw new ImitationExtractRefusal(`--in ${opts.inDir} has no records (games-*.jsonl.gz): play the games with arena imitation-play first`);
 
+  const r5 = opts.sameAs !== undefined ? readR5Manifest(opts.sameAs) : null;
   const extractor = deps.extractor ?? (await defaultExtractor());
   const print = fingerprint(opts.config.teacher.spec);
   const teacher = { id: opts.config.teacher.id, paramsHash: print.slice(print.lastIndexOf('#') + 1) };
@@ -121,7 +191,7 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
   const summary: ExtractSummary = {
     counts: { total, perScenario: {} },
     teacherSeen: [],
-    source: { tool: 'arena imitation-extract', teacherSpec: opts.config.teacher.spec, playRun, files: fileInfo },
+    source: { tool: 'arena imitation-extract', teacherSpec: opts.config.teacher.spec, playRun, files: fileInfo, ...(r5 !== null ? { derivedFrom: r5.derivedFrom } : {}) },
   };
 
   const runs: [string, string, number][] = [];
@@ -134,7 +204,7 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
       for (const rec of extractor.readDecisionRecords(path)) {
         n++;
         if (!rec.seed.startsWith(prefix)) throw new ImitationExtractRefusal(`${name}: record ${rec.key} has the seed "${rec.seed}", which is not of the training family ${prefix}*: only the games of the data play are read (IME-001)`);
-        const out = extractor.extractAll([rec], { teacher });
+        const out = extractor.extractAll([rec], { teacher, featureSchema });
         for (const reason of DEFECT_REASONS) {
           if (out.total.excluded[reason] !== undefined) throw new ImitationExtractDefect(`${name}: ${reason}: the game ${rec.scenarioId} ${rec.seed}${rec.mirror ? ' (mirrored)' : ''} (record ${rec.key}) cannot be featurised: a replay or featurisation defect, to be investigated before any dataset is written`);
         }
@@ -171,6 +241,20 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
       seedPrefixes: [prefix],
       engineCommit: deps.engine.commit!,
       summaries: [summary],
+      ...(featureSchema !== 1 ? { featureSchema } : {}),
+      ...(r5 !== null
+        ? {
+            verify: (m: Manifest): void => {
+              const diffs = differencesFromR5(m, r5.manifest);
+              if (diffs.length > 0) {
+                const shown = diffs.slice(0, 24).join('; ');
+                throw new ImitationExtractRefusal(
+                  `the re-extraction does not reproduce the R5 dataset (--same-as ${opts.sameAs}, dataset hash ${r5.derivedFrom.datasetHash}): ${diffs.length} counts differ: ${shown}${diffs.length > 24 ? `; and ${diffs.length - 24} more` : ''}. A defect of the replay or of the features, never accepted as data: no manifest is written`,
+                );
+              }
+            },
+          }
+        : {}),
       ...(opts.shardSamples !== undefined ? { shardSamples: opts.shardSamples } : {}),
     });
   } catch (e) {
@@ -190,5 +274,5 @@ export async function runImitationExtract(opts: ImitationExtractOptions, deps: I
   );
   writeFileSync(join(opts.outDir, EXTRACT_SUMMARY_FILE), `${JSON.stringify(summary, null, 2)}\n`);
   log(`imitation-extract: ${manifest.counts.samples} samples from ${total.used} of ${total.games} games in ${manifest.shards.length} shards`);
-  return { manifest, summary };
+  return { manifest, summary, ...(r5 !== null ? { derivedFrom: r5.derivedFrom } : {}) };
 }
