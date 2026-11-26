@@ -237,6 +237,20 @@ export function evaluateGate(samples: readonly GateSample[], opts: { resamples?:
 
 // ------------------------------------------------------------------------------------------------------------------ report
 
+/** The knobs of the run: anything but the defaults (or an overwrite of an earlier record) is flagged, since a borderline verdict could be re-rolled with them. */
+export interface GateSettings {
+  resamples: number;
+  seed: number;
+  force: boolean;
+  /** `gate.json` of an earlier run was replaced (it is kept as `gate.json.<sha8>.bak`). */
+  overwrote: boolean;
+  nonDefault: boolean;
+}
+
+export function gateSettings(o: { resamples: number; seed: number; force: boolean; overwrote: boolean }): GateSettings {
+  return { ...o, nonDefault: o.resamples !== DEFAULT_RESAMPLES || o.seed !== DEFAULT_SEED || o.overwrote };
+}
+
 export interface GateReportInput {
   evaluation: GateEvaluation;
   /** Forced decisions (one legal action) the extraction left out: they are no sample. */
@@ -244,6 +258,8 @@ export interface GateReportInput {
   dataset: { path: string; hash: string; engineCommit: string; counts: { train: number; validation: number; test: number } };
   model: { path: string; hash: string; fileSha256: string; datasetHash: string };
   baseline: { path: string; configHash: string };
+  /** The bootstrap settings of the run and whether it overwrote an earlier gate record. */
+  settings: GateSettings;
   command: string;
   /** The load averages (1, 5, 15 minutes) before and after the gate run. */
   loadavg: { before: number[]; after: number[] } | null;
@@ -265,6 +281,14 @@ export function renderGateReport(r: GateReportInput): string {
   const d = e.decision;
   const L: string[] = [];
   L.push('# Imitation gate (IME-002)', '');
+  if (r.settings.nonDefault) {
+    const why = [
+      ...(r.settings.seed !== DEFAULT_SEED ? [`seed ${r.settings.seed} (the gate's seed is ${DEFAULT_SEED})`] : []),
+      ...(r.settings.resamples !== DEFAULT_RESAMPLES ? [`${r.settings.resamples} resamples (the gate's number is ${DEFAULT_RESAMPLES})`] : []),
+      ...(r.settings.overwrote ? ['this run overwrote an earlier gate record with --force (kept as gate.json.<sha8>.bak)'] : []),
+    ];
+    L.push(`> **NON-DEFAULT SETTINGS**: ${why.join('; ')}. The thresholds were fixed before any data; a verdict from changed bootstrap settings is not the gate's verdict unless the change is explained.`, '');
+  }
   L.push('## Decision', '');
   L.push(`**${d.label}**: ${d.reason}`);
   if (d.pass) L.push('', 'The experiment goes on: the acceptance run may be played.');

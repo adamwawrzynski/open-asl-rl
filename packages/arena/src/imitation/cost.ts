@@ -295,6 +295,10 @@ export interface CostReportInput {
   teacher: { id: string; source: string };
   decisions: DecisionSummary | null;
   decisionsInfo: { path: string; enginePin: string; loadavgBefore: number[]; loadavgAfter: number[] } | null;
+  /** True when the run was started with --no-decision-samples: the per-decision numbers are explicitly skipped. */
+  decisionsSkipped: boolean;
+  /** The first (uncached) load of the student model, in milliseconds. */
+  modelLoadMs: number;
   crossCheck: CrossCheckRow[] | null;
   command: string;
   /** The (arm, scenario, seed) triples without a game: the pass is incomplete and no ratio is given. */
@@ -351,7 +355,9 @@ export function renderCostReport(r: CostReportInput): string {
     else if (r.crossCheck.every((c) => c.agrees === true)) L.push(`Both ratios agree within a factor of ${CROSS_CHECK_FACTOR}.`, '');
   }
   if (r.decisions === null || r.decisionsInfo === null) {
-    L.push('## Per decision', '', 'No per-decision samples were given (--decision-samples): run the fork timer `eval/imit-cost.eval.ts` and pass its samples file to report the milliseconds per decision of IMP-005.', '');
+    L.push('## Per decision', '');
+    if (r.decisionsSkipped) L.push('The per-decision milliseconds of IMP-005 were explicitly skipped (--no-decision-samples): this report has no per-decision numbers.', '');
+    else L.push('No per-decision samples were given (--decision-samples): run the fork timer `eval/imit-cost.eval.ts` and pass its samples file to report the milliseconds per decision of IMP-005.', '');
   } else {
     L.push('## Per decision', '');
     L.push(`Milliseconds of ONE decision of the student on decisions with more than one legal action taken from recorded games, featurisation (\`contextFeatures\` and \`candidateFeatures\` of every legal action) and scoring (\`scoreCandidates\`) timed apart, in a single process. Samples file \`${r.decisionsInfo.path}\` (fork engine pin \`${r.decisionsInfo.enginePin}\`); machine load average before ${load(r.decisionsInfo.loadavgBefore)}, after ${load(r.decisionsInfo.loadavgAfter)}.`, '');
@@ -364,6 +370,7 @@ export function renderCostReport(r: CostReportInput): string {
   L.push(`- command: \`${r.command}\``);
   L.push(`- teacher: \`${r.teacher.id}\`, ${r.teacher.source}`);
   L.push(`- student model: \`${r.modelPath}\`, model hash \`${r.modelHash}\``);
+  L.push(`- model load (read, parse, validate; first, uncached load in this process): ${r.modelLoadMs.toFixed(1)} ms. The arena caches a loaded model per process (keyed by path, mtime and size), so a game does not pay it again; at most the first student game of a worker process includes it once, it is not charged to every game`);
   L.push(`- engine pin: \`${r.enginePin}\``);
   L.push(`- machine load average before the pass: ${load(r.load.before)}`);
   L.push(`- machine load average after the pass: ${load(r.load.after)}`);

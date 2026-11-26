@@ -35,14 +35,15 @@ interface World {
  * (random weights) whose directory holds model.json and config.json, and the predictions file of a context-free baseline. `teacher`: `'student'` makes the
  * teacher choose what the student ranks first (the student agrees 100%), `'random'` makes it choose at random.
  */
-async function world(o: { teacher: 'student' | 'random'; name?: string; contextFree?: 'random' | 'teacher'; skewTypes?: boolean }): Promise<World> {
+async function world(o: { teacher: 'student' | 'random'; name?: string; contextFree?: 'random' | 'teacher'; skewTypes?: boolean; provenanceConfig?: object | null }): Promise<World> {
   const root = join(dir, o.name ?? 'w');
   const modelDoc0 = imitationModelJson({ seed: 3 });
   const model0 = loadImitationModel(modelDoc0);
   const rnd = mulberry32(11);
   // clusters: enough of each split; a cluster is (scenario, baseSeed)
   const clusters: { scenario: string; baseSeed: string }[] = [];
-  const want = { train: 40, validation: 10, test: 40 };
+  // the skew world has FEWER train clusters than validation ones, so that counting the validation split would change the most frequent type
+  const want = o.skewTypes === true ? { train: 10, validation: 40, test: 40 } : { train: 40, validation: 10, test: 40 };
   const have = { train: 0, validation: 0, test: 0 };
   for (let k = 0; clusters.length < 90 && k < 5000; k++) {
     const scenario = GATE_SCENARIOS[k % 3]!;
@@ -65,8 +66,8 @@ async function world(o: { teacher: 'student' | 'random'; name?: string; contextF
         s.chosen = logits.reduce((best, v, i) => (v > logits[best]! ? i : best), 0);
       }
       if (o.skewTypes === true) {
-        // every candidate has type 3 except the teacher's choice, whose type depends on the split: 7 in train, 9 in validation, 5 in test
-        const type = { train: 7, validation: 9, test: 5 }[clusterSplit(c.scenario, c.baseSeed)];
+        // every candidate has type 3 except the teacher's choice, whose type depends on the split: 7 in train, 5 in validation and in test
+        const type = { train: 7, validation: 5, test: 5 }[clusterSplit(c.scenario, c.baseSeed)];
         s.candidates.forEach((x, i) => (x.typeIndex = i === s.chosen ? type : 3));
       }
       samples.push(s);
@@ -80,7 +81,8 @@ async function world(o: { teacher: 'student' | 'random'; name?: string; contextF
   writeFileSync(join(dataset, 'clusters.json'), JSON.stringify({ schema: 1, manifestSha256: datasetHash, samples: samples.length, runs }));
   const model = join(root, 'model');
   mkdirSync(model, { recursive: true });
-  const doc = imitationModelJson({ seed: 3 }, { provenance: { ...(modelDoc0['provenance'] as object), datasetHash } });
+  const prov = { ...(modelDoc0['provenance'] as object), datasetHash, ...(o.provenanceConfig === null ? {} : { config: o.provenanceConfig ?? CONFIG }) };
+  const doc = imitationModelJson({ seed: 3 }, { provenance: prov });
   writeFileSync(join(model, 'model.json'), JSON.stringify(doc));
   writeFileSync(join(model, 'config.json'), JSON.stringify(CONFIG));
   const test = samples.filter((s) => clusterSplit(s.meta.scenario, s.meta.baseSeed) === 'test');
@@ -190,12 +192,52 @@ describe('[IME-002] arena imitation-gate: the verdict and the exit codes', () =>
   });
 
   it('the most frequent type is read from the TRAIN split only, never from the validation or the test split it is judged on', async () => {
-    // train: the teacher's choice has type 7 (120 samples); test: type 5 (120 samples, a tie with 7 would go to 5 if the test split were counted)
+    // train: the teacher's choice has type 7 (30 samples); validation and test: type 5 (120 samples each): counting either of them would rank type 5 first
     const w = await world({ teacher: 'random', skewTypes: true });
     await run(args(w));
     const j = JSON.parse(readFileSync(join(outDir(), 'gate.json'), 'utf8'));
     // type 7 is the most frequent in train but never legal in the test samples; the next ranked legal type is 3 (rank order by index among the unseen ones): never the teacher's type 5
     expect(j.overall.majorityType.top1).toBeLessThan(0.2);
+  });
+
+  it('non-default bootstrap settings and an overwrite are flagged prominently in gate.md and recorded in gate.json (no verdict shopping)', async () => {
+    const w = await world({ teacher: 'random' });
+    await run(args(w));
+    let j = JSON.parse(readFileSync(join(outDir(), 'gate.json'), 'utf8'));
+    expect(j.settings).toEqual({ resamples: 200, seed: 1, force: false, overwrote: false, nonDefault: true });
+    // resamples 200 is not the default 2000
+    expect(readFileSync(join(outDir(), 'gate.md'), 'utf8')).toMatch(/NON-DEFAULT/);
+    const d = await run(['--dataset', w.dataset, '--model', w.model, '--baseline-predictions', w.baseline, '--out', join(dir, 'out2')]);
+    expect(d.code).toBeGreaterThanOrEqual(0);
+    j = JSON.parse(readFileSync(join(dir, 'out2', 'gate.json'), 'utf8'));
+    expect(j.settings).toEqual({ resamples: 2000, seed: 1, force: false, overwrote: false, nonDefault: false });
+    expect(readFileSync(join(dir, 'out2', 'gate.md'), 'utf8')).not.toMatch(/NON-DEFAULT/);
+    const seeded = await run(['--dataset', w.dataset, '--model', w.model, '--baseline-predictions', w.baseline, '--out', join(dir, 'out3'), '--seed', '7']);
+    expect(seeded.code).toBeGreaterThanOrEqual(0);
+    expect(readFileSync(join(dir, 'out3', 'gate.md'), 'utf8')).toMatch(/NON-DEFAULT[^\n]*seed 7/);
+  });
+
+  it('--force over an earlier gate keeps the earlier record (gate.json.<sha8>.bak) and says so in the report', async () => {
+    const w = await world({ teacher: 'random' });
+    await run(args(w));
+    const first = readFileSync(join(outDir(), 'gate.json'), 'utf8');
+    await run(args(w, ['--seed', '9', '--force']));
+    const j = JSON.parse(readFileSync(join(outDir(), 'gate.json'), 'utf8'));
+    expect(j.settings).toMatchObject({ seed: 9, force: true, overwrote: true, nonDefault: true });
+    const backups = readdirSync(outDir()).filter((f) => /^gate\.json\.[0-9a-f]{8}\.bak$/.test(f));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(outDir(), backups[0]!), 'utf8')).toBe(first);
+    expect(readFileSync(join(outDir(), 'gate.md'), 'utf8')).toMatch(/NON-DEFAULT[^\n]*(overwr|--force)/i);
+  });
+
+  it('an overwrite alone (default seed and resamples) is already non-default', async () => {
+    const w = await world({ teacher: 'random' });
+    const d = ['--dataset', w.dataset, '--model', w.model, '--baseline-predictions', w.baseline, '--out', outDir()];
+    await run(d);
+    await run([...d, '--force']);
+    const j = JSON.parse(readFileSync(join(outDir(), 'gate.json'), 'utf8'));
+    expect(j.settings).toEqual({ resamples: 2000, seed: 1, force: true, overwrote: true, nonDefault: true });
+    expect(readFileSync(join(outDir(), 'gate.md'), 'utf8')).toMatch(/NON-DEFAULT[^\n]*overwrote/);
   });
 
   it('the seed and the resamples are recorded and change the interval, never the point estimates', async () => {
@@ -314,13 +356,58 @@ describe('[IME-002] arena imitation-gate: refusals exit 2 before anything is wri
     expect(again.code).toBe(2);
     expect(again.err).toMatch(/already exists.*--force/);
     expect((await run(args(w, ['--force']))).code).toBe(0);
-    expect(readdirSync(outDir()).sort()).toEqual(['gate.json', 'gate.md']);
+    expect(readdirSync(outDir()).filter((f) => !f.endsWith('.bak')).sort()).toEqual(['gate.json', 'gate.md']);
   });
 
   it('refuses a bad --resamples or --seed', async () => {
     const w = await world({ teacher: 'student' });
     await refused(args(w, ['--resamples', '0']), /--resamples/);
     await refused(args(w, ['--seed', '-1']), /--seed/);
+    await refused(args(w, ['--seed', 'abc']), /--seed/);
+  });
+
+  it('refuses predictions of another schema or split, and a model directory without a usable config.json', async () => {
+    const w = await world({ teacher: 'student' });
+    const p = JSON.parse(readFileSync(w.baseline, 'utf8'));
+    writeFileSync(w.baseline, JSON.stringify({ ...p, schema: 2 }));
+    await refused(args(w), /schema/);
+    writeFileSync(w.baseline, JSON.stringify({ ...p, split: 'validation' }));
+    await refused(args(w), /split/);
+    writeFileSync(w.baseline, JSON.stringify(p));
+    const cfg = join(w.model, 'config.json');
+    const good = readFileSync(cfg, 'utf8');
+    rmSync(cfg);
+    await refused(args(w), /config\.json/);
+    writeFileSync(cfg, '[1]');
+    await refused(args(w), /config\.json/);
+    writeFileSync(cfg, good);
+  });
+
+  it('refuses a config.json that is not the configuration the model was trained with (model provenance config), and a model without one', async () => {
+    const w = await world({ teacher: 'student' });
+    const cfg = join(w.model, 'config.json');
+    writeFileSync(cfg, JSON.stringify({ ...CONFIG, headHidden: [99] }));
+    await refused(args(w), /config\.json.*(provenance|model)/is);
+    const w2 = await world({ teacher: 'student', name: 'w2', provenanceConfig: null });
+    await refused(['--dataset', w2.dataset, '--model', w2.model, '--baseline-predictions', w2.baseline, '--out', outDir(), '--resamples', '50'], /provenance.*config|config.*provenance/is);
+  });
+
+  it('refuses a model whose logits are not finite, naming the test sample (the bot would fall back to Heuristic 2 there)', async () => {
+    const w = await world({ teacher: 'student' });
+    let calls = 0;
+    expect(() =>
+      runImitationGate(
+        { dataset: w.dataset, model: w.model, baselinePredictions: w.baseline, out: outDir(), resamples: 50, commandLine: 'c' },
+        { stdout: { write: () => true } },
+        {
+          score: (ctx, cands, model) => {
+            const call = ++calls;
+            return scoreCandidates(ctx, cands, model).map((x, i) => (call === 5 && i === 2 ? Number.NaN : x));
+          },
+        },
+      ),
+    ).toThrow(/finite.*test sample \d+|test sample \d+.*finite/is);
+    expect(existsSync(outDir())).toBe(false);
   });
 });
 

@@ -244,6 +244,8 @@ describe('[IME-003] the cost report', () => {
     teacher: { id: 'mcts2', source: 'R3 verdict' },
     decisions: null as ReturnType<typeof summarizeDecisions> | null,
     decisionsInfo: null as { path: string; enginePin: string; loadavgBefore: number[]; loadavgAfter: number[] } | null,
+    decisionsSkipped: false,
+    modelLoadMs: 12.5,
     crossCheck: null as ReturnType<typeof crossCheck> | null,
     command: 'arena imitation-cost --config c',
     incomplete: [] as { arm: string; scenario: string; seed: string }[],
@@ -280,8 +282,15 @@ describe('[IME-003] the cost report', () => {
     expect(text).toMatch(/PC3[^\n]*acceptance games/i);
   });
 
+  it('reports the one-time model load apart from the games', () => {
+    const text = renderCostReport(input());
+    expect(text).toMatch(/model load[^\n]*12\.5 ms/i);
+    expect(text).toMatch(/not (charged|paid)[^\n]*every game|once per process|cache/i);
+  });
+
   it('says what the per-decision samples are and their load, or that they are missing', () => {
     expect(renderCostReport(input())).toMatch(/per-decision[^\n]*not given|no per-decision samples/i);
+    expect(renderCostReport(input({ decisionsSkipped: true }))).toMatch(/explicitly skipped.*--no-decision-samples/is);
     const d = summarizeDecisions(parseDecisionSamples(samplesDoc()));
     const text = renderCostReport(input({ decisions: d, decisionsInfo: { path: '/s.json', enginePin: 'FORKPIN', loadavgBefore: [0.5, 1, 1], loadavgAfter: [0.75, 1, 1] } }));
     expect(text).toContain('## Per decision');

@@ -52,6 +52,8 @@ export interface ImitationCostOptions {
   taskTimeoutMs: number;
   /** The samples file of the fork's per-decision timer. */
   decisionSamples?: string;
+  /** `--no-decision-samples`: the per-decision numbers are explicitly skipped (exactly one of this and `decisionSamples` is required). */
+  noDecisionSamples?: boolean;
   /** The cost ratios of the acceptance games (`{ studentOverTeacher, studentOverH2 }`) for the cross-check. */
   acceptanceRatios?: string;
   commandLine: string;
@@ -180,7 +182,13 @@ export async function runImitationCost(opts: ImitationCostOptions, deps: Imitati
     if (e instanceof ImitationPlayRefusal) throw new ImitationCostRefusal(e.message);
     throw e;
   }
+  if (opts.decisionSamples !== undefined && opts.noDecisionSamples === true) throw new ImitationCostRefusal('give --decision-samples or --no-decision-samples, not both');
+  if (opts.decisionSamples === undefined && opts.noDecisionSamples !== true) {
+    throw new ImitationCostRefusal('the report needs the per-decision milliseconds of IMP-005: give --decision-samples <samples.json> (the output of the fork timer eval/imit-cost.eval.ts), or --no-decision-samples to skip them explicitly');
+  }
+  const loadStarted = performance.now();
   const model = readModel(modelPath);
+  const modelLoadMs = performance.now() - loadStarted;
   const samples = opts.decisionSamples === undefined ? null : readDecisionSamples(resolve(opts.decisionSamples), model, opts.config.enginePin);
   const acceptance = opts.acceptanceRatios === undefined ? null : readAcceptanceRatios(resolve(opts.acceptanceRatios));
   let plan: CostPlan;
@@ -275,6 +283,8 @@ export async function runImitationCost(opts: ImitationCostOptions, deps: Imitati
       teacher: { id: opts.config.teacher.id, source: opts.config.teacher.source },
       decisions,
       decisionsInfo,
+      decisionsSkipped: samples === null,
+      modelLoadMs,
       crossCheck: cross,
       command: opts.commandLine,
       incomplete,
@@ -302,6 +312,8 @@ export async function runImitationCost(opts: ImitationCostOptions, deps: Imitati
         arms: armDoc,
         ratios,
         decisions,
+        decisionsSkipped: samples === null,
+        modelLoad: { path: modelPath, ms: modelLoadMs },
         decisionSamples: samples === null ? null : { ...decisionsInfo, modelHash: samples.modelHash, config: samples.config, source: samples.source },
         crossCheck: cross,
         runId: deps.manifest.id,
@@ -321,6 +333,7 @@ export async function runImitationCost(opts: ImitationCostOptions, deps: Imitati
   if (complete) io.stdout.write(`student / teacher ${fmt(ratios.studentOverTeacher)}, student / default Heuristic 2 ${fmt(ratios.studentOverH2)}\n`);
   else io.stdout.write(`the pass is incomplete: ${incomplete.length} games have no record (the arms do not hold the same positions): run the same command again with the same --out to play them\n`);
   if (cross !== null) for (const c of cross) io.stdout.write(`cross-check ${c.name}: ${c.agrees === null ? 'not checkable' : c.agrees ? 'agrees' : 'DISAGREES'} (factor ${c.factor === null ? 'n/a' : c.factor.toFixed(3)})\n`);
+  io.stdout.write(`model load (first, uncached): ${modelLoadMs.toFixed(1)} ms, reported apart from the games\n`);
   io.stdout.write(`wrote ${reportPath} and ${summaryPath}\n`);
   return { exitCode: complete ? 0 : 1, complete, reportPath, summaryPath, played: result.written, alreadyPlayed: done.size };
 }

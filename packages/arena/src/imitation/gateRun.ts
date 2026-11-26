@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { loadavg as osLoadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { loadImitationModel, scoreCandidates, type ImitationModel } from '@asl/bots';
 import { CLUSTERS_FILE } from './extractRun';
 import { DatasetError, clusterSplit, readDataset, type SplitName } from './dataset';
-import { DEFAULT_RESAMPLES, DEFAULT_SEED, MIN_LOWER_BOUND, MIN_TOP3, evaluateGate, renderGateReport, scoreDecision, typeFrequencyRanking, type GateEvaluation, type RawDecision } from './gate';
+import { DEFAULT_RESAMPLES, DEFAULT_SEED, MIN_LOWER_BOUND, gateSettings, type GateSettings, MIN_TOP3, evaluateGate, renderGateReport, scoreDecision, typeFrequencyRanking, type GateEvaluation, type RawDecision } from './gate';
 
 /**
  * `arena imitation-gate` (IME-002): the offline gate on teacher agreement. Reads the dataset (manifest and shards, every shard verified), the model
@@ -48,6 +48,8 @@ export interface GateRunDeps {
   /** Test seams: called for every sample the reader decodes (by split) and for every test sample that is scored. */
   onDecode?: (split: SplitName) => void;
   onScore?: (candidates: number) => void;
+  /** The student's scorer; default `scoreCandidates` (a seam for tests). */
+  score?: typeof scoreCandidates;
 }
 
 export interface GateRecord {
@@ -58,6 +60,7 @@ export interface GateRecord {
   notBeaten: string[];
   top3Low: boolean;
   thresholds: { minLowerBound: number; minTop3: number };
+  settings: GateSettings;
   bootstrap: GateEvaluation['bootstrap'];
   samples: number;
   clusters: number;
@@ -158,6 +161,13 @@ function* clusterOfEachSample(runs: readonly [string, string, number][]): Genera
   for (const [scenario, baseSeed, count] of runs) for (let i = 0; i < count; i++) yield { scenario, baseSeed };
 }
 
+function finiteLogits(logits: number[], testSample: number, n: number): number[] {
+  if (logits.length !== n || logits.some((x) => typeof x !== 'number' || !Number.isFinite(x))) {
+    throw new ImitationGateInputError(`the student's logits are not finite for test sample ${testSample} (${n} legal actions): the bot would play Heuristic 2 there, so the model cannot be evaluated as a policy`);
+  }
+  return logits;
+}
+
 /** Runs the gate; see the module comment. Throws `ImitationGateInputError` for every refusal. */
 export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: string): unknown } }, deps: GateRunDeps = {}): GateRunResult {
   const loadavg = deps.loadavg ?? osLoadavg;
@@ -197,6 +207,12 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   }
   const modelConfig = readJson(join(modelDir, 'config.json'), 'the model configuration');
   if (!isRecord(modelConfig)) throw new ImitationGateInputError(`${join(modelDir, 'config.json')} is not a JSON object`);
+  // config.json must be the configuration THIS model was trained with: the trainer stores the resolved configuration in the model's provenance (the loader ignores
+  // that key, so it is read from the document). Its hash (`configHash`) is of Python's canonical JSON, which cannot be reproduced from parsed JSON (1.0 and 1, 1e-05
+  // and 0.00001), so the configurations are compared by value.
+  const provenance = (JSON.parse(modelBytes.toString('utf8')) as { provenance?: Record<string, unknown> }).provenance;
+  if (!isRecord(provenance?.['config'])) throw new ImitationGateInputError(`${modelPath} has no provenance.config: the gate cannot tell that ${join(modelDir, 'config.json')} is the configuration of this model (the trainer writes it)`);
+  if (!isDeepStrictEqual(provenance['config'], modelConfig)) throw new ImitationGateInputError(`${join(modelDir, 'config.json')} is not the configuration in the provenance of ${modelPath} (the model was trained with ${JSON.stringify(provenance['config'])}): the baseline would be compared with another configuration`);
 
   let reader: ReturnType<typeof readDataset>;
   try {
@@ -210,6 +226,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   if (testCount < 1) throw new ImitationGateInputError(`the dataset has no test samples`);
   const runs = readClusters(datasetDir, datasetHash, manifest.counts.samples);
   const baseline = readBaseline(baselinePath, datasetHash, modelConfig, testCount);
+  const score = deps.score ?? scoreCandidates;
 
   // 2. one pass over the samples in dataset order: the train split gives the type frequencies, the test split is scored
   const clusters = clusterOfEachSample(runs);
@@ -242,7 +259,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
         n,
         chosen: s.chosen,
         candidateTypes: s.candidates.map((c) => c.typeIndex),
-        studentLogits: scoreCandidates(s.context, s.candidates, model),
+        studentLogits: finiteLogits(score(s.context, s.candidates, model), j, n),
         contextFreeTop3: baseline.top3[j]!,
       });
     }
@@ -263,6 +280,9 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   const loadAfter = loadavg();
 
   // 3. write
+  const overwrote = existsSync(gateJsonPath);
+  const settings = gateSettings({ resamples, seed, force: opts.force === true, overwrote });
+  if (overwrote) copyFileSync(gateJsonPath, join(outDir, `gate.json.${sha256(readFileSync(gateJsonPath)).slice(0, 8)}.bak`));
   const d = evaluation.decision;
   const record: GateRecord = {
     schema: 1,
@@ -272,6 +292,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
     notBeaten: [...d.notBeaten],
     top3Low: d.top3Low,
     thresholds: { minLowerBound: MIN_LOWER_BOUND, minTop3: MIN_TOP3 },
+    settings,
     bootstrap: evaluation.bootstrap,
     samples: evaluation.samples,
     clusters: evaluation.clusters,
@@ -295,7 +316,7 @@ export function runImitationGate(opts: GateRunOptions, io: { stdout: { write(s: 
   writeAtomic(gateJsonPath, `${JSON.stringify(record, null, 2)}\n`);
   writeAtomic(
     gateMdPath,
-    renderGateReport({ evaluation, forced, dataset: record.dataset, model: record.model, baseline: { path: baselinePath, configHash: baseline.configHash }, command: opts.commandLine, loadavg: record.loadavg }),
+    renderGateReport({ evaluation, forced, settings, dataset: record.dataset, model: record.model, baseline: { path: baselinePath, configHash: baseline.configHash }, command: opts.commandLine, loadavg: record.loadavg }),
   );
   const top = evaluation.overall.student;
   io.stdout.write(

@@ -274,6 +274,7 @@ describe('[IME-002] the tables of the report', () => {
     const text = renderGateReport({
       evaluation: e,
       forced: 12,
+      settings: { resamples: 2000, seed: 1, force: false, overwrote: false, nonDefault: false },
       dataset: { path: '/d', hash: 'DATASETHASH', engineCommit: 'ENGINEPIN', counts: { train: 5, validation: 2, test: 3 } },
       model: { path: '/m', hash: 'MODELHASH', fileSha256: 'FILEHASH', datasetHash: 'DATASETHASH' },
       baseline: { path: '/b.json', configHash: 'CFHASH' },
@@ -298,6 +299,7 @@ describe('[IME-002] the tables of the report', () => {
     const text = renderGateReport({
       evaluation: e,
       forced: 0,
+      settings: { resamples: 2000, seed: 1, force: false, overwrote: false, nonDefault: false },
       dataset: { path: '/d', hash: 'H', engineCommit: 'E', counts: { train: 1, validation: 1, test: 1 } },
       model: { path: '/m', hash: 'M', fileSha256: 'F', datasetHash: 'H' },
       baseline: { path: '/b.json', configHash: 'C' },
@@ -314,6 +316,7 @@ describe('[IME-002] the tables of the report', () => {
     const text = renderGateReport({
       evaluation: e,
       forced: 0,
+      settings: { resamples: 2000, seed: 1, force: false, overwrote: false, nonDefault: false },
       dataset: { path: '/d', hash: 'H', engineCommit: 'E', counts: { train: 1, validation: 1, test: 1 } },
       model: { path: '/m', hash: 'M', fileSha256: 'F', datasetHash: 'H' },
       baseline: { path: '/b.json', configHash: 'C' },

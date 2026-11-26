@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFAULT_GREEDY2_CONFIG,
@@ -129,9 +129,26 @@ const VALUE_KEY = 'value';
 function loadModelFile<T>(key: string, path: unknown, load: (json: unknown) => T): { model: T } | { problem: string } {
   if (typeof path !== 'string' || path.length === 0) return { problem: `configuration key "${key}" must be the path of a model file (a non-empty string), got ${typeof path === 'string' ? 'an empty string' : typeName(path)}` };
   const where = `configuration key "${key}" (model file "${path}")`;
+  const full = resolve(path);
+  const cacheKey = `${key}\u0000${full}`;
+  // Per-process cache (IME-003): a spec is resolved for every game, and the model is up to 200000 weights of JSON; loading it in every game would charge the
+  // load to the cost of the bot. An entry is served only while the file's mtime AND size are those it was loaded under; any other state (changed, missing) loads afresh.
+  let stamp: { mtimeMs: number; size: number } | null = null;
+  try {
+    const st = statSync(full);
+    stamp = { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    modelCache.delete(cacheKey);
+  }
+  const cached = modelCache.get(cacheKey);
+  if (stamp !== null && cached !== undefined && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size) {
+    cacheStats.hits++;
+    return { model: cached.model as T };
+  }
+  const started = performance.now();
   let text: string;
   try {
-    text = readFileSync(resolve(path), 'utf8');
+    text = readFileSync(full, 'utf8');
   } catch (e) {
     return { problem: `${where}: cannot read the file: ${e instanceof Error ? e.message : String(e)}` };
   }
@@ -139,13 +156,38 @@ function loadModelFile<T>(key: string, path: unknown, load: (json: unknown) => T
   try {
     json = JSON.parse(text);
   } catch (e) {
+    modelCache.delete(cacheKey);
     return { problem: `${where}: the file is not JSON: ${e instanceof Error ? e.message : String(e)}` };
   }
   try {
-    return { model: load(json) };
+    const model = load(json);
+    const ms = performance.now() - started;
+    cacheStats.loads++;
+    cacheStats.loadMs += ms;
+    cacheStats.lastLoad = { key, path: full, ms };
+    if (stamp !== null) modelCache.set(cacheKey, { ...stamp, model });
+    return { model };
   } catch (e) {
+    modelCache.delete(cacheKey);
     return { problem: `${where}: ${e instanceof Error ? e.message : String(e)}` };
   }
+}
+
+const modelCache = new Map<string, { mtimeMs: number; size: number; model: unknown }>();
+const cacheStats = { loads: 0, hits: 0, loadMs: 0, lastLoad: null as { key: string; path: string; ms: number } | null };
+
+/** The real loads (read, parse, validate) and cache hits of model files in this process, the milliseconds the loads took, and the last load. */
+export function modelCacheStats(): { loads: number; hits: number; loadMs: number; lastLoad: { key: string; path: string; ms: number } | null } {
+  return { ...cacheStats, lastLoad: cacheStats.lastLoad === null ? null : { ...cacheStats.lastLoad } };
+}
+
+/** Empties the model cache and its counters (tests). */
+export function clearModelCache(): void {
+  modelCache.clear();
+  cacheStats.loads = 0;
+  cacheStats.hits = 0;
+  cacheStats.loadMs = 0;
+  cacheStats.lastLoad = null;
 }
 
 /**

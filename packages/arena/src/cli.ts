@@ -333,7 +333,7 @@ Commands:
       winner, a capped game, a mismatching checkpoint) is counted. The output is byte-identical for the same records. Refused with
       exit code 2: --in without records, an engine that is dirty or not the config's pin, a <dir> that already holds a dataset.
   arena imitation-cost --config <experiments/r5-imitation.json> --model <model.json> --out <dir> [--seeds 4] [--seed-prefix r5cost]
-             [--decision-samples <json>] [--acceptance-ratios <json>] [--max-steps 3000] [--timeout-ms 1800000] [--plan-only]
+             (--decision-samples <json> | --no-decision-samples) [--acceptance-ratios <json>] [--max-steps 3000] [--timeout-ms 1800000] [--plan-only]
       The single-worker cost pass (IME-003, IMP-005). Plays ONE full game per arm, scenario and seed: the student (imit with the model),
       the default heuristic2 and the teacher of the config, each as the attacker against the default heuristic2 defender, on the five
       calibration scenarios (sk-s7, sk-s28, lma-6, lma-8, demo-crossroads), seeds <seed-prefix>-0 .. -(seeds-1) (plain, LOS grid), through
@@ -345,7 +345,7 @@ Commands:
       fork's per-decision timer (eval/imit-cost.eval.ts of the fork; run it from the fork worktree: COST_DIR=<records dir>
       COST_MODEL=<model.json> COST_OUT=<samples.json> nice -n 10 ../../node_modules/.bin/vitest run --config vitest.eval.config.ts
       eval/imit-cost.eval.ts, from packages/bots) and adds the median and p90 milliseconds of featurisation and scoring per decision; its
-      model hash must be the model's and its engine commit the config's pin. --acceptance-ratios reads { studentOverTeacher, studentOverH2 }
+      model hash must be the model's and its engine commit the config's pin. One of --decision-samples and --no-decision-samples is REQUIRED (exit 2 without either; the report says which); --plan-only needs neither. The model file is loaded once per process (cache by path, mtime and size) and its first load time is reported apart from the games. --acceptance-ratios reads { studentOverTeacher, studentOverH2 }
       of the acceptance games for the cross-check (the two must agree within a factor of 1.5, else the report says so). Writes
       imitation-cost.md, imitation-cost.json, the records, run.json and diffs/ into <dir>. --plan-only prints the plan and plays nothing.
       Exit code 0 for a complete pass, 1 for an incomplete one, 2 for bad input (before any game): a seed prefix of another family, an
@@ -2235,6 +2235,7 @@ async function cmdImitationCost(argv: string[], io: CliIo): Promise<number> {
     seeds: { type: 'string' },
     'seed-prefix': { type: 'string' },
     'decision-samples': { type: 'string' },
+    'no-decision-samples': { type: 'boolean' },
     'acceptance-ratios': { type: 'string' },
     'max-steps': { type: 'string' },
     'timeout-ms': { type: 'string' },
@@ -2280,7 +2281,7 @@ async function cmdImitationCost(argv: string[], io: CliIo): Promise<number> {
   };
   try {
     const result = await runImitationCost(
-      { outDir: outDir!, config, modelPath, seeds, prefix, maxSteps, taskTimeoutMs, ...(decisionSamples !== undefined ? { decisionSamples } : {}), ...(acceptanceRatios !== undefined ? { acceptanceRatios } : {}), commandLine: `arena ${argv.join(' ')}` },
+      { outDir: outDir!, config, modelPath, seeds, prefix, maxSteps, taskTimeoutMs, ...(decisionSamples !== undefined ? { decisionSamples } : {}), ...(v['no-decision-samples'] === true ? { noDecisionSamples: true } : {}), ...(acceptanceRatios !== undefined ? { acceptanceRatios } : {}), commandLine: `arena ${argv.join(' ')}` },
       {
         manifest,
         diff: git.diff,

@@ -53,7 +53,20 @@ function io(over: { engine?: { commit: string | null; dirty: boolean }; pool?: R
 }
 
 const outDir = (): string => join(dir, 'out');
-const argv = (extra: string[] = [], over: { config?: string; model?: string } = {}): string[] => ['imitation-cost', '--config', over.config ?? configPath(), '--model', over.model ?? modelPath(), '--out', outDir(), '--seeds', String(SEEDS), ...extra];
+const argv = (extra: string[] = [], over: { config?: string; model?: string } = {}): string[] => [
+  'imitation-cost',
+  '--config',
+  over.config ?? configPath(),
+  '--model',
+  over.model ?? modelPath(),
+  '--out',
+  outDir(),
+  '--seeds',
+  String(SEEDS),
+  // the per-decision samples are mandatory unless explicitly skipped (IMP-005)
+  ...(extra.includes('--decision-samples') || extra.includes('--plan-only') ? [] : ['--no-decision-samples']),
+  ...extra,
+];
 const summary = (): Record<string, any> => JSON.parse(readFileSync(join(outDir(), 'imitation-cost.json'), 'utf8'));
 
 describe('[IME-003] arena imitation-cost: usage and plan', () => {
@@ -311,5 +324,59 @@ describe('[IME-003] runImitationCost: the refusals of the run itself (not only o
     ).rejects.toThrow(ImitationCostRefusal);
     expect(p.log.calls).toHaveLength(0);
     expect(existsSync(outDir())).toBe(false);
+  });
+});
+
+describe('[IMP-005] arena imitation-cost: the per-decision samples are mandatory unless explicitly skipped', () => {
+  const base = (): string[] => ['imitation-cost', '--config', configPath(), '--model', modelPath(), '--out', outDir(), '--seeds', String(SEEDS)];
+
+  it('refuses a run with neither --decision-samples nor --no-decision-samples (exit 2, before any game, nothing written)', async () => {
+    const p = pool();
+    const c = io({ pool: p });
+    expect(await main(base(), c)).toBe(2);
+    expect(c.err).toMatch(/--decision-samples/);
+    expect(c.err).toMatch(/--no-decision-samples/);
+    expect(p.log.calls).toHaveLength(0);
+    expect(existsSync(outDir())).toBe(false);
+  });
+
+  it('refuses both flags together', async () => {
+    const c = io();
+    expect(await main([...base(), '--no-decision-samples', '--decision-samples', decisionSamples()], c)).toBe(2);
+    expect(c.err).toMatch(/not both|both/i);
+    expect(existsSync(outDir())).toBe(false);
+  });
+
+  it('--no-decision-samples runs, and the report and the summary say that the per-decision numbers were explicitly skipped', async () => {
+    const c = io();
+    expect(await main([...base(), '--no-decision-samples'], c)).toBe(0);
+    expect(summary().decisionSamples).toBeNull();
+    expect(summary().decisionsSkipped).toBe(true);
+    expect(readFileSync(join(outDir(), 'imitation-cost.md'), 'utf8')).toMatch(/explicitly skipped.*--no-decision-samples/is);
+  });
+
+  it('with the samples, the report says which file they come from and the summary does not mark them skipped', async () => {
+    const c = io();
+    expect(await main([...base(), '--decision-samples', decisionSamples()], c)).toBe(0);
+    expect(summary().decisionsSkipped).toBe(false);
+    expect(readFileSync(join(outDir(), 'imitation-cost.md'), 'utf8')).not.toMatch(/explicitly skipped/i);
+  });
+
+  it('--plan-only needs neither flag', async () => {
+    expect(await main([...base(), '--plan-only'], io())).toBe(0);
+  });
+});
+
+describe('[IME-003] arena imitation-cost: the model load is reported apart from the games', () => {
+  it('times the first load of the student model once, reports it separately and says the games do not pay it again', async () => {
+    const c = io();
+    expect(await main(argv(), c)).toBe(0);
+    const j = summary();
+    expect(j.modelLoad.ms).toBeGreaterThan(0);
+    expect(j.modelLoad.path).toContain('model.json');
+    const md = readFileSync(join(outDir(), 'imitation-cost.md'), 'utf8');
+    expect(md).toMatch(/model load[^\n]*\d+\.\d+ ms/i);
+    expect(md).toMatch(/cache/i);
+    expect(c.out).toMatch(/model load/i);
   });
 });
