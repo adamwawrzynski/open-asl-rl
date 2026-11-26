@@ -22,7 +22,7 @@ function walk(dir, out) {
     if (name === 'node_modules' || name.startsWith('.')) continue;
     const p = join(dir, name);
     if (statSync(p).isDirectory()) walk(p, out);
-    else if (/\.test\.[cm]?[tj]sx?$/.test(name)) out.push(p);
+    else if (/\.test\.[cm]?[tj]sx?$/.test(name) || /^test_.*\.py$/.test(name)) out.push(p);
   }
   return out;
 }
