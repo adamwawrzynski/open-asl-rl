@@ -10,7 +10,7 @@ the union of `goalHexesFor` of the Heuristic 2 planner over the non-achieved, no
 the Heuristic 2 planner with the threat map of `side`, capped at `PATH_COST_CAP` = 99, and "reachable" is its `reachable`):
 - Candidate (group A, for an action with an end hex `to` of a step, else for its target hex, else 0 and `hasPath` 0):
   `hasPath` (1 when the action has a start and an end hex on the map and a goal hex exists); `pathCostEnd` (path cost from the end hex to the nearest
-  goal hex); `pathCostDelta` (path cost from the stack's start hex minus `pathCostEnd`); `pathTurnsEnd` (`turnsNeeded` from the end hex, capped at `PATH_COST_CAP`);
+  goal hex); `pathCostDelta` (path cost from the stack's start hex minus `pathCostEnd`); `pathTurnsEnd` (`turnsNeeded` of `findPath` from the end hex, capped at `PATH_COST_CAP`; it may differ by one only where two paths of exactly equal cost have different MF);
   `goalReachable` (1 when the end hex reaches a goal hex); `stepCos` (the cosine between the step vector, start hex to end hex, and the vector start hex to
   the nearest goal hex BY HEX DISTANCE (not by path), both in Cartesian coordinates of the map; 0 for an action that is not a step); `targetThreat` (`ThreatMap.at` of the target hex);
   `targetFirers` (the number of `ThreatMap.sources` of the target hex); `targetTem` (the terrain effects modifier of the target hex as the rules' query gives
