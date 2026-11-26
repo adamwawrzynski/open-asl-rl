@@ -73,7 +73,7 @@ all, the existing greying-out applies and no note is shown. The decision SHALL c
 - **THEN** no note is shown and the strength selector is visible
 
 ### Requirement: APP-005 — Responsive search
-Any decision of a levelled bot (every tabled level and the registered default, in every scenario the bot supports, including the fallback scenarios and the cost of planning and `redactState`) SHALL NOT occupy the page's main thread for more than 100 ms at a time, measured over the slowest scenarios. A tabled level that cannot meet the bound SHALL be removed from the table; when the default level cannot meet it, the bot SHALL be withheld (APP-006). Decisions in the fallback scenarios are plain Heuristic 2 decisions, covered by measurement only (no yielding is required of them); a bot whose fallback decision exceeds the bound is withheld as well. The yielding is the cooperative one of SRC-009 (the search yields to the event loop whenever 30 ms of work
+Any decision of a levelled bot (every tabled level and the registered default, in every scenario the bot supports, including the fallback scenarios and the cost of planning and `redactState`) SHALL NOT occupy the page's main thread for more than 100 ms at a time, measured over the slowest scenarios. A tabled level that cannot meet the bound SHALL be removed from the table; when the default level cannot meet it, the bot SHALL be withheld (APP-006). Decisions in the fallback scenarios are plain Heuristic 2 decisions, covered by measurement only (no yielding is required of them); a bot whose fallback decision exceeds the bound is withheld as well. Exception (owner decision): a bot whose measured slices exceed the bound MAY be offered anyway when the decision is recorded in the app's list of known-slow bots (APP-006); the rule above still decides what is withheld, and the owner chooses which bots are withheld and which are listed as known slow. The yielding is the cooperative one of SRC-009 (the search yields to the event loop whenever 30 ms of work
 have passed, also inside a rollout, and checks the abort signal at every yield); the app SHALL abort it when the match is left, on undo and on pause,
 and the search SHALL stop within one slice. While a
 search runs, the existing `thinking` indication SHALL stay on, and a move computed for a state that has moved on SHALL be discarded as today.
@@ -99,9 +99,15 @@ Yielding SHALL NOT change the chosen action: the same seed and state give the sa
 When the registry holds no bot with a level table, or a bot with a table is withheld under APP-005, the picker, the stored keys and the default opponent SHALL be exactly as before this change
 (no selector, no note, no new storage key written). A withheld bot SHALL be recorded with its id and a non-empty reason in the app's list of withheld bots, which the computer picker consults. The default opponent SHALL remain `DEFAULT_COMPUTER_BOT` until the user decides otherwise.
 
+A bot whose measured slices exceed the bound of APP-005 MAY be offered instead of withheld when the owner records that decision in the app's list of known-slow bots, each entry giving the bot id, the measured maximum slice in ms and a non-empty reason. A known-slow bot is not withheld: the picker lists it and its strength selector works as for any levelled bot (APP-001, APP-002 unchanged; the default level is still not written to storage), and the picker SHALL show a short note whenever such a bot is chosen, saying that the page can freeze for a moment while it thinks. The default opponent is unchanged. The withheld mechanism stays for the bots the owner chooses to withhold; a bot is never in both lists.
+
 #### Scenario: Withheld bot
 - **WHEN** `mcts2` is registered but listed as withheld with a reason
 - **THEN** the computer picker does not list it, the stored keys are untouched and the reason is available from the list
+
+#### Scenario: Known-slow bot is offered with a note
+- **WHEN** a bot whose slices exceed the bound is in the list of known-slow bots (with id, measured maximum and reason) and not in the list of withheld bots
+- **THEN** the computer picker lists it, its strength selector is shown, a note says the page can freeze for a moment, and no storage key is written until the player changes the level
 
 #### Scenario: No search bot registered
 - **WHEN** the registry lacks `mcts2`
