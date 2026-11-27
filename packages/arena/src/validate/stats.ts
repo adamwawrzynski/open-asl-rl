@@ -143,3 +143,29 @@ export function pairedClusterBootstrap(pairsByCluster: readonly (readonly (reado
   const tail = (1 - level) / 2;
   return { n, clusters: k, aRate, bRate, diff: aRate - bRate, lo: quantile(diffs, tail), hi: quantile(diffs, 1 - tail), resamples, level };
 }
+
+export interface RateStats {
+  /** Games over all clusters. */
+  n: number;
+  clusters: number;
+  wins: number;
+  /** Pooled win rate. */
+  rate: number;
+  lo: number;
+  hi: number;
+  resamples: number;
+  level: number;
+}
+
+/**
+ * Cluster bootstrap of ONE arm's win rate (PPO-007): `winsByCluster[c]` holds the results (1 win, 0 otherwise) of the games of one cluster, e.g. a seed and its mirror. It is the paired cluster
+ * bootstrap above with a second arm that never wins, so the resampling (one draw per cluster, pooled rate over the drawn clusters' games, percentile interval) and the generator are the same code.
+ */
+export function clusterBootstrap(winsByCluster: readonly (readonly number[])[], opts: BootstrapOptions): RateStats {
+  const s = pairedClusterBootstrap(
+    winsByCluster.map((c) => c.map((w) => [w, 0] as const)),
+    opts,
+  );
+  const wins = winsByCluster.reduce((sum, c) => sum + c.reduce((a, w) => a + w, 0), 0);
+  return { n: s.n, clusters: s.clusters, wins, rate: s.aRate, lo: s.lo, hi: s.hi, resamples: s.resamples, level: s.level };
+}

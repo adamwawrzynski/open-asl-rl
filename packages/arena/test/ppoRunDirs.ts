@@ -35,6 +35,8 @@ export interface RunDirOptions {
   noSelectionFile?: boolean;
   status?: 'running' | 'finished' | 'failed';
   pilot?: boolean;
+  /** The bytes of the model of iteration k (default: a seeded test model). */
+  modelText?: (k: number) => string | undefined;
   /** Extra keys of run.json. */
   run?: Record<string, unknown>;
 }
@@ -50,7 +52,7 @@ export function writeRunDir(dir: string, o: RunDirOptions = {}): string {
   const iterations = o.iterations ?? [0, 1, 2, 3, 4];
   const models: Record<string, string> = {};
   for (const k of iterations) {
-    const path = writeModelFile(join(dir, 'models'), `iter-${k}.json`, imitationModelJson({ seed: k + 1 }));
+    const path = writeModelFile(join(dir, 'models'), `iter-${k}.json`, o.modelText?.(k) ?? imitationModelJson({ seed: k + 1 }));
     models[String(k)] = sha256(readFileSync(path));
   }
   const selection = o.selection ?? [
@@ -106,7 +108,9 @@ export interface Played {
   playedTasks: GameTask[];
 }
 
-/** A pool stand-in: one record per task not yet done; `outcome` decides each game from the LEARNER side's view (`SIDE`). */
+let fileNo = 0;
+
+/** A pool stand-in: one record per task not yet done (each call writes a file of its own); `outcome` decides each game from the LEARNER side's view (`SIDE`). */
 export function fakePool(played: Played[], outcome: (t: GameTask) => Outcome) {
   return async (tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> => {
     const entry: Played = { tasks, opts, playedKeys: [], playedTasks: [] };
@@ -114,7 +118,7 @@ export function fakePool(played: Played[], outcome: (t: GameTask) => Outcome) {
     const result: PoolResult = { written: 0, skipped: 0, failed: [] };
     mkdirSync(opts.outDir, { recursive: true });
     const done = opts.done ?? doneKeys(opts.outDir);
-    const writer = new RecordWriter(join(opts.outDir, `games-${String(played.length).padStart(4, '0')}.jsonl.gz`));
+    const writer = new RecordWriter(join(opts.outDir, `games-${String(++fileNo).padStart(4, '0')}.jsonl.gz`));
     for (const t of tasks) {
       const key = taskKey(t, opts.fingerprints);
       if (done.has(key)) {
