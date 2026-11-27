@@ -5,17 +5,17 @@
 
 ## 2. Model format with a value head (PPO-001)
 
-- [ ] 2.1 Fork: write failing tests (`PPO-001`): R5b student unchanged (same actions and `describe()` hash), value head validated at load (width, outputs, non-finite), forward returns `{ logits, value }` with `value` null without a head
-- [ ] 2.2 Fork: implement the optional `value` section in `model.ts`/`forward.ts`; the bot ignores it
-- [ ] 2.3 Python: failing tests then `CandidateScorer` with a value head, export of the `value` section, numpy forward of logits and value in `asl_rl.parity`
-- [ ] 2.4 Parity fixture of a policy-value model (small model, a handful of schema 2 decisions; Python logits and value from the exported JSON only) committed in the fork and the TypeScript test at 1e-4 (`PPO-001`)
+- [x] 2.1 Fork: write failing tests (`PPO-001`): R5b student unchanged (same actions and `describe()` hash), value head validated at load (width, outputs, non-finite), forward returns `{ logits, value }` with `value` null without a head
+- [x] 2.2 Fork: implement the optional `value` section in `model.ts`/`forward.ts`; the bot ignores it
+- [x] 2.3 Python: failing tests then `CandidateScorer` with a value head, export of the `value` section, numpy forward of logits and value in `asl_rl.parity`
+- [x] 2.4 Parity fixture of a policy-value model (small model, a handful of schema 2 decisions; Python logits and value from the exported JSON only) committed in the fork and the TypeScript test at 1e-4 (`PPO-001`)
 
 ## 3. Environment, reward and rollouts (PPO-002, PPO-003; RL `packages/arena/src/ppo/`)
 
-- [ ] 3.1 Write failing tests (`PPO-002`): the potential on the full state, the shaped reward on a scripted episode (telescoping with gamma 1, terminal +1/-1/-1 for capped/0), forced decisions flagged, never an illegal index
-- [ ] 3.2 Implement the episode loop (learner seat natively, opponent bot, grid LOS, step limit) and the potential/reward module
-- [ ] 3.3 Write failing tests (`PPO-003`): shard and manifest format round trip, byte-identical rerun (1 and 4 workers), log-probability recomputed from the stored features within 1e-6, refusals (seed family, schema, existing out, unknown opponent) with exit 2 before any game
-- [ ] 3.4 Implement `arena ppo-rollout` (worker pool, shard writer, manifest) and the seed family `r6trn-` in `seedPrefixes.ts`; add it to the CLI usage text
+- [x] 3.1 Write failing tests (`PPO-002`): the potential on the full state, the shaped reward on a scripted episode (telescoping with gamma 1, terminal +1/-1/-1 for capped/0), forced decisions flagged, never an illegal index
+- [x] 3.2 Implement the episode loop (learner seat natively, opponent bot, grid LOS, step limit) and the potential/reward module
+- [x] 3.3 Write failing tests (`PPO-003`): shard and manifest format round trip, byte-identical rerun (1 and 4 workers), log-probability recomputed from the stored features within 1e-6, refusals (seed family, schema, existing out, unknown opponent) with exit 2 before any game
+- [x] 3.4 Implement `arena ppo-rollout` (worker pool, shard writer, manifest) and the seed family `r6trn-` in `seedPrefixes.ts`; add it to the CLI usage text
 
 ## 4. Trainer (PPO-004; `python/asl_rl/train_ppo.py`)
 
