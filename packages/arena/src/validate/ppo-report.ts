@@ -28,7 +28,7 @@ export function renderPpoReport(v: PpoValidationFile): string {
   out.push('');
   out.push(
     `Seeds \`${c.seeds[0]}\` .. \`${c.seeds.at(-1)}\` (the acceptance family \`${c.seedPrefix}\`, disjoint from the training \`r6trn\` and selection \`r6sel\` seeds): ${c.clusters} seed clusters, each seed played plain and mirrored (one cluster), ` +
-      `acceptGames ${c.acceptGames} (${c.clustersPerRun} clusters per run), extensions ${c.extensions} of at most ${c.maxExtensions}. The learner plays side ${c.side} with the greedy \`imit\` bot of the chosen model. ` +
+      `acceptGames ${c.acceptGames} games per cell. The learner plays side ${c.side} with the greedy \`imit\` bot of the chosen model. ` +
       `Step cap ${c.maxSteps}, records \`${c.record}\`, ${c.workers} workers. Intervals: cluster bootstrap over the seed clusters, ${c.resamples} resamples, generator seed from \`${c.bootstrapSeed}\`; a draw or a capped game is not a win and stays in the denominator.`,
   );
   out.push('');
@@ -75,7 +75,7 @@ export function renderPpoReport(v: PpoValidationFile): string {
   }
   out.push('');
   out.push(
-    'Once per cell: the verdict is recorded here; a second acceptance of the same run (config hash and prefix) is refused unless the verdict is insufficient. Then the same --out may be run again (it plays the games without a record) or extended with --extend (acceptGames / 2 new seed clusters, at most two extensions, never a replay of a played seed); the verdict is over all clusters.',
+    'Once per cell: the verdict is recorded here and the choice in the run directory; another --out or another choice for the same run is refused. While the verdict is open (PA1 insufficient: a game of cell A without a record; or another cell incomplete) the same --out may be run again: it plays the games without a record on the same seeds (no seed cluster is ever added), and a decided PA1 is final and carried over unchanged. A decided and complete verdict is never run again.',
   );
   return `${out.join('\n')}\n`;
 }

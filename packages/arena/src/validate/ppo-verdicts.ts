@@ -13,7 +13,9 @@ import { bit, clustersOf, match } from './value-verdicts';
  * `pass` with its interval, no threshold; the gains, no threshold.
  *
  * `insufficient` (the earlier validations' rule, `imitation-verdicts.ts` / `search-verdicts.ts`: a game without a record is a non-win that could turn a check either way, so the verdict is never
- * reached on it): a criterion whose cell has a game without a record is `insufficient`, and the outcome is `insufficient` when ANY game of the plan (any cell, the references included) has no record.
+ * reached on it): a criterion whose cell has a game without a record is `insufficient`. The outcome is PA1's status: `insufficient` while cell A has a game without a record, else `pass` or `fail`, DECIDED and final, also
+ * when another cell is still incomplete (`completeness.complete` false: a rerun of the same output directory plays the missing games and must not change PA1). The only remedy of a missing record is that
+ * rerun (same seeds); no cluster is ever added.
  * The statistical result is never `insufficient`: a lower bound at or under the threshold is a `fail` whatever the point estimate and whatever the interval's upper bound.
  */
 
@@ -113,7 +115,7 @@ export function checkPpoCriterion(id: 'PA1' | 'PA2', s: Pick<RateStats, 'n' | 'c
   const threshold = id === 'PA1' ? PPO_THRESHOLDS.pa1.minLower : PPO_THRESHOLDS.pa2.minLower;
   const what = id === 'PA1' ? 'the learner vs R1 heuristic' : 'the learner vs mcts2@16';
   const base = { id, threshold, rate: s.rate, lo: s.lo, hi: s.hi, games: s.n, clusters: s.clusters };
-  if (!complete) return { ...base, status: 'insufficient', reason: `${what}: a game of the cell has no record (insufficient data: rerun the same --out, or --extend)` };
+  if (!complete) return { ...base, status: 'insufficient', reason: `${what}: a game of the cell has no record (insufficient data: rerun the same --out)` };
   const pass = s.lo > threshold + EPS;
   return {
     ...base,
@@ -159,12 +161,13 @@ export function decidePpo(e: PpoEvidence, opts: PpoDecideOptions): PpoDecision {
       ? 'every game of every cell ended with a record'
       : unplayed.length > 0
         ? `the cell(s) ${unplayed.join(', ')} were not played (a test-only plan): the verdict is insufficient data`
-        : `${failedGames} game(s) without a record (failed, crashed or timed out): the verdict is insufficient data; run the same --out again to play them, or --extend to add seed clusters`,
+        : `${failedGames} game(s) without a record (failed, crashed or timed out): the verdict is insufficient data; rerun the same --out to play them (same seeds)`,
   };
-  const outcome: CriterionStatus = !complete ? 'insufficient' : pa1.status;
+  // PA1 decides alone: once cell A is complete it is final, whatever the other cells
+  const outcome: CriterionStatus = pa1.status;
   const summary =
     outcome === 'insufficient'
-      ? `PPO acceptance: insufficient data (${unplayed.length > 0 ? `cells not played: ${unplayed.join(', ')}` : `${failedGames} game(s) without a record`}): rerun the same --out, or --extend (at most two extensions)`
-      : `PPO acceptance: PA1 ${pa1.status.toUpperCase()} (lower bound ${f(pa1.lo)} against the 0.5 threshold, win rate ${f(pa1.rate)} vs R1); PA2 ${pa2.status} (lower bound ${f(pa2.lo)} vs mcts2@16); PA3 win rate vs pass ${f(pa3.rate)}`;
+      ? `PPO acceptance: insufficient data (${unplayed.length > 0 ? `cells not played: ${unplayed.join(', ')}` : `${failedGames} game(s) without a record`}): rerun the same --out`
+      : `${complete ? '' : `[incomplete: ${failedGames} game(s) of other cells without a record${unplayed.length > 0 ? `, cells not played: ${unplayed.join(', ')}` : ''}; rerun the same --out to complete them, PA1 is decided] `}PPO acceptance: PA1 ${pa1.status.toUpperCase()} (lower bound ${f(pa1.lo)} against the 0.5 threshold, win rate ${f(pa1.rate)} vs R1); PA2 ${pa2.status} (lower bound ${f(pa2.lo)} vs mcts2@16); PA3 win rate vs pass ${f(pa3.rate)}`;
   return { cells, pa1, pa2, pa3, gains, completeness, outcome, summary };
 }

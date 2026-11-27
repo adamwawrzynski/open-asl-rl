@@ -105,6 +105,9 @@ function readSelectionLines(path: string): SelectionResult[] {
       ['games', 'wins', 'losses', 'draws', 'capped', 'winRate'].every((k) => typeof v[k] === 'number' && Number.isFinite(v[k])) &&
       (v['games'] as number) > 0;
     if (!ok) return refuse(`${path} line ${i + 1} is not a selection line {iteration, modelSha256, games, wins, losses, draws, capped, winRate}`);
+    const r = v as Record<string, number>;
+    if (Math.abs(r['winRate']! - r['wins']! / r['games']!) > 1e-12) return refuse(`${path} line ${i + 1}: winRate ${r['winRate']} is not wins / games (${r['wins']} / ${r['games']}): the line was changed after the evaluation`);
+    if (r['wins']! + r['losses']! + r['draws']! + r['capped']! !== r['games']) return refuse(`${path} line ${i + 1}: wins, losses, draws and capped do not add up to games (${r['games']})`);
     return v as unknown as SelectionResult;
   });
 }
@@ -113,6 +116,7 @@ function readSelectionLines(path: string): SelectionResult[] {
 function loadRun(runDir: string): LoadedRun {
   const dir = resolve(runDir);
   const run = asRefusal(() => assertFullRunDir(dir));
+  if (existsSync(join(dir, CHOSEN_FILE))) refuse(`${dir} already holds a choice (${join(dir, CHOSEN_FILE)}): the checkpoint of a cell is chosen once, and a run of a chosen cell is never offered to another selection`);
   if (run['status'] !== 'finished') refuse(`${dir} is not a finished run (run.json says status ${JSON.stringify(run['status'] ?? null)}): selection happens after the training has finished`);
   const { config, hash } = asRefusal(() => loadPpoConfig(join(dir, 'config.json')));
   if (run['configHash'] !== hash) refuse(`${join(dir, 'config.json')} hashes to ${hash}, run.json records the config hash ${String(run['configHash'])}: it is not the frozen configuration of this run`);
@@ -133,6 +137,9 @@ function loadRun(runDir: string): LoadedRun {
   return { dir, config, configHash: hash, arm: 'scratch' in config.initialModel ? 'scratch' : 'init', lines };
 }
 
+/** The name of the choice inside every run directory it was made over (PPO-007: the chosen arm and checkpoint are named in the run directory before any acceptance game). */
+export const CHOSEN_FILE = 'chosen.json';
+
 const CELL_KEYS = ['scenarioId', 'side', 'opponent', 'selectGames', 'enginePin'] as const;
 
 function sameCell(a: LoadedRun, b: LoadedRun): void {
@@ -148,7 +155,10 @@ function signalOf(lines: readonly SelectionResult[], best: SelectionResult): Lea
   const first = [...lines].sort((x, y) => x.iteration - y.iteration)[0]!;
   const [lo, hi] = wilson(first.wins, first.games);
   const halfWidth = (hi - lo) / 2;
-  return { firstIteration: first.iteration, firstWinRate: first.winRate, bestWinRate: best.winRate, firstWilson95: [lo, hi], halfWidth, noLearningSignal: !(best.winRate - first.winRate > halfWidth) };
+  // from the counts (the lines' winRate is checked equal to them on reading)
+  const firstRate = first.wins / first.games;
+  const bestRate = best.wins / best.games;
+  return { firstIteration: first.iteration, firstWinRate: firstRate, bestWinRate: bestRate, firstWilson95: [lo, hi], halfWidth, noLearningSignal: !(bestRate - firstRate > halfWidth) };
 }
 
 /** Better: higher win rate, then later iteration; the earlier entry wins a remaining tie (the caller iterates in the order the runs were listed). */
@@ -212,12 +222,15 @@ export function formatSelection(c: Chosen): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** Chooses and writes `out` (refused when it exists); returns the choice and the text to print. */
+/** Chooses and writes `out` (refused when it exists) and the same bytes as `<runDir>/chosen.json` into EVERY listed run directory (refused when any already holds one); returns the choice and the text to print. */
 export function runPpoSelect(o: { runs: readonly string[]; out: string }): { chosen: Chosen; text: string; out: string } {
   const out = resolve(o.out);
   if (existsSync(out)) refuse(`${out} exists: a choice is never overwritten (the checkpoint is named once, before the acceptance)`);
   const chosen = selectCheckpoint(o.runs);
+  const text = `${JSON.stringify(chosen, null, 2)}\n`;
+  const dirs = o.runs.map((d) => resolve(d));
   mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, `${JSON.stringify(chosen, null, 2)}\n`, { flag: 'wx' });
+  writeFileSync(out, text, { flag: 'wx' });
+  for (const d of dirs) writeFileSync(join(d, CHOSEN_FILE), text, { flag: 'wx' });
   return { chosen, text: formatSelection(chosen), out };
 }

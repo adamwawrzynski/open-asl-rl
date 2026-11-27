@@ -52,7 +52,7 @@ describe('PPO-007 the acceptance, real and tiny', () => {
 
     const v = JSON.parse(readFileSync(join(out, 'validation.json'), 'utf8')) as Record<string, unknown>;
     expect(Object.keys(v)).toEqual(['version', 'mode', 'run', 'engine', 'chosen', 'trainingRun', 'config', 'plan', 'fingerprints', 'cells', 'decision', 'failures', 'loadAverage', 'outcome', 'summary']);
-    expect(v).toMatchObject({ version: 1, mode: 'ppo', config: { seedPrefix: 'r6acc', acceptGames: 4, clusters: 2, seeds: ['r6acc-0', 'r6acc-1'], extensions: 0 } });
+    expect(v).toMatchObject({ version: 1, mode: 'ppo', config: { seedPrefix: 'r6acc', acceptGames: 4, clusters: 2, seeds: ['r6acc-0', 'r6acc-1'] } });
     expect(file.failures).toEqual([]);
     expect(file.cells.map((c) => [c.id, c.games, c.wins + c.losses + c.draws + c.capped])).toEqual([
       ['A', 4, 4],
@@ -62,10 +62,11 @@ describe('PPO-007 the acceptance, real and tiny', () => {
       ['D2', 0, 0],
     ]);
     expect(file.cells.find((c) => c.id === 'B')!.opponent).toBe(PPO_MCTS2_SPEC);
-    // the skipped cells make the verdict insufficient (never a pass on less than the plan names)
-    expect(file.outcome).toBe('insufficient');
-    expect(file.decision.pa2.status).toBe('insufficient');
+    // cell A is complete: PA1 is decided and is the outcome; the skipped cells leave the verdict open (PA2 insufficient, completeness false)
     expect(['pass', 'fail']).toContain(file.decision.pa1.status);
+    expect(file.outcome).toBe(file.decision.pa1.status);
+    expect(file.decision.pa2.status).toBe('insufficient');
+    expect(file.decision.completeness.complete).toBe(false);
     for (const c of ['A', 'C']) expect(file.fingerprints[file.cells.find((x) => x.id === c)!.learner]).toMatch(/^imit@/);
     for (const k of ['pa1', 'pa2', 'pa3']) expect(file.decision).toHaveProperty(k);
     expect(file.decision.gains.r1.clusters).toBe(2);

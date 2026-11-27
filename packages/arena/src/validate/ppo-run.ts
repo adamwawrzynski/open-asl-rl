@@ -8,12 +8,12 @@ import { runTasks as poolRunTasks } from '../pool';
 import { PpoTrainRefusal, loadPpoConfig, type PpoConfig } from '../ppo/config';
 import { DEFAULT_MAX_STEPS } from '../ppo/episode';
 import { assertFullRunDir } from '../ppo/pilot';
-import type { Chosen } from '../ppo/select';
+import { CHOSEN_FILE, type Chosen } from '../ppo/select';
 import { toRunRef, writeManifest, type RunManifest } from '../provenance';
 import { forEachRecord, gameFiles } from '../record';
 import { writeAtomic } from '../tune/run';
 import { encodeVariant } from '../variant';
-import { PPO_MAX_EXTENSIONS, PPO_REFERENCE_SPEC, buildPpoAcceptPlan, formatPpoAcceptPlan, type PpoCellId, type PpoPlan } from './ppo-plan';
+import { PPO_REFERENCE_SPEC, buildPpoAcceptPlan, formatPpoAcceptPlan, type PpoCellId, type PpoPlan } from './ppo-plan';
 import { renderPpoReport } from './ppo-report';
 import { PPO_RESAMPLES, PPO_THRESHOLDS, decidePpo, type CriterionStatus, type PpoDecision, type PpoEvidence } from './ppo-verdicts';
 import type { SearchGame } from './search-verdicts';
@@ -22,9 +22,10 @@ import { wilson } from './value-report';
 /**
  * The run of the acceptance of a PPO checkpoint (`arena validate --mode ppo`, PPO-007): reads `chosen.json` and the run directory it names, checks that everything lines up, plays the games of the plan
  * that have no record yet through the arena's worker pool (full records with the provenance of this run) into `--out`, and writes `validation.json` and `validation.md` there. Once per cell: the
- * verdict is recorded in `<out>/validation.json` and the cell's run directory gets `acceptance.json` (config hash, prefix, the `--out`) before the first game; a second acceptance of the same run (config
- * hash and prefix) is refused unless the existing verdict is `insufficient`; then the same `--out` may be run again (it plays the games without a record) or `--extend`ed (acceptGames / 2 new clusters,
- * at most two extensions). Every refusal is a `PpoValidationRefusal`, raised before any game is played or anything is written.
+ * verdict is recorded in `<out>/validation.json` and the cell's run directory gets `acceptance.json` (config hash, prefix, the sha256 of the choice, the `--out`) before the first game; another
+ * `--out` or another choice for the same run is refused. The same `--out` may be run again only while its verdict is open: PA1 `insufficient` (a game of cell A without a record) or another cell
+ * incomplete; the rerun plays the games without a record on the SAME seeds (no cluster is ever added) and a decided PA1 is carried over unchanged. Every refusal is a `PpoValidationRefusal`, raised
+ * before any game is played or anything is written.
  */
 
 export class PpoValidationRefusal extends Error {}
@@ -91,6 +92,9 @@ export function loadPpoAcceptance(chosenPath: string): PpoAcceptance {
     return refuse((e as Error).message);
   }
   if (run['status'] !== 'finished') refuse(`${runDir} is not a finished run (run.json says status ${JSON.stringify(run['status'] ?? null)}): a run that was killed stays "running", and only a finished run is accepted`);
+  const recorded = join(runDir, CHOSEN_FILE);
+  if (!existsSync(recorded)) refuse(`no checkpoint is recorded in the run directory ${runDir} (${recorded} is missing): the chosen arm and checkpoint are named there by arena ppo-select before any acceptance game (PPO-007)`);
+  if (!readFileSync(recorded).equals(bytes)) refuse(`${chosenFile} is not byte-identical to the choice recorded in the run directory (${recorded}): only the recorded choice is accepted`);
   let loaded: ReturnType<typeof loadPpoConfig>;
   try {
     loaded = loadPpoConfig(join(runDir, 'config.json'));
@@ -147,8 +151,6 @@ export interface PpoValidateOptions {
   outDir: string;
   /** Default: `workers` of the run's configuration. */
   workers?: number;
-  /** Play acceptGames / 2 more clusters after an `insufficient` verdict (at most two extensions). */
-  extend?: boolean;
   /** Bootstrap resamples; default 10000 (PPO-007). Test hook. */
   resamples?: number;
   /** TEST HOOK (not on the command line): play only these cells (the smoke skips the slow mcts2 cells); the verdict is then insufficient. */
@@ -174,6 +176,8 @@ export interface PpoPrepared {
   fingerprints: Record<string, string>;
   workers: number;
   previous: (Partial<RunManifest> & { previousRuns?: unknown[] }) | null;
+  /** `<out>/validation.json` of an earlier invocation (an open verdict), or null. */
+  storedVerdict: Record<string, unknown> | null;
   /** The plan text (`--plan-only`). */
   planText: string;
 }
@@ -182,8 +186,8 @@ const MARKER = 'acceptance.json';
 
 /**
  * Every check of the acceptance, without writing or playing anything: the choice and the run (`loadPpoAcceptance`), the engine, the seed prefix (through the plan), the output directory (another
- * mode, another choice, another prefix, another engine; an existing verdict that is not `insufficient`; `--extend` without an `insufficient` verdict, past the second extension, or over an unfinished one)
- * and the cell's marker in the run directory (an acceptance of the run in another `--out`). Returns the plan of this invocation.
+ * mode, another choice, another prefix, another engine; a verdict that is decided and complete) and the cell's marker in the run directory (an acceptance of the run in another `--out` or of
+ * another choice). Returns the plan of this invocation and the stored verdict, if any (its decided PA1 must survive the rerun).
  */
 export function preparePpoValidation(opts: PpoValidateOptions, deps: Pick<PpoValidateDeps, 'engine' | 'fingerprint'>): PpoPrepared {
   try {
@@ -193,7 +197,7 @@ export function preparePpoValidation(opts: PpoValidateOptions, deps: Pick<PpoVal
     const outDir = resolve(opts.outDir);
     const verdict = readJsonIfExists(join(outDir, 'validation.json'));
     const previous = readJsonIfExists(join(outDir, 'run.json')) as (Partial<RunManifest> & { previousRuns?: unknown[] }) | null;
-    const params = (previous?.params ?? {}) as { mode?: unknown; chosenSha256?: unknown; seedPrefix?: unknown; extensions?: unknown; maxSteps?: unknown };
+    const params = (previous?.params ?? {}) as { mode?: unknown; chosenSha256?: unknown; seedPrefix?: unknown; maxSteps?: unknown };
     if (verdict !== null && verdict['mode'] !== 'ppo') refuse(`${outDir} holds the result of another validation (${String(verdict['mode'])}, validation.json): use a new --out`);
     if (previous !== null && params.mode !== 'ppo') refuse(`${outDir} holds the run of another kind of command (mode ${JSON.stringify(params.mode ?? null)}): use a new --out`);
     const earlierChosen = isObj(verdict?.['chosen']) ? (verdict['chosen'] as Record<string, unknown>)['sha256'] : params.chosenSha256;
@@ -205,31 +209,25 @@ export function preparePpoValidation(opts: PpoValidateOptions, deps: Pick<PpoVal
     const earlierEngine = previous?.engineGit?.commit ?? null;
     if (earlierEngine !== null && earlierEngine !== deps.engine.commit) refuse(`${outDir} holds games played with another engine commit (${earlierEngine}, now ${String(deps.engine.commit)})`);
 
-    const runExt = typeof params.extensions === 'number' ? params.extensions : 0;
-    let extensions = runExt;
     if (verdict !== null) {
-      const outcome = verdict['outcome'];
-      const verdictExt = isObj(verdict['config']) && typeof (verdict['config'] as Record<string, unknown>)['extensions'] === 'number' ? ((verdict['config'] as Record<string, unknown>)['extensions'] as number) : 0;
-      if (outcome !== 'insufficient') {
-        refuse(`a verdict (${String(outcome)}) already exists for this cell (config hash ${acceptance.configHash}, prefix ${acceptance.prefix}) in ${join(outDir, 'validation.json')}: the acceptance is run once per cell (PPO-007); only an insufficient verdict may be run again`);
+      const decision = isObj(verdict['decision']) ? verdict['decision'] : {};
+      const complete = isObj(decision['completeness']) && decision['completeness']['complete'] === true;
+      if (verdict['outcome'] !== 'insufficient' && complete) {
+        refuse(`a verdict (${String(verdict['outcome'])}) already exists for this cell (config hash ${acceptance.configHash}, prefix ${acceptance.prefix}) in ${join(outDir, 'validation.json')} and every game has a record: the acceptance is run once per cell (PPO-007)`);
       }
-      if (opts.extend === true) {
-        if (runExt > verdictExt) refuse(`extension ${runExt} of ${outDir} has not finished: run the same command again without --extend to finish it`);
-        extensions = verdictExt + 1;
-        if (extensions > PPO_MAX_EXTENSIONS) refuse(`${outDir} has had ${verdictExt} extensions already: at most two extensions of the acceptance are allowed (PPO-007)`);
-      }
-    } else if (opts.extend === true) {
-      refuse(`--extend adds seed clusters after an insufficient verdict, and ${outDir} has no verdict (validation.json): run without --extend first`);
     }
 
     const marker = readJsonIfExists(join(acceptance.runDir, MARKER));
     if (marker !== null && marker['prefix'] === acceptance.prefix && marker['out'] !== outDir) {
-      refuse(`the run ${acceptance.runDir} (config hash ${acceptance.configHash}, prefix ${acceptance.prefix}) was already accepted in ${String(marker['out'])} (${join(acceptance.runDir, MARKER)}): the acceptance is run once per cell (PPO-007); rerun that --out if its verdict is insufficient`);
+      refuse(`the run ${acceptance.runDir} (config hash ${acceptance.configHash}, prefix ${acceptance.prefix}) was already accepted in ${String(marker['out'])} (${join(acceptance.runDir, MARKER)}): the acceptance is run once per cell (PPO-007); rerun that --out if its verdict is open`);
+    }
+    if (marker !== null && marker['prefix'] === acceptance.prefix && marker['chosenSha256'] !== acceptance.chosenSha256) {
+      refuse(`the run ${acceptance.runDir} was already accepted with another choice (chosen.json sha256 ${String(marker['chosenSha256'])}, this one is ${acceptance.chosenSha256}; ${join(acceptance.runDir, MARKER)}): a different checkpoint is never accepted (PPO-007)`);
     }
 
     let plan: PpoPlan;
     try {
-      plan = buildPpoAcceptPlan({ prefix: acceptance.prefix, scenarioId: config.scenarioId, side: config.side, learnerSpec: acceptance.learnerSpec, acceptGames: config.acceptGames, extensions, ...(opts.onlyCells !== undefined ? { onlyCells: opts.onlyCells } : {}) });
+      plan = buildPpoAcceptPlan({ prefix: acceptance.prefix, scenarioId: config.scenarioId, side: config.side, learnerSpec: acceptance.learnerSpec, acceptGames: config.acceptGames, ...(opts.onlyCells !== undefined ? { onlyCells: opts.onlyCells } : {}) });
     } catch (e) {
       return refuse((e as Error).message);
     }
@@ -238,7 +236,7 @@ export function preparePpoValidation(opts: PpoValidateOptions, deps: Pick<PpoVal
     for (const t of plan.games) for (const spec of Object.values(t.bots)) fingerprints[spec] ??= fingerprint(spec);
     if (fingerprints[acceptance.learnerSpec] === fingerprints[PPO_REFERENCE_SPEC]) refuse(`the learner ${acceptance.learnerSpec} resolves to the default heuristic2 (the engine does not use the model)`);
     const workers = opts.workers ?? config.workers;
-    return { acceptance, plan, fingerprints, workers, previous, planText: formatPpoAcceptPlan(plan, fingerprints, workers) };
+    return { acceptance, plan, fingerprints, workers, previous, storedVerdict: verdict, planText: formatPpoAcceptPlan(plan, fingerprints, workers) };
   } catch (e) {
     if (e instanceof PpoValidationRefusal) throw e;
     if (e instanceof PpoTrainRefusal) throw new PpoValidationRefusal(e.message);
@@ -288,9 +286,6 @@ export interface PpoValidationFile {
     trainingOpponent: string;
     seedPrefix: string;
     acceptGames: number;
-    clustersPerRun: number;
-    extensions: number;
-    maxExtensions: number;
     clusters: number;
     seeds: string[];
     maxSteps: number;
@@ -339,7 +334,6 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
       iteration: acc.chosen.iteration,
       modelSha256: acc.modelSha256,
       seedPrefix: acc.prefix,
-      extensions: plan.extensions,
       clusters: plan.clusters,
       maxSteps: DEFAULT_MAX_STEPS,
       record: 'trajectory',
@@ -365,7 +359,7 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
     }
   };
   readRecords();
-  log(`ppo acceptance: ${wanted.size} games planned (${plan.clusters} clusters, extension ${plan.extensions}); ${[...wanted].filter((k) => played.has(k)).length} already played`);
+  log(`ppo acceptance: ${wanted.size} games planned (${plan.clusters} clusters); ${[...wanted].filter((k) => played.has(k)).length} already played`);
   const result = await run([...plan.games], {
     workers,
     outDir,
@@ -422,7 +416,7 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
       failures.push({ cell: c.id, seed: t.seed, mirror: t.mirror, reason: f?.reason ?? 'error', error: f?.error ?? 'no record and no failure was reported' });
     }
   }
-  if (failures.length > 0) log(`ppo acceptance: ${failures.length} game(s) without a record: the verdict is insufficient; run the same command again to play them, or --extend`);
+  if (failures.length > 0) log(`ppo acceptance: ${failures.length} game(s) without a record: the verdict is insufficient; rerun the same --out to play them (same seeds)`);
 
   const c = acc.chosen;
   const r = acc.run;
@@ -439,9 +433,6 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
       trainingOpponent: acc.config.opponent,
       seedPrefix: acc.prefix,
       acceptGames: plan.acceptGames,
-      clustersPerRun: plan.clustersPerRun,
-      extensions: plan.extensions,
-      maxExtensions: PPO_MAX_EXTENSIONS,
       clusters: plan.clusters,
       seeds: plan.seeds,
       maxSteps: DEFAULT_MAX_STEPS,
@@ -460,6 +451,14 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
     outcome: decision.outcome,
     summary: decision.summary,
   };
+  // a decided PA1 (cell A complete in the stored verdict) is final: the rerun completes other cells and must reproduce it exactly
+  const stored = prep.storedVerdict;
+  const storedPa1 = isObj(stored?.['decision']) ? (stored['decision'] as Record<string, unknown>)['pa1'] : undefined;
+  if (isObj(storedPa1) && (storedPa1['status'] === 'pass' || storedPa1['status'] === 'fail')) {
+    if (JSON.stringify(storedPa1) !== JSON.stringify(decision.pa1)) {
+      throw new Error(`the rerun of ${outDir} would change the decided PA1 (stored ${JSON.stringify(storedPa1)}, now ${JSON.stringify(decision.pa1)}): a decided PA1 is final; nothing was written`);
+    }
+  }
   writeAtomic(join(outDir, 'validation.json'), `${JSON.stringify(file, null, 2)}\n`);
   writeManifest(outDir, { ...manifest, endedAt: file.run.endedAt }, null);
   writeFileSync(join(outDir, 'validation.md'), renderPpoReport(file));

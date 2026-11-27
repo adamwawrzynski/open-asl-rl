@@ -139,6 +139,28 @@ describe('PPO-007 ppo-select: refusals (exit 2, nothing written)', () => {
     expect(refusal(() => selectCheckpoint([]))).toMatch(/run/);
   });
 
+  it('PPO-007 the choice is written into EVERY listed run directory (<runDir>/chosen.json, the same bytes as --out); a second selection listing any of them (e.g. only the other arm) is refused', () => {
+    const a = run();
+    const b = run({ arm: 'scratch' });
+    const out = outPath();
+    runPpoSelect({ runs: [a, b], out });
+    const bytes = readFileSync(out, 'utf8');
+    expect(readFileSync(join(a, 'chosen.json'), 'utf8')).toBe(bytes);
+    expect(readFileSync(join(b, 'chosen.json'), 'utf8')).toBe(bytes);
+    const other = outPath();
+    expect(refusal(() => runPpoSelect({ runs: [b], out: other }))).toMatch(/already holds a choice/);
+    expect(refusal(() => runPpoSelect({ runs: [run(), a], out: other }))).toMatch(/already holds a choice/);
+    expect(existsSync(other)).toBe(false);
+  });
+
+  it('PPO-007 refuses a tampered selection line (winRate is not wins / games)', () => {
+    const a = run();
+    const lines = readFileSync(join(a, 'selection.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    lines[0]!['winRate'] = 0.9;
+    writeFileSync(join(a, 'selection.jsonl'), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+    expect(refusal(() => selectCheckpoint([a]))).toMatch(/winRate/);
+  });
+
   it('PPO-007 refuses to overwrite an existing chosen.json', () => {
     const out = outPath();
     runPpoSelect({ runs: [run()], out });

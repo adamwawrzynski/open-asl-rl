@@ -627,26 +627,28 @@ Commands:
       refusal: a configuration that is not valid or frozen, a non-empty --out, or an --out that already holds pilot.json (the pilot is NOT repeated on the same configuration: a retry needs a new dated
       configuration file, a ledger ruling that names the failed check, and a new --out). The pilot's models are not candidates: selection and acceptance refuse a run directory that is a pilot.
 
-  arena validate --mode ppo --chosen <chosen.json> --out <dir> [--workers <n>] [--plan-only] [--extend]
+  arena validate --mode ppo --chosen <chosen.json> --out <dir> [--workers <n>] [--plan-only]
       R6 (PPO-007), the acceptance of the checkpoint chosen by arena ppo-select, ONCE per cell, on the fresh seeds of the run's configuration (seedPrefixes.accept, r6acc*; r6trn, r6sel, r5*, r4* and every
       prefix owned by another command are refused): seeds <prefix>-0 .. <prefix>-(acceptGames/2 - 1), each with its mirror (one cluster), acceptGames games per cell. Cells: the chosen model (the greedy imit
       bot, as the selection plays it) on its side against (A) R1 heuristic, (B) mcts2+eyJzaW1zIjoxNn0 (mcts2 at 16 simulations), (C) pass; the references on the same seeds: default heuristic2 as the learner
       against R1 (D1) and against mcts2@16 (D2). All games go through the recorded play path (full records with provenance) into --out. Statistics: the learner's win rate per cell with a 95% interval by the
       cluster bootstrap over seed clusters (10000 resamples, a fixed generator seed; a draw or a capped game is not a win and stays in the denominator); the gain over default heuristic2 against R1 and
-      against mcts2@16 by the paired cluster bootstrap. Verdict (pre-registered): PA1 (the criterion) the lower bound against R1 above 0.5; PA2 (stretch) the same against mcts2@16; PA3 the win rate
-      against pass with its interval (no threshold); the gains (no threshold). A game without a record makes the verdict "insufficient". Writes validation.json and validation.md into --out, and
-      acceptance.json (config hash, prefix, --out) into the run directory before the first game. Refused with exit code 2 before any game: no or unknown chosen.json; a run that is not a finished full run
-      (a pilot, a running or failed run); a config hash of chosen.json, run.json and config.json that differ; a model file whose sha256 is not the one recorded in chosen.json, run.json and selection.jsonl;
-      an engine that is not the run's pin or is dirty; an --out that holds a verdict (pass or fail), the acceptance of another chosen.json or another prefix; a run already accepted in another --out.
-      After an "insufficient" verdict the same --out may be run again (it plays the games without a record) or --extend'ed: acceptGames/2 more clusters with the following indices (never a replay of a
-      played seed, the same checkpoint), at most two extensions; the verdict is over all clusters. --workers defaults to the run's configured workers. --plan-only prints the cells, games, seeds, bots and
-      their fingerprints and plays and writes nothing. Exit code 0 when PA1 passes, 1 for a fail or insufficient data.
+      against mcts2@16 by the paired cluster bootstrap. Verdict (pre-registered): PA1 (the criterion) the lower bound against R1 above 0.5, the outcome; PA2 (stretch) the same against mcts2@16; PA3 the win
+      rate against pass with its interval (no threshold); the gains (no threshold). The choice is read from the run directory: --chosen must be byte-identical to <runDir>/chosen.json (written there by
+      ppo-select). Writes validation.json and validation.md into --out, and acceptance.json (config hash, prefix, the choice's sha256, --out) into the run directory before the first game. Refused with exit
+      code 2 before any game: no or unknown chosen.json, or none recorded in the run directory; a run that is not a finished full run (a pilot, a running or failed run); a config hash of chosen.json, run.json
+      and config.json that differ; a model file whose sha256 is not the one recorded in chosen.json, run.json and selection.jsonl; an engine that is not the run's pin or is dirty; an --out that holds the
+      acceptance of another chosen.json or prefix, or a decided verdict whose games all have a record; a run already accepted in another --out or with another choice. A game without a record leaves the
+      verdict open ("insufficient" while it is a game of cell A; otherwise PA1 is decided and final and only the other cells are incomplete): the only remedy is to rerun the same --out, which plays the
+      missing games on the same seeds and carries a decided PA1 over unchanged. --workers defaults to the run's configured workers. --plan-only prints the cells, games, seeds, bots and their fingerprints
+      and plays and writes nothing. Exit code 0 when PA1 passes and every game has a record, 1 for a fail or an open verdict.
 
   arena ppo-select --runs <runDirA>,<runDirB>,... --out <chosen.json>
       R6 (PPO-007), the choice of the checkpoint of ONE cell, before any acceptance game: every run directory must be a FINISHED full run of arena ppo-train (not a pilot, not running, not failed), its
       config.json the frozen configuration of its run.json (same hash), its selection prefix r6sel*, and the runs must share scenario, side, opponent, selection prefix, selectGames and engine pin (refused
       otherwise, naming the difference). Every line of each run's selection.jsonl must name the model file of its iteration by the sha256 of the file (and of run.json). The chosen checkpoint is the line
-      with the highest winRate over ALL lines of ALL the runs; ties to the later iteration, a remaining tie to the run listed first. Writes --out (chosen.json: schema 1, cell, runDir, arm init|scratch,
+      with the highest winRate over ALL lines of ALL the runs (a line whose winRate is not wins/games is refused); ties to the later iteration, a remaining tie to the run listed first. Writes the choice
+      into EVERY listed run directory as <runDir>/chosen.json (a run that already holds one is refused: a cell is chosen once) and the same bytes to --out (chosen.json: schema 1, cell, runDir, arm init|scratch,
       iteration, modelPath, modelSha256 of the file, configHash, selection, candidates, learningSignal {firstWinRate, bestWinRate, firstWilson95, noLearningSignal}) and prints the candidates and the choice.
       noLearningSignal (design D5) is true when the best win rate is not above the first evaluation's (same run) by more than the half-width of that evaluation's Wilson 95% interval: printed as
       "NO LEARNING SIGNAL", reported only, it never blocks (exit 0). No game is played. Exit code 2 for every refusal, and for an --out that exists (a choice is never overwritten).
@@ -1321,13 +1323,10 @@ async function cmdValidate(argv: string[], io: CliIo): Promise<number> {
     'r4-config': { type: 'string' },
     force: { type: 'boolean' },
     chosen: { type: 'string' },
-    extend: { type: 'boolean' },
   });
   const mode = oneOf(v, 'mode', ['attacker', 'defender', 'fixes', 'search', 'value', 'imitation', 'ppo'], 'attacker');
   if (mode === 'ppo') return cmdValidatePpo(v, argv, io);
-  for (const name of ['chosen', 'extend']) {
-    if (v[name] !== undefined) throw new UsageError(`--${name} belongs to --mode ppo (the acceptance of a PPO checkpoint, PPO-007)`);
-  }
+  if (v['chosen'] !== undefined) throw new UsageError('--chosen belongs to --mode ppo (the acceptance of a PPO checkpoint, PPO-007)');
   if (mode === 'imitation') return cmdValidateImitation(v, argv, io);
   if (v['r4-config'] !== undefined) throw new UsageError('--r4-config belongs to --mode imitation (the acceptance of the imitation student, IME-004)');
   if (mode === 'value') return cmdValidateValue(v, argv, io);
@@ -1828,7 +1827,7 @@ async function cmdValidateImitation(v: Values, argv: string[], io: CliIo): Promi
 
 /**
  * `arena validate --mode ppo` (PPO-007): the acceptance of the checkpoint named by `chosen.json`, once per cell, on the `r6acc` seeds of the run's frozen configuration. Every refusal (the choice, the
- * run directory, the hashes, the engine, the seed prefix, an existing verdict, `--extend` out of turn) is a usage error raised before any game is played or anything is written.
+ * run directory, the hashes, the engine, the seed prefix, a decided and complete verdict) is a usage error raised before any game is played or anything is written.
  */
 async function cmdValidatePpo(v: Values, argv: string[], io: CliIo): Promise<number> {
   for (const name of ['candidates', 'space', 'canaries', 'canary-from', 'canary-mirrored', 'campaign-run', 'top', 'engine-pin', 'plan', 'record', 'max-steps', 'timeout-ms', 'resamples', 'report', 'exploratory-only', 'report-only', 'phase', 'force', 'config', 'r3-config', 'r4-config', 'seed-prefix']) {
@@ -1837,10 +1836,9 @@ async function cmdValidatePpo(v: Values, argv: string[], io: CliIo): Promise<num
   const chosenPath = resolve(required(v, 'chosen'));
   const outDir = resolve(required(v, 'out'));
   const workers = v['workers'] === undefined ? undefined : positiveInt(v, 'workers', 1);
-  const extend = v['extend'] === true;
   const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
   const engine = { commit: engineGit.commit, dirty: engineGit.dirty };
-  const options = { chosenPath, outDir, extend, ...(workers !== undefined ? { workers } : {}) };
+  const options = { chosenPath, outDir, ...(workers !== undefined ? { workers } : {}) };
   let prepared: ReturnType<typeof preparePpoValidation>;
   try {
     prepared = preparePpoValidation(options, { engine });
@@ -1859,7 +1857,7 @@ async function cmdValidatePpo(v: Values, argv: string[], io: CliIo): Promise<num
     command: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
     argv: [...argv],
     cwd: process.cwd(),
-    params: { mode: 'ppo', chosen: chosenPath, extend },
+    params: { mode: 'ppo', chosen: chosenPath },
     startedAt: new Date().toISOString(),
     env: collectEnv(),
     git: { commit: git.commit, branch: git.branch, dirty: git.dirty, diffHash: git.diffHash },
@@ -1878,8 +1876,9 @@ async function cmdValidatePpo(v: Values, argv: string[], io: CliIo): Promise<num
   const d = result.decision;
   io.stdout.write(`PA1 ${d.pa1.status}: ${d.pa1.reason}\nPA2 ${d.pa2.status}: ${d.pa2.reason}\nPA3 ${d.pa3.status}: ${d.pa3.reason}\n`);
   io.stdout.write(`${result.summary}\nwrote ${join(outDir, 'validation.json')} and ${join(outDir, 'validation.md')}\n`);
-  // PA1 pass is exit 0; a fail (a result: nothing is delivered) and insufficient data (rerun the same --out, or --extend) are exit 1
-  return result.outcome === 'pass' ? 0 : 1;
+  if (!d.completeness.complete) io.stdout.write(`the verdict is open: ${d.completeness.reason}; rerun the same --out (same seeds)${d.pa1.status === 'insufficient' ? '' : '; PA1 is decided and will not change'}\n`);
+  // PA1 pass with every game recorded is exit 0; a fail (a result: nothing is delivered) and an open verdict (rerun the same --out) are exit 1
+  return result.outcome === 'pass' && d.completeness.complete ? 0 : 1;
 }
 
 async function cmdReport(argv: string[], io: CliIo): Promise<number> {

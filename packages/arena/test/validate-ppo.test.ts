@@ -100,13 +100,6 @@ describe('PPO-007 the plan', () => {
     expect(plan.seeds).toEqual(['r6acc-0', 'r6acc-1']);
   });
 
-  it('PPO-007 an extension adds acceptGames/2 clusters after the played ones (at most two)', () => {
-    const plan = buildPpoAcceptPlan({ prefix: 'r6acc', scenarioId: SCENARIO, side: SIDE, learnerSpec: learner, acceptGames: 4, extensions: 2 });
-    expect(plan.seeds).toEqual(['r6acc-0', 'r6acc-1', 'r6acc-2', 'r6acc-3', 'r6acc-4', 'r6acc-5']);
-    expect(plan.tasks.A).toHaveLength(12);
-    expect(() => buildPpoAcceptPlan({ prefix: 'r6acc', scenarioId: SCENARIO, side: SIDE, learnerSpec: learner, acceptGames: 4, extensions: 3 })).toThrow(/two/);
-  });
-
   it('PPO-007 seed fence: the plan refuses r6trn, r6sel, the pilot seeds, r5*, r4* and every prefix owned by another command', () => {
     for (const prefix of ['r6trn', 'r6sel', 'r6trn-pilot', 'r5acc', 'r5bacc', 'r5trn', 'r4acc', 'r4sel', 'sval', 'arena', 'fixv']) {
       expect(() => buildPpoAcceptPlan({ prefix, scenarioId: SCENARIO, side: SIDE, learnerSpec: learner, acceptGames: 4 }), prefix).toThrow(/r6acc/);
@@ -128,6 +121,20 @@ describe('PPO-007 the verdicts', () => {
     expect(checkPpoCriterion('PA1', stats(0.7, 0.5001, 0.9), true).status).toBe('pass');
     expect(checkPpoCriterion('PA2', stats(0.7, 0.51, 0.9), true).status).toBe('pass');
     expect(checkPpoCriterion('PA1', stats(0.7, 0.6, 0.9), false).status).toBe('insufficient');
+  });
+
+  it('PPO-007 the spec scenario on SYNTHETIC GAMES: cell A wins 55 of 100 (point estimate above 0.5) but the cluster-bootstrap lower bound is not above 0.5: PA1 fails, naming 0.5 and the bound', () => {
+    // 50 clusters (seed + mirror): 27 won twice, 1 won once, 22 never: 55 wins of 100 games
+    const perCluster = [...Array<number>(27).fill(2), 1, ...Array<number>(22).fill(0)];
+    const cellA = perCluster.flatMap((w, j) => [game(j, false, w >= 1), game(j, true, w >= 2)]);
+    const zeros = perCluster.flatMap((_, j) => [game(j, false, false), game(j, true, false)]);
+    const d = decidePpo({ A: cellA, B: zeros, C: zeros, D1: zeros, D2: zeros }, { seed: 'r6acc|ppo' });
+    expect(d.cells.A).toMatchObject({ games: 100, clusters: 50, wins: 55, rate: 0.55 });
+    expect(d.pa1.lo).toBeLessThanOrEqual(0.5);
+    expect(d.pa1.status).toBe('fail');
+    expect(d.pa1.reason).toContain('0.5');
+    expect(d.pa1.reason).toContain(d.pa1.lo.toFixed(4));
+    expect(d.outcome).toBe('fail');
   });
 
   it('PPO-007 the win rate of a cell is the cluster bootstrap over seed clusters (the seed and its mirror are one cluster); a draw or a capped game is not a win and stays in the denominator', () => {
@@ -174,8 +181,10 @@ describe('PPO-007 the verdicts', () => {
     expect(d.pa2.status).toBe('pass');
     expect(d.outcome).toBe('insufficient');
     const ref = decidePpo({ ...e, A: games([1, 1, 1, 1, 1, 1, 1, 1]), D2: games([0, 0, 0, 0, 0, 0, 0, 0], (i) => (i === 0 ? { failed: true } : {})) }, { seed: 'r6acc|ppo', resamples: 500 });
+    // cell A complete: PA1 is decided (final); only the reference cell is incomplete
     expect(ref.pa1.status).toBe('pass');
-    expect(ref.outcome).toBe('insufficient');
+    expect(ref.outcome).toBe('pass');
+    expect(ref.completeness.complete).toBe(false);
   });
 });
 
@@ -212,14 +221,42 @@ describe('PPO-007 refusals before any game (exit 2)', () => {
   it('PPO-007 config hashes that do not line up (chosen.json, run.json, config.json)', async () => {
     const { chosen } = chosenOf();
     const c = readJson(chosen);
-    const other = join(root, `chosen-${n++}.json`);
-    writeFileSync(other, JSON.stringify({ ...c, configHash: 'c'.repeat(64) }));
+    const tampered = JSON.stringify({ ...c, configHash: 'c'.repeat(64) });
+    writeFileSync(chosen, tampered);
+    writeFileSync(join(String(c['runDir']), 'chosen.json'), tampered);
     const played: Played[] = [];
-    await refusedBeforeAnyGame(accept(other, join(root, `out-${n++}`), played), played, /config hash/);
+    await refusedBeforeAnyGame(accept(chosen, join(root, `out-${n++}`), played), played, /config hash/);
     const b = chosenOf();
     const rj = readJson(join(b.runDir, 'run.json'));
     writeFileSync(join(b.runDir, 'run.json'), JSON.stringify({ ...rj, configHash: 'd'.repeat(64) }));
     await refusedBeforeAnyGame(accept(b.chosen, join(root, `out-${n++}`), played), played, /config/);
+  });
+
+  it('PPO-007 the choice is read from the run directory: refused when <runDir>/chosen.json is missing or --chosen is not byte-identical to it', async () => {
+    const a = chosenOf();
+    rmSync(join(a.runDir, 'chosen.json'));
+    const played: Played[] = [];
+    await refusedBeforeAnyGame(accept(a.chosen, join(root, `out-${n++}`), played), played, /no checkpoint is recorded/);
+    const b = chosenOf();
+    const copy = join(root, `copy-${n++}.json`);
+    writeFileSync(copy, `${JSON.stringify(readJson(b.chosen))}\n`); // same content, other bytes
+    await refusedBeforeAnyGame(accept(copy, join(root, `out-${n++}`), played), played, /byte-identical/);
+  });
+
+  it('PPO-007 the marker of the run names the accepted choice: another checkpoint of the same run is refused even after the --out was deleted', async () => {
+    const { runDir, chosen } = chosenOf();
+    const out = join(root, `out-${n++}`);
+    expect((await accept(chosen, out, [], () => 'win')).outcome).toBe('pass');
+    rmSync(out, { recursive: true, force: true });
+    // a valid choice of ANOTHER iteration of the same run, written to both places
+    const c = readJson(chosen);
+    const rj = readJson(join(runDir, 'run.json')) as { models: Record<string, string> };
+    const line = readFileSync(join(runDir, 'selection.jsonl'), 'utf8').split('\n').map((l) => (l ? JSON.parse(l) : null)).find((l) => l?.iteration === 2);
+    const other = `${JSON.stringify({ ...c, iteration: 2, modelPath: join(runDir, 'models', 'iter-2.json'), modelSha256: rj.models['2'], selection: line }, null, 2)}\n`;
+    writeFileSync(chosen, other);
+    writeFileSync(join(runDir, 'chosen.json'), other);
+    const played: Played[] = [];
+    await refusedBeforeAnyGame(accept(chosen, out, played), played, /another choice|chosen/);
   });
 
   it('PPO-007 an engine that is not the pin, or dirty', async () => {
@@ -229,26 +266,23 @@ describe('PPO-007 refusals before any game (exit 2)', () => {
     await refusedBeforeAnyGame(p, played, /engine/);
   });
 
-  it('PPO-007 an existing verdict (pass or fail) for the cell is refused, with or without --extend, and so is another --out for the same run', async () => {
+  it('PPO-007 an existing verdict (pass or fail) for the cell is refused, and so is another --out for the same run', async () => {
     const { chosen } = chosenOf();
     const out = join(root, `out-${n++}`);
     const first = await accept(chosen, out, [], () => 'win');
     expect(first.outcome).toBe('pass');
     const played: Played[] = [];
     await refusedBeforeAnyGame(accept(chosen, out, played), played, /once per cell/);
-    await refusedBeforeAnyGame(accept(chosen, out, played, () => 'win', { extend: true }), played, /once per cell/);
     await refusedBeforeAnyGame(accept(chosen, join(root, `out-${n++}`), played), played, /already/);
   });
 
-  it('PPO-007 a different chosen.json for the same --out is refused; --extend without an insufficient verdict is refused', async () => {
+  it('PPO-007 a different chosen.json for the same --out is refused', async () => {
     const a = chosenOf();
     const b = chosenOf();
     const out = join(root, `out-${n++}`);
     await accept(a.chosen, out, [], (t) => (seedIndex(t) === 0 && t.mirror ? 'fail' : 'win'));
     const played: Played[] = [];
     await refusedBeforeAnyGame(accept(b.chosen, out, played), played, /chosen/);
-    const c = chosenOf();
-    await refusedBeforeAnyGame(accept(c.chosen, join(root, `out-${n++}`), played, () => 'win', { extend: true }), played, /--extend/);
   });
 });
 
@@ -265,7 +299,9 @@ describe('PPO-007 the acceptance run', () => {
     expect(readdirSync(out).some((f) => /^games-\d+\.jsonl\.gz$/.test(f))).toBe(true);
     expect(file.mode).toBe('ppo');
     expect(file.chosen).toMatchObject({ runDir, iteration: 4 });
-    expect(file.config).toMatchObject({ seedPrefix: 'r6acc', acceptGames: 4, extensions: 0, clusters: 2, seeds: ['r6acc-0', 'r6acc-1'], resamples: 200 });
+    expect(file.config).toMatchObject({ seedPrefix: 'r6acc', acceptGames: 4, clusters: 2, seeds: ['r6acc-0', 'r6acc-1'], resamples: 200 });
+    expect(file.config).not.toHaveProperty('extensions');
+    expect(readFileSync(join(runDir, 'chosen.json'), 'utf8')).toBe(readFileSync(chosen, 'utf8'));
     expect(file.decision.pa1.status).toBe('pass');
     expect(file.decision.pa2.status).toBe('fail');
     expect(file.decision.gains.r1.gain).toBe(0.5);
@@ -276,63 +312,70 @@ describe('PPO-007 the acceptance run', () => {
     expect(readJson(join(runDir, 'acceptance.json'))).toMatchObject({ prefix: 'r6acc', out });
   });
 
-  it('PPO-007 insufficient, then --extend plays NEW clusters (never a replay of a played seed) and the verdict is over all clusters; a third extension is refused', async () => {
+
+  it('PPO-007 insufficient (a game of A without a record): the only remedy is a rerun of the SAME --out, which plays exactly the missing game on the same seed; then the decided verdict is final', async () => {
     const { chosen } = chosenOf();
     const out = join(root, `out-${n++}`);
-    const p1: Played[] = [];
-    const first = await accept(chosen, out, p1, (t) => (seedIndex(t) === 1 && t.mirror && opponentOf(t) === 'heuristic' && learnerOf(t) !== 'heuristic2' ? 'fail' : 'win'));
+    const missing = (t: GameTask): boolean => seedIndex(t) === 1 && t.mirror && opponentOf(t) === 'heuristic' && learnerOf(t) !== 'heuristic2';
+    const first = await accept(chosen, out, [], (t) => (missing(t) ? 'fail' : 'win'));
     expect(first.outcome).toBe('insufficient');
     expect(first.decision.pa1.status).toBe('insufficient');
-    const playedBefore = new Set(p1.flatMap((p) => p.playedKeys));
-
-    const p2: Played[] = [];
-    const second = await accept(chosen, out, p2, (t) => (seedIndex(t) === 3 && opponentOf(t) === 'pass' ? 'fail' : 'win'), { extend: true });
-    const now = p2.flatMap((p) => p.playedTasks);
-    // the failed game of the first run (no record) and the two new clusters r6acc-2, r6acc-3 in every cell
-    expect(now).toHaveLength(1 + 5 * 4);
-    expect(new Set(now.map((t) => t.seed))).toEqual(new Set(['r6acc-1', 'r6acc-2', 'r6acc-3']));
-    // the only game played twice is the one without a record (it was attempted, never played to an end)
-    const again = p2.flatMap((p) => p.playedTasks.filter((_, i) => playedBefore.has(p.playedKeys[i]!)));
-    expect(again.map((t) => [t.seed, t.mirror, opponentOf(t), learnerOf(t) === 'heuristic2'])).toEqual([['r6acc-1', true, 'heuristic', false]]);
     expect(first.failures).toHaveLength(1);
-    expect(second.config).toMatchObject({ extensions: 1, clusters: 4, seeds: ['r6acc-0', 'r6acc-1', 'r6acc-2', 'r6acc-3'] });
-    expect(second.decision.cells.A).toMatchObject({ games: 8, clusters: 4 });
-    expect(second.outcome).toBe('insufficient');
-
-    const third = await accept(chosen, out, [], () => 'fail', { extend: true });
-    expect(third.config).toMatchObject({ extensions: 2, clusters: 6 });
-    expect(third.outcome).toBe('insufficient');
+    const p2: Played[] = [];
+    const second = await accept(chosen, out, p2, () => 'win');
+    const again = p2.flatMap((p) => p.playedTasks);
+    expect(again).toHaveLength(1);
+    expect(missing(again[0]!)).toBe(true);
+    expect(second.config.seeds).toEqual(['r6acc-0', 'r6acc-1']);
+    expect(second.decision.cells.A).toMatchObject({ games: 4, clusters: 2 });
+    expect(second.outcome).toBe('pass');
     const played: Played[] = [];
-    await refusedBeforeAnyGame(accept(chosen, out, played, () => 'win', { extend: true }), played, /two/);
-    // a plain rerun of the same --out plays the games without a record (no new seed) and reaches a verdict over the 6 clusters
-    const p4: Played[] = [];
-    const last = await accept(chosen, out, p4, () => 'win');
-    expect(new Set(p4.flatMap((p) => p.playedTasks).map((t) => t.seed))).toEqual(new Set(['r6acc-3', 'r6acc-4', 'r6acc-5']));
-    expect(last.config).toMatchObject({ extensions: 2, clusters: 6 });
-    expect(last.decision.cells.A).toMatchObject({ games: 12, clusters: 6 });
-    expect(last.outcome).toBe('pass');
+    await refusedBeforeAnyGame(accept(chosen, out, played), played, /once per cell/);
   });
-});
 
-describe('PPO-007 an interrupted extension', () => {
-  it('PPO-007 an extension killed before its verdict is finished by a plain rerun (same clusters), and a further --extend is refused until then', async () => {
+  it('PPO-007 a decided PA1 (cell A complete) is final while a reference cell is incomplete: the rerun only completes the other cells and the PA1 line is carried over identically; then reruns are refused', async () => {
     const { chosen } = chosenOf();
     const out = join(root, `out-${n++}`);
-    expect((await accept(chosen, out, [], (t) => (seedIndex(t) === 0 && !t.mirror ? 'fail' : 'win'))).outcome).toBe('insufficient');
-    // the extension dies inside the pool (after its run.json is written, before any verdict)
+    const first = await accept(chosen, out, [], (t) => (opponentOf(t) === PPO_MCTS2_SPEC && learnerOf(t) === 'heuristic2' && seedIndex(t) === 0 && !t.mirror ? 'fail' : opponentOf(t) === 'heuristic' && learnerOf(t) !== 'heuristic2' ? 'loss' : 'win'));
+    expect(first.decision.pa1.status).toBe('fail');
+    expect(first.outcome).toBe('fail');
+    expect(first.decision.completeness.complete).toBe(false);
+    const storedPa1 = (readJson(join(out, 'validation.json'))['decision'] as Record<string, unknown>)['pa1'];
+    const p2: Played[] = [];
+    // were cell A replayed it would now win: it is not replayed, and PA1 does not change
+    const second = await accept(chosen, out, p2, () => 'win');
+    expect(p2.flatMap((p) => p.playedTasks).map((t) => [learnerOf(t), opponentOf(t), t.seed, t.mirror])).toEqual([['heuristic2', PPO_MCTS2_SPEC, 'r6acc-0', false]]);
+    expect((readJson(join(out, 'validation.json'))['decision'] as Record<string, unknown>)['pa1']).toEqual(storedPa1);
+    expect(second.outcome).toBe('fail');
+    expect(second.decision.completeness.complete).toBe(true);
+    const played: Played[] = [];
+    await refusedBeforeAnyGame(accept(chosen, out, played), played, /once per cell/);
+  });
+
+  it('PPO-007 a rerun that would change a decided PA1 is a failure and writes no new verdict', async () => {
+    const { chosen } = chosenOf();
+    const out = join(root, `out-${n++}`);
+    await accept(chosen, out, [], (t) => (opponentOf(t) === 'pass' && seedIndex(t) === 0 && !t.mirror ? 'fail' : 'win'));
+    const v = readJson(join(out, 'validation.json'));
+    const decision = v['decision'] as { pa1: Record<string, unknown> };
+    writeFileSync(join(out, 'validation.json'), JSON.stringify({ ...v, decision: { ...decision, pa1: { ...decision.pa1, lo: 0.123 } } }));
+    const before = readFileSync(join(out, 'validation.json'), 'utf8');
+    await expect(accept(chosen, out, [], () => 'win')).rejects.toThrow(/PA1/);
+    expect(readFileSync(join(out, 'validation.json'), 'utf8')).toBe(before);
+  });
+
+  it('PPO-007 a run killed before its verdict is resumed by a rerun of the same --out (the played games are kept)', async () => {
+    const { chosen } = chosenOf();
+    const out = join(root, `out-${n++}`);
     const crash = runPpoValidation(
-      { chosenPath: chosen, outDir: out, resamples: 200, extend: true },
+      { chosenPath: chosen, outDir: out, resamples: 200 },
       { runTasks: async () => Promise.reject(new Error('killed')), manifest: MANIFEST, engine: { commit: ENGINE_COMMIT, dirty: false }, loadavg: () => [1, 2, 3] },
     );
     await expect(crash).rejects.toThrow('killed');
-    expect(readJson(join(out, 'validation.json'))['config']).toMatchObject({ extensions: 0 });
-    const played: Played[] = [];
-    await refusedBeforeAnyGame(accept(chosen, out, played, () => 'win', { extend: true }), played, /not finished/);
+    expect(existsSync(join(out, 'validation.json'))).toBe(false);
     const p: Played[] = [];
-    const done = await accept(chosen, out, p, () => 'win');
-    expect(new Set(p.flatMap((x) => x.playedTasks).map((t) => t.seed))).toEqual(new Set(['r6acc-0', 'r6acc-2', 'r6acc-3']));
-    expect(done.config).toMatchObject({ extensions: 1, clusters: 4 });
-    expect(done.outcome).toBe('pass');
+    expect((await accept(chosen, out, p, () => 'win')).outcome).toBe('pass');
+    expect(p.flatMap((x) => x.playedTasks)).toHaveLength(20);
   });
 });
 
@@ -358,7 +401,8 @@ describe('PPO-007 arena validate --mode ppo (CLI)', () => {
     expect(played).toEqual([]);
     expect(existsSync(out)).toBe(false);
     expect(existsSync(join(runDir, 'acceptance.json'))).toBe(false);
-    for (const s of ['A', 'D2', 'r6acc-0', 'r6acc-1', PPO_MCTS2_SPEC, 'heuristic2', 'pass', '4 games', '20 games']) expect(r.out).toContain(s);
+    for (const s of ['A', 'D2', 'r6acc-0', 'r6acc-1', PPO_MCTS2_SPEC, 'heuristic2', 'pass', '4 games', 'total: 20 games (A 4, B 4, C 4, D1 4, D2 4)']) expect(r.out).toContain(s);
+    expect(r.out).not.toMatch(/extension/);
     expect(r.out).toMatch(/imit@/);
   });
 
@@ -373,16 +417,19 @@ describe('PPO-007 arena validate --mode ppo (CLI)', () => {
     expect((await cli(['validate', '--mode', 'ppo', '--chosen', chosen, '--out', out], played)).code).toBe(2);
     expect((await cli(['validate', '--mode', 'ppo', '--chosen', chosen, '--out', join(root, `o-${n++}`), '--seed-prefix', 'r6acc'], played)).code).toBe(2);
     expect((await cli(['validate', '--mode', 'imitation', '--chosen', chosen, '--out', join(root, `o-${n++}`)], played)).code).toBe(2);
-    expect((await cli(['validate', '--mode', 'search', '--extend', '--out', join(root, `o-${n++}`)], played)).code).toBe(2);
+    expect((await cli(['validate', '--mode', 'ppo', '--chosen', chosen, '--out', join(root, `o-${n++}`), '--extend'], played)).code).toBe(2);
+    expect((await cli(['validate', '--mode', 'search', '--chosen', chosen, '--out', join(root, `o-${n++}`)], played)).code).toBe(2);
     expect(played).toEqual([]);
     expect(USAGE).toContain('arena validate --mode ppo --chosen');
   });
 
-  it('PPO-007 an insufficient verdict exits 1 and says to rerun or --extend', async () => {
+  it('PPO-007 an insufficient verdict exits 1 and says to rerun the same --out', async () => {
     const { chosen } = chosenOf();
     const r = await cli(['validate', '--mode', 'ppo', '--chosen', chosen, '--out', join(root, `out-${n++}`)], [], (t) => (seedIndex(t) === 0 ? 'fail' : 'win'));
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/insufficient/);
-    expect(r.out).toMatch(/--extend/);
+    expect(r.out).toMatch(/rerun the same --out/);
+    expect(r.out).not.toMatch(/extend/);
+    expect(USAGE).not.toMatch(/--extend/);
   });
 });
