@@ -17,6 +17,10 @@ import { bit, clustersOf, match } from './value-verdicts';
  * when another cell is still incomplete (`completeness.complete` false: a rerun of the same output directory plays the missing games and must not change PA1). The only remedy of a missing record is that
  * rerun (same seeds); no cluster is ever added.
  * The statistical result is never `insufficient`: a lower bound at or under the threshold is a `fail` whatever the point estimate and whatever the interval's upper bound.
+ *
+ * Integrity (as PC6 / VC6 of the earlier validations, `imitation-verdicts.ts` / `value-verdicts.ts`): the `imit` bot of the learner does not fail on an error of its scorer, it lets Heuristic 2 play that
+ * decision (a swallowed error) or plays Heuristic 2 out of its scope (a fall-back). A complete cell whose learner games hold any of them is not the model's result: its criterion is a `fail` whatever the
+ * win rate (PA3 says so in its reason).
  */
 
 export const PPO_THRESHOLDS = {
@@ -90,13 +94,15 @@ export interface PpoDecideOptions {
   /** Text the bootstrap seeds are derived from, with the name of the cell or gain. */
   seed: string;
   resamples?: number;
+  /** Per learner cell: the swallowed errors plus the fall-backs of the learner's seat over the cell's games (`searchStats` of the records). Default 0. */
+  learnerSilentFallbacks?: Partial<Record<PpoCellId, number>>;
 }
 
 const f = (x: number): string => (Number.isFinite(x) ? x.toFixed(4) : 'n/a');
 const CELL_IDS: readonly PpoCellId[] = ['A', 'B', 'C', 'D1', 'D2'];
 
 /** The rate of one cell: clusters by (scenario, seed). */
-function cellStats(games: readonly SearchGame[], name: string, o: Required<PpoDecideOptions>): CellStats {
+function cellStats(games: readonly SearchGame[], name: string, o: Required<Pick<PpoDecideOptions, 'seed' | 'resamples'>>): CellStats {
   const by = new Map<string, number[]>();
   for (const g of games) {
     const key = `${g.scenario}\u0000${g.seed}`;
@@ -111,11 +117,14 @@ function cellStats(games: readonly SearchGame[], name: string, o: Required<PpoDe
 }
 
 /** PA1 or PA2 from the cell's interval: `pass` when the lower bound is above the threshold, `fail` otherwise (whatever the point estimate), `insufficient` when the cell is incomplete. */
-export function checkPpoCriterion(id: 'PA1' | 'PA2', s: Pick<RateStats, 'n' | 'clusters' | 'rate' | 'lo' | 'hi'>, complete: boolean): CriterionResult {
+export function checkPpoCriterion(id: 'PA1' | 'PA2', s: Pick<RateStats, 'n' | 'clusters' | 'rate' | 'lo' | 'hi'>, complete: boolean, silentFallbacks = 0): CriterionResult {
   const threshold = id === 'PA1' ? PPO_THRESHOLDS.pa1.minLower : PPO_THRESHOLDS.pa2.minLower;
   const what = id === 'PA1' ? 'the learner vs R1 heuristic' : 'the learner vs mcts2@16';
   const base = { id, threshold, rate: s.rate, lo: s.lo, hi: s.hi, games: s.n, clusters: s.clusters };
   if (!complete) return { ...base, status: 'insufficient', reason: `${what}: a game of the cell has no record (insufficient data: rerun the same --out)` };
+  if (silentFallbacks > 0) {
+    return { ...base, status: 'fail', reason: `${what}: ${silentFallbacks} swallowed error(s) or fall-back(s) of the learner (Heuristic 2 played those decisions, not the model): the games are not the model's result, whatever the win rate ${f(s.rate)}` };
+  }
   const pass = s.lo > threshold + EPS;
   return {
     ...base,
@@ -126,7 +135,7 @@ export function checkPpoCriterion(id: 'PA1' | 'PA2', s: Pick<RateStats, 'n' | 'c
   };
 }
 
-function gainOf(learner: readonly SearchGame[], reference: readonly SearchGame[], name: string, o: Required<PpoDecideOptions>): GainResult {
+function gainOf(learner: readonly SearchGame[], reference: readonly SearchGame[], name: string, o: Required<Pick<PpoDecideOptions, 'seed' | 'resamples'>>): GainResult {
   if (learner.length === 0 || reference.length === 0) return { gain: Number.NaN, lo: Number.NaN, hi: Number.NaN, learnerRate: Number.NaN, referenceRate: Number.NaN, games: 0, clusters: 0, failed: 0 };
   const s = pairedClusterBootstrap(clustersOf(match(learner, reference, name)), { seed: seedFrom(o.seed, name), resamples: o.resamples, level: DEFAULT_LEVEL });
   return { gain: s.diff, lo: s.lo, hi: s.hi, learnerRate: s.aRate, referenceRate: s.bRate, games: s.n, clusters: s.clusters, failed: [...learner, ...reference].filter((g) => g.failed).length };
@@ -135,10 +144,11 @@ function gainOf(learner: readonly SearchGame[], reference: readonly SearchGame[]
 /** All criteria, the gains and the outcome (see the module comment). */
 export function decidePpo(e: PpoEvidence, opts: PpoDecideOptions): PpoDecision {
   const o = { seed: opts.seed, resamples: opts.resamples ?? PPO_RESAMPLES };
+  const silent = (id: PpoCellId): number => opts.learnerSilentFallbacks?.[id] ?? 0;
   const cells = Object.fromEntries(CELL_IDS.map((id) => [id, cellStats(e[id], id, o)])) as Record<PpoCellId, CellStats>;
   const done = (id: PpoCellId): boolean => cells[id].failed === 0 && cells[id].n > 0;
-  const pa1 = checkPpoCriterion('PA1', cells.A, done('A'));
-  const pa2 = checkPpoCriterion('PA2', cells.B, done('B'));
+  const pa1 = checkPpoCriterion('PA1', cells.A, done('A'), silent('A'));
+  const pa2 = checkPpoCriterion('PA2', cells.B, done('B'), silent('B'));
   const c = cells.C;
   const pa3: Pa3Result = {
     id: 'PA3',
@@ -148,7 +158,7 @@ export function decidePpo(e: PpoEvidence, opts: PpoDecideOptions): PpoDecision {
     hi: c.hi,
     games: c.n,
     clusters: c.clusters,
-    reason: `the learner vs pass: win rate ${f(c.rate)}, cluster 95% interval [${f(c.lo)}, ${f(c.hi)}] (no threshold)${c.failed === 0 ? '' : `; ${c.failed} game(s) without a record`}`,
+    reason: `the learner vs pass: win rate ${f(c.rate)}, cluster 95% interval [${f(c.lo)}, ${f(c.hi)}] (no threshold)${c.failed === 0 ? '' : `; ${c.failed} game(s) without a record`}${silent('C') === 0 ? '' : `; ${silent('C')} swallowed error(s) or fall-back(s) of the learner (Heuristic 2 played those decisions)`}`,
   };
   const gains = { r1: gainOf(e.A, e.D1, 'gain-r1', o), mcts2: gainOf(e.B, e.D2, 'gain-mcts2', o) };
   const failedGames = CELL_IDS.reduce((s, id) => s + cells[id].failed, 0);

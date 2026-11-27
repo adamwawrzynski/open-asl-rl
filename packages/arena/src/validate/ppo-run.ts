@@ -13,7 +13,7 @@ import { toRunRef, writeManifest, type RunManifest } from '../provenance';
 import { forEachRecord, gameFiles } from '../record';
 import { writeAtomic } from '../tune/run';
 import { encodeVariant } from '../variant';
-import { PPO_REFERENCE_SPEC, buildPpoAcceptPlan, formatPpoAcceptPlan, type PpoCellId, type PpoPlan } from './ppo-plan';
+import { PPO_R1_SPEC, PPO_REFERENCE_SPEC, buildPpoAcceptPlan, formatPpoAcceptPlan, type PpoCellId, type PpoPlan } from './ppo-plan';
 import { renderPpoReport } from './ppo-report';
 import { PPO_RESAMPLES, PPO_THRESHOLDS, decidePpo, type CriterionStatus, type PpoDecision, type PpoEvidence } from './ppo-verdicts';
 import type { SearchGame } from './search-verdicts';
@@ -262,6 +262,8 @@ export interface PpoCellRow {
   clusters: number;
   wilsonLo: number;
   wilsonHi: number;
+  /** Swallowed errors plus fall-backs of the learner's seat over the cell's games (`searchStats` of the records; 0 for a reference cell). */
+  swallowedErrors: number;
 }
 
 export interface PpoFailure {
@@ -284,6 +286,8 @@ export interface PpoValidationFile {
     scenarioId: string;
     side: string;
     trainingOpponent: string;
+    /** The fixed opponent of cell A (PA1), R1 `heuristic`; the training opponent is recorded next to it and may differ (reported, never refused). */
+    cellAOpponent: string;
     seedPrefix: string;
     acceptGames: number;
     clusters: number;
@@ -350,11 +354,15 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
   // ---- what the records on disk hold, the play, again
   const keyOf = (t: GauntletTask | (typeof plan.games)[number]): string => taskKey(t, fingerprints);
   const wanted = new Set(plan.games.map(keyOf));
-  const played = new Map<string, { winner: string | null; capped: boolean }>();
+  const played = new Map<string, { winner: string | null; capped: boolean; silent: number }>();
+  const learnerSide = acc.config.side;
   const readRecords = (): void => {
     for (const file of gameFiles(outDir)) {
       forEachRecord(join(outDir, file), (rec) => {
-        if (wanted.has(rec.key) && !played.has(rec.key)) played.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped });
+        if (!wanted.has(rec.key) || played.has(rec.key)) return;
+        // the learner's seat: its swallowed errors and fall-backs (Heuristic 2 played those decisions, as PC6 / VC6 of the earlier validations count them)
+        const seat = rec.searchStats?.[learnerSide as keyof typeof rec.searchStats];
+        played.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped, silent: seat === undefined ? 0 : seat.swallowedErrors + seat.fallbacks });
       });
     }
   };
@@ -382,7 +390,13 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
     return { scenario: t.scenarioId, seed: t.seed, mirror: t.mirror, win: o !== undefined && !o.capped && o.winner === side, capped: o?.capped === true, failed: o === undefined, coreSeconds: null };
   };
   const evidence = Object.fromEntries(plan.cells.map((c) => [c.id, plan.tasks[c.id].map(gameOf)])) as PpoEvidence;
-  const decision = decidePpo(evidence, { seed: bootstrapSeed, resamples });
+  const silentOf = (id: PpoCellId): number => {
+    const c = plan.cells.find((x) => x.id === id);
+    if (c === undefined || c.role !== 'learner') return 0;
+    return [...new Set(plan.tasks[id].map(keyOf))].reduce((s, k) => s + (played.get(k)?.silent ?? 0), 0);
+  };
+  const learnerSilentFallbacks = Object.fromEntries(plan.cells.map((c) => [c.id, silentOf(c.id)])) as Record<PpoCellId, number>;
+  const decision = decidePpo(evidence, { seed: bootstrapSeed, resamples, learnerSilentFallbacks });
   const cells: PpoCellRow[] = plan.cells.map((c) => {
     const outs = plan.tasks[c.id].map((t) => played.get(keyOf(t)));
     const s = decision.cells[c.id];
@@ -405,6 +419,7 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
       clusters: s.clusters,
       wilsonLo,
       wilsonHi,
+      swallowedErrors: learnerSilentFallbacks[c.id],
     };
   });
   const failures: PpoFailure[] = [];
@@ -431,6 +446,7 @@ export async function runPpoValidation(opts: PpoValidateOptions, deps: PpoValida
       scenarioId: acc.config.scenarioId,
       side,
       trainingOpponent: acc.config.opponent,
+      cellAOpponent: plan.cells.find((x) => x.id === 'A')?.opponent ?? PPO_R1_SPEC,
       seedPrefix: acc.prefix,
       acceptGames: plan.acceptGames,
       clusters: plan.clusters,

@@ -101,10 +101,21 @@ export async function evaluateCheckpoint(opts: EvaluateOptions, deps: EvaluateDe
 
   const wanted = new Set(tasks.map((t) => taskKey(t, fingerprints)));
   const results = new Map<string, { winner: string | null; capped: boolean; played: boolean }>();
+  /** Learner games whose `imit` bot swallowed an error or fell back (Heuristic 2 played those decisions instead of the model). */
+  const silent: string[] = [];
   for (const file of gameFiles(outDir)) {
     forEachRecord(join(outDir, file), (rec) => {
-      if (wanted.has(rec.key) && !results.has(rec.key)) results.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped, played: true });
+      if (!wanted.has(rec.key) || results.has(rec.key)) return;
+      results.set(rec.key, { winner: rec.result?.winner ?? null, capped: rec.capped, played: true });
+      const seat = rec.searchStats?.[config.side as keyof typeof rec.searchStats];
+      if (seat !== undefined && (seat.swallowedErrors > 0 || seat.fallbacks > 0)) {
+        silent.push(`${rec.seed}${rec.mirror ? ' (mirror)' : ''}: ${seat.swallowedErrors} swallowed error(s), ${seat.fallbacks} fall-back(s)${seat.lastError ? ` (last error: ${seat.lastError})` : ''}`);
+      }
     });
+  }
+  // the earlier validations reject a learner whose games hide such a substitution (PC6, VC6): here the evaluation fails loudly, it is never counted as the model's result
+  if (silent.length > 0) {
+    throw new Error(`selection: in ${silent.length} game(s) of iteration ${opts.iteration} the greedy model did not play every decision itself (Heuristic 2 played the decisions whose scoring failed or fell back): ${silent.join('; ')}; the evaluation is not a result of the model`);
   }
   let wins = 0;
   let losses = 0;

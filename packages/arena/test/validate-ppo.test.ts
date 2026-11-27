@@ -49,10 +49,10 @@ const MANIFEST: RunManifest = {
 const learnerOf = (t: GameTask): string => t.bots[SIDE]!;
 const opponentOf = (t: GameTask): string => t.bots[OTHER]!;
 
-function accept(chosenPath: string, outDir: string, played: Played[], outcome: (t: GameTask) => Outcome = () => 'win', over: Partial<PpoValidateOptions> = {}) {
+function accept(chosenPath: string, outDir: string, played: Played[], outcome: (t: GameTask) => Outcome = () => 'win', over: Partial<PpoValidateOptions> = {}, searchStats?: (t: GameTask) => Record<string, unknown> | undefined) {
   return runPpoValidation(
     { chosenPath, outDir, resamples: 200, ...over },
-    { runTasks: fakePool(played, outcome), manifest: MANIFEST, engine: { commit: ENGINE_COMMIT, dirty: false }, loadavg: () => [1, 2, 3], now: () => new Date('2026-01-02T01:00:00.000Z') },
+    { runTasks: fakePool(played, outcome, searchStats), manifest: MANIFEST, engine: { commit: ENGINE_COMMIT, dirty: false }, loadavg: () => [1, 2, 3], now: () => new Date('2026-01-02T01:00:00.000Z') },
   );
 }
 
@@ -186,6 +186,21 @@ describe('PPO-007 the verdicts', () => {
     expect(ref.outcome).toBe('pass');
     expect(ref.completeness.complete).toBe(false);
   });
+  it('PPO-007 swallowed errors or fall-backs of the learner in a cell fail its criterion (as PC6 / VC6 of the earlier validations reject them), whatever the win rate', () => {
+    const all = (w: number) => games([w, w, w, w, w, w, w, w]);
+    const e: PpoEvidence = { A: all(1), B: all(1), C: all(1), D1: all(0), D2: all(0) };
+    const clean = decidePpo(e, { seed: 'r6acc|ppo', resamples: 500 });
+    expect(clean.pa1.status).toBe('pass');
+    const d = decidePpo(e, { seed: 'r6acc|ppo', resamples: 500, learnerSilentFallbacks: { A: 2, B: 0, C: 1 } });
+    expect(d.pa1.status).toBe('fail');
+    expect(d.pa1.reason).toMatch(/2 swallowed error\(s\) or fall-back/);
+    expect(d.pa2.status).toBe('pass');
+    expect(d.pa3.reason).toMatch(/1 swallowed error\(s\) or fall-back/);
+    expect(d.outcome).toBe('fail');
+    // a cell with a game without a record stays insufficient first (the rerun completes it; the decided status is then final)
+    const missing = decidePpo({ ...e, A: games([1, 1, 1, 1, 1, 1, 1, 1], (i) => (i === 0 ? { failed: true, win: false } : {})) }, { seed: 'r6acc|ppo', resamples: 500, learnerSilentFallbacks: { A: 2 } });
+    expect(missing.pa1.status).toBe('insufficient');
+  });
 });
 
 describe('PPO-007 refusals before any game (exit 2)', () => {
@@ -312,6 +327,30 @@ describe('PPO-007 the acceptance run', () => {
     expect(readJson(join(runDir, 'acceptance.json'))).toMatchObject({ prefix: 'r6acc', out });
   });
 
+
+  it('PPO-007 the learner seat\'s swallowed errors in the game records are counted per cell (validation.json and .md) and fail the criterion of their cell', async () => {
+    const { chosen } = chosenOf();
+    const out = join(root, `out-${n++}`);
+    const played: Played[] = [];
+    const seat = (swallowedErrors: number) => ({ [SIDE]: { decisions: 40, searches: 0, rollouts: 0, truncatedRollouts: 0, wallMs: 1, presetCounts: {}, fallbacks: 0, swallowedErrors, unequalDecisions: 0, lastError: null } });
+    // the learner wins everything, but in one game against R1 its scorer failed twice and Heuristic 2 played those decisions
+    const file = await accept(chosen, out, played, () => 'win', {}, (t) => (learnerOf(t) !== 'heuristic2' ? seat(opponentOf(t) === 'heuristic' && t.seed.endsWith('-1') && t.mirror ? 2 : 0) : undefined));
+    expect(file.cells.find((c) => c.id === 'A')!.swallowedErrors).toBe(2);
+    expect(file.cells.find((c) => c.id === 'B')!.swallowedErrors).toBe(0);
+    expect(file.decision.pa1.status).toBe('fail');
+    expect(file.outcome).toBe('fail');
+    expect(readFileSync(join(out, 'validation.md'), 'utf8')).toContain('2 swallowed error(s) or fall-back(s) of the learner');
+  });
+
+  it('PPO-007 validation.json and validation.md record the training opponent of the run next to the fixed opponent of cell A (R1 heuristic); a difference is reported, not refused', async () => {
+    const { chosen } = chosenOf({ config: { opponent: 'heuristic2' } });
+    const out = join(root, `out-${n++}`);
+    const file = await accept(chosen, out, []);
+    expect(file.config).toMatchObject({ trainingOpponent: 'heuristic2', cellAOpponent: 'heuristic' });
+    const md = readFileSync(join(out, 'validation.md'), 'utf8');
+    expect(md).toContain('training opponent of the run: `heuristic2`');
+    expect(md).toContain('cell A (PA1) opponent: `heuristic`');
+  });
 
   it('PPO-007 insufficient (a game of A without a record): the only remedy is a rerun of the SAME --out, which plays exactly the missing game on the same seed; then the decided verdict is final', async () => {
     const { chosen } = chosenOf();

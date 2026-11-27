@@ -38,7 +38,11 @@ interface Played {
 }
 
 /** A pool stand-in: writes one record per task in the arena's file format; `outcome` decides each game. */
-function fakePool(played: Played[], outcome: (t: GameTask) => 'win' | 'loss' | 'draw' | 'capped' | 'fail' = (t) => (Number(t.seed.split('-').at(-1)) % 2 === 0 ? 'win' : 'loss')) {
+function fakePool(
+  played: Played[],
+  outcome: (t: GameTask) => 'win' | 'loss' | 'draw' | 'capped' | 'fail' = (t) => (Number(t.seed.split('-').at(-1)) % 2 === 0 ? 'win' : 'loss'),
+  searchStats?: (t: GameTask) => Record<string, unknown> | undefined,
+) {
   return async (tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> => {
     played.push({ tasks, opts });
     const result: PoolResult = { written: 0, skipped: 0, failed: [] };
@@ -74,6 +78,7 @@ function fakePool(played: Played[], outcome: (t: GameTask) => 'win' | 'loss' | '
         steps: 3,
         ms: 1,
         progress: {},
+        ...(searchStats?.(t) !== undefined ? { searchStats: searchStats(t) } : {}),
       } as unknown as GameRecord;
       writer.append(rec);
       result.written++;
@@ -155,6 +160,24 @@ describe('PPO-007 the selection evaluation', () => {
     await expect(evaluate(9, played)).rejects.toThrow(/iter-9\.json/);
     await expect(evaluateCheckpoint({ run: join(root, 'nowhere'), iteration: 1 }, { runTasks: fakePool(played) })).rejects.toBeInstanceOf(SelectionRefusal);
     expect(played).toEqual([]);
+  });
+
+  it('PPO-007 a learner game with swallowed errors (the imit bot fell back to Heuristic 2 silently) fails the evaluation loudly, naming the games, as the earlier validations reject them', async () => {
+    // checkpoints of their own (the other tests' records of iterations 1 to 4 are already on disk and would not be played again)
+    for (const k of [5, 6, 7]) writeModelFile(join(runDir, 'models'), `iter-${k}.json`, imitationModelJson({ seed: k + 1 }));
+    const played: Played[] = [];
+    const seat = (swallowedErrors: number, fallbacks = 0) => ({ am: { decisions: 40, searches: 0, rollouts: 0, truncatedRollouts: 0, wallMs: 1, presetCounts: {}, fallbacks, swallowedErrors, unequalDecisions: 0, lastError: swallowedErrors > 0 ? 'non-finite logit' : null } });
+    const err = await evaluate(5, played, {}, fakePool(played, () => 'win', (t) => seat(t.seed === 'r6sel-2' && !t.mirror ? 3 : 0))).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/3 swallowed error/);
+    expect((err as Error).message).toContain('r6sel-2');
+    expect((err as Error).message).toContain('non-finite logit');
+    // a fall-back (the model out of its scope) is the same silent substitution
+    const fb: Played[] = [];
+    await expect(evaluate(6, fb, {}, fakePool(fb, () => 'win', () => seat(0, 2)))).rejects.toThrow(/fall-back/);
+    // clean statistics are fine
+    const ok: Played[] = [];
+    await expect(evaluate(7, ok, {}, fakePool(ok, () => 'win', () => seat(0)))).resolves.toMatchObject({ games: 6, wins: 6 });
   });
 
   it('PPO-007 a game without a record fails the evaluation (it is never counted as a non-win), and playing the evaluation again plays only that game and completes it', async () => {

@@ -104,6 +104,12 @@ describe('PPO-007 ppo-select: refusals (exit 2, nothing written)', () => {
     expect(refusal(() => selectCheckpoint([a, run({ config: { seedPrefixes: { train: 'r6trn', select: 'r6sel2', accept: 'r6acc' } } })]))).toMatch(/select/);
   });
 
+  it('PPO-007 refuses runs whose acceptance protocol differs (acceptGames, seedPrefixes.accept): the arms of one cell are accepted on the same games, naming the difference', () => {
+    const a = run();
+    expect(refusal(() => selectCheckpoint([a, run({ config: { acceptGames: 8 } })]))).toMatch(/acceptGames.*4.*8/);
+    expect(refusal(() => selectCheckpoint([a, run({ config: { seedPrefixes: { train: 'r6trn', select: 'r6sel', accept: 'r6acc2' } } })]))).toMatch(/seedPrefixes\.accept.*r6acc.*r6acc2/);
+  });
+
   it('PPO-007 refuses a running run, a failed run and a pilot run', () => {
     expect(refusal(() => selectCheckpoint([run({ status: 'running' })]))).toMatch(/finished/);
     expect(refusal(() => selectCheckpoint([run({ status: 'failed' })]))).toMatch(/failed/);

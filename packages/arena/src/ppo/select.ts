@@ -140,7 +140,7 @@ function loadRun(runDir: string): LoadedRun {
 /** The name of the choice inside every run directory it was made over (PPO-007: the chosen arm and checkpoint are named in the run directory before any acceptance game). */
 export const CHOSEN_FILE = 'chosen.json';
 
-const CELL_KEYS = ['scenarioId', 'side', 'opponent', 'selectGames', 'enginePin'] as const;
+const CELL_KEYS = ['scenarioId', 'side', 'opponent', 'selectGames', 'acceptGames', 'enginePin'] as const;
 
 function sameCell(a: LoadedRun, b: LoadedRun): void {
   for (const k of CELL_KEYS) {
@@ -148,6 +148,9 @@ function sameCell(a: LoadedRun, b: LoadedRun): void {
   }
   if (a.config.seedPrefixes.select !== b.config.seedPrefixes.select) {
     refuse(`the runs are not arms of one cell: the selection seed prefix (seedPrefixes.select) is ${a.config.seedPrefixes.select} in ${a.dir} and ${b.config.seedPrefixes.select} in ${b.dir}`);
+  }
+  if (a.config.seedPrefixes.accept !== b.config.seedPrefixes.accept) {
+    refuse(`the runs are not arms of one cell: the acceptance seed prefix (seedPrefixes.accept) is ${a.config.seedPrefixes.accept} in ${a.dir} and ${b.config.seedPrefixes.accept} in ${b.dir}`);
   }
 }
 

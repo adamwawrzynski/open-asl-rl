@@ -111,7 +111,7 @@ export interface Played {
 let fileNo = 0;
 
 /** A pool stand-in: one record per task not yet done (each call writes a file of its own); `outcome` decides each game from the LEARNER side's view (`SIDE`). */
-export function fakePool(played: Played[], outcome: (t: GameTask) => Outcome) {
+export function fakePool(played: Played[], outcome: (t: GameTask) => Outcome, searchStats?: (t: GameTask) => Record<string, unknown> | undefined) {
   return async (tasks: GameTask[], opts: PoolOptions): Promise<PoolResult> => {
     const entry: Played = { tasks, opts, playedKeys: [], playedTasks: [] };
     played.push(entry);
@@ -150,6 +150,7 @@ export function fakePool(played: Played[], outcome: (t: GameTask) => Outcome) {
         steps: 3,
         ms: 1,
         progress: {},
+        ...(searchStats?.(t) !== undefined ? { searchStats: searchStats(t) } : {}),
       } as unknown as GameRecord;
       writer.append(rec);
       result.written++;
