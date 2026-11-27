@@ -37,7 +37,7 @@
 
 ## 7. Experiment (controller; one timed job at a time, nothing heavy while a timed job runs)
 
-- [ ] 7.1 Freeze the four configurations (`experiments/r6-ppo-sk-s7-am-init.json`, `-am-scratch.json`, `-ge-init.json`, `-ge-scratch.json`) with the engine pin, the R5b model hash, the seed prefixes and the defaults of D5, and commit them BEFORE the pilot
+- [x] 7.1 Freeze the four configurations (`experiments/r6-ppo-sk-s7-am-init.json`, `-am-scratch.json`, `-ge-init.json`, `-ge-scratch.json`) with the engine pin, the R5b model hash, the seed prefixes and the defaults of D5, and commit them BEFORE the pilot
 - [ ] 7.2 Run the pilot of one cell (PPO-006) and read the verdict; STOP and report on a failed check (`M1-r6-pilot.md`, untracked)
 - [ ] 7.3 Run the full training of `am` (both arms) one after the other; monitor the metrics (no polling with sleep; background command and notifications)
 - [ ] 7.4 Run the full training of `ge` (both arms)
