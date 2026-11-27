@@ -235,6 +235,27 @@ describe('PPO-006 check 3 and the report of check 5', () => {
     expect(pilotVerdict(input({ rolloutCounts: [] })).verdict).toBe('pass');
   });
 
+  it('PPO-006 check 5 reports the mean potential at the first learner decision, the mean per-episode shaping sum and the mean terminal term over the pilot episodes (no threshold)', () => {
+    const ep = (phiStart: number | null, shapingSum: number, terminal: number) => ({ phiStart, shapingSum, terminal });
+    // 4 episodes (one empty, without a first decision) over two iterations, the third iteration has no manifest
+    const v = pilotVerdict(input({ rolloutEpisodes: [[ep(0.5, -0.4, 1), ep(null, 0, 0)], [ep(0.25, -0.2, -1), ep(0.75, 0.3, -1)], null] }));
+    const c = check(v, 5);
+    const r = c.values as { meanPhiStart: number; meanShapingSum: number; meanTerminal: number };
+    expect(r.meanPhiStart).toBeCloseTo((0.5 + 0.25 + 0.75) / 3, 12); // 0.5: the empty episode has no first decision
+    expect(r.meanShapingSum).toBeCloseTo((-0.4 + 0 - 0.2 + 0.3) / 4, 12); // -0.075
+    expect(r.meanTerminal).toBeCloseTo((1 + 0 - 1 - 1) / 4, 12); // -0.25
+    expect(c.detail).toContain('mean potential at the first learner decision 0.500');
+    expect(c.detail).toContain('mean shaping sum per episode -0.075');
+    expect(c.detail).toContain('mean terminal term per episode -0.250');
+    expect(v.verdict).toBe('pass');
+    const md = renderPilotMarkdown(v, { configPath: 'c.json', configHash: 'abc', runDir: '/r' });
+    expect(md).toContain('mean potential at the first learner decision 0.500');
+    // nothing measured: null, and the verdict does not depend on it
+    const none = pilotVerdict(input({ rolloutEpisodes: [] }));
+    expect(check(none, 5).values).toMatchObject({ meanPhiStart: null, meanShapingSum: null, meanTerminal: null });
+    expect(none.verdict).toBe('pass');
+  });
+
   it('PPO-006 every failed check is named with its number in the failed list and in pilot.md, with its threshold; a passing verdict says so', () => {
     const bad = pilotVerdict(withIterationMs(396_000, { rolloutCompare: { equal: false, differences: ['manifest.json: differs'], files: 12 } }));
     expect(bad.failed).toEqual([3, 4]);
@@ -375,6 +396,27 @@ describe('PPO-006 runPilot with fakes', () => {
     expect(pj['configHash']).toBe(readJson(join(out, 'run.json'))['configHash']);
     const md = readFileSync(join(out, 'pilot.md'), 'utf8');
     expect(md).toMatch(/PASS/);
+  });
+
+  it('PPO-006 check 5 reads phiStart, shapingSum and terminal of every episode from the kept rollout manifests into pilot.json and pilot.md', async () => {
+    const inner = fakeDeps(newCalls()).rollout!;
+    const rollout = async (o: RolloutOptions) => {
+      const r = await inner(o);
+      const path = join(o.outDir, 'manifest.json');
+      const m = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+      m['episodes'] = [
+        { ord: 0, seed: 's-0', mirror: false, result: 'win', decisions: 3, capped: false, phiStart: 0.5, shapingSum: -0.4, terminal: 1 },
+        { ord: 1, seed: 's-0', mirror: true, result: 'loss', decisions: 2, capped: false, phiStart: 0.25, shapingSum: -0.1, terminal: -1 },
+      ];
+      writeFileSync(path, `${JSON.stringify(m, null, 2)}\n`);
+      return r;
+    };
+    const { out } = await pilot({ deps: { rollout } });
+    const c5 = (readJson(join(out, 'pilot.json'))['checks'] as { n: number; values: Record<string, unknown> }[]).find((c) => c.n === 5)!;
+    expect(c5.values['meanPhiStart'] as number).toBeCloseTo(0.375, 12);
+    expect(c5.values['meanShapingSum'] as number).toBeCloseTo(-0.25, 12);
+    expect(c5.values['meanTerminal'] as number).toBeCloseTo(0, 12);
+    expect(readFileSync(join(out, 'pilot.md'), 'utf8')).toContain('mean potential at the first learner decision 0.375');
   });
 
   it('PPO-006 the rollouts of the pilot are kept (keepRollouts forced on for the pilot only), and the configuration hash is that of the file as written', async () => {

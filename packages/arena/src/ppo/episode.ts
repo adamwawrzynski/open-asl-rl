@@ -78,8 +78,19 @@ export interface EpisodeCounts {
   capped: number;
 }
 
+/** The shaping of an episode, for the pilot's report (PPO-006 check 5). */
+export interface EpisodeShaping {
+  /** Phi at the first learner decision; null for an episode without a decision. */
+  phiStart: number | null;
+  /** The sum of the shaped terms `gamma * Phi(s') - Phi(s)` of the episode, the terminal term excluded. */
+  shapingSum: number;
+  /** The terminal term the rewards carry: `terminalReward(result)` on the last transition, 0 for an episode without a decision (no transition carries it). */
+  terminal: number;
+}
+
 export interface EpisodeResult {
   transitions: Transition[];
+  shaping: EpisodeShaping;
   result: EpisodeOutcome;
   counts: EpisodeCounts;
   /** Actions played by both sides. */
@@ -185,12 +196,17 @@ export async function runEpisode(spec: EpisodeSpec): Promise<EpisodeResult> {
 
     const capped = !state.result;
     const result = outcomeOf(state.result, spec.side, capped);
+    const terminal = transitions.length > 0 ? terminalReward(result) : 0;
+    let shapingSum = 0;
     transitions.forEach((t, i) => {
       const last = i === transitions.length - 1;
-      t.reward = shapedReward(spec.gamma, last ? 0 : phis[i + 1]!, phis[i]!) + (last ? terminalReward(result) : 0);
+      const shaped = shapedReward(spec.gamma, last ? 0 : phis[i + 1]!, phis[i]!);
+      shapingSum += shaped;
+      t.reward = shaped + (last ? terminal : 0);
     });
     return {
       transitions,
+      shaping: { phiStart: transitions.length > 0 ? phis[0]! : null, shapingSum, terminal },
       result,
       counts: {
         decisions: transitions.length,

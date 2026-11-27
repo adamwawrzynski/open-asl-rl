@@ -3,6 +3,7 @@ import type { ImitationModel } from '@asl/bots';
 import type { SideId } from '@asl/engine';
 import { runEpisode } from './episode';
 import { makeForcedValue, makeSamplingPolicy } from './policy';
+import type { EpisodeShaping } from './episode';
 import type { EpisodeOutcome } from './reward';
 import { encodeEpisode, type EpisodeArrays } from './shards';
 
@@ -29,6 +30,8 @@ export interface EpisodeOutput {
   result: EpisodeOutcome;
   forced: number;
   capped: boolean;
+  /** The shaping diagnostics of the episode (PPO-006 check 5). */
+  shaping: EpisodeShaping;
   opponentFingerprint: string;
 }
 
@@ -61,6 +64,6 @@ export function makeEpisodePlayer(model: ImitationModel, init: EpisodeInit): (ta
     } catch (e) {
       throw new Error(`ppo rollout ${where}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return { ord: task.ord, arrays, result: episode.result, forced: episode.counts.forced, capped: episode.counts.capped === 1, opponentFingerprint: episode.opponentFingerprint };
+    return { ord: task.ord, arrays, result: episode.result, forced: episode.counts.forced, capped: episode.counts.capped === 1, shaping: episode.shaping, opponentFingerprint: episode.opponentFingerprint };
   };
 }

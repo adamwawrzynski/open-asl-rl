@@ -68,8 +68,12 @@ export interface RolloutManifest {
   files: Record<RolloutFile, string>;
   contextNames: string[];
   candidateNames: string[];
-  episodes: { ord: number; seed: string; mirror: boolean; result: string; decisions: number; capped: boolean }[];
+  /** Per episode: `phiStart` (Phi at the first learner decision, null for an empty episode), `shapingSum` (the shaped terms, the terminal excluded) and `terminal` (the terminal term) are diagnostics for the pilot (PPO-006 check 5), written with 12 significant digits. */
+  episodes: { ord: number; seed: string; mirror: boolean; result: string; decisions: number; capped: boolean; phiStart: number | null; shapingSum: number; terminal: number }[];
 }
+
+/** A diagnostic float of the manifest: 12 significant digits (deterministic, and free of the last bits of a sum); -0 is written as 0. */
+const diagnostic = (x: number): number => Number(x.toPrecision(12)) + 0;
 
 export interface RolloutResult {
   manifest: RolloutManifest;
@@ -275,7 +279,17 @@ export async function runRollout(opts: RolloutOptions): Promise<RolloutResult> {
       files,
       contextNames,
       candidateNames,
-      episodes: outputs.map((o) => ({ ord: o.ord, seed: tasks[o.ord]!.seed, mirror: tasks[o.ord]!.mirror, result: o.result, decisions: o.arrays.decisions, capped: o.capped })),
+      episodes: outputs.map((o) => ({
+        ord: o.ord,
+        seed: tasks[o.ord]!.seed,
+        mirror: tasks[o.ord]!.mirror,
+        result: o.result,
+        decisions: o.arrays.decisions,
+        capped: o.capped,
+        phiStart: o.shaping.phiStart === null ? null : diagnostic(o.shaping.phiStart),
+        shapingSum: diagnostic(o.shaping.shapingSum),
+        terminal: diagnostic(o.shaping.terminal),
+      })),
     };
     writeFileSync(join(opts.outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     return { manifest, outDir: opts.outDir };

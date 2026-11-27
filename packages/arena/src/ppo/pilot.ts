@@ -34,6 +34,13 @@ export interface RolloutCounts {
   emptyEpisodes?: number;
 }
 
+/** The shaping diagnostics of one episode of a rollout manifest (`episodes[]`, PPO-006 check 5). */
+export interface EpisodeShapingRecord {
+  phiStart: number | null;
+  shapingSum: number;
+  terminal: number;
+}
+
 /** The comparison of two rollout directories: `differences` names every file (and manifest key) that is not the same. */
 export interface RolloutCompare {
   equal: boolean;
@@ -57,6 +64,8 @@ export interface PilotVerdictInput {
   loadavg: { before: number | null; after: number | null };
   /** Per pilot iteration, the counts of its kept rollout manifest (check 5). */
   rolloutCounts?: (RolloutCounts | null)[];
+  /** Per pilot iteration, the shaping diagnostics of the episodes of its kept rollout manifest (check 5); `null` when the manifest is missing. */
+  rolloutEpisodes?: (EpisodeShapingRecord[] | null)[];
   config: Pick<PpoConfig, 'iterations' | 'selectEvery' | 'selectGames' | 'workers'>;
 }
 
@@ -107,7 +116,8 @@ const RATIO_MESSAGE = /log-ratio|ratio check|stale log-prob/i;
 /**
  * The verdict of PPO-006 over recorded numbers: (1) every iteration finished with finite diagnostics; (2) the importance ratio of PPO-004 held at epoch 0 of every iteration (the trainer reports the mean absolute
  * log-ratio of its check in `ratioCheck.meanAbsLogRatio`, and refuses to update when it is above its tolerance); (3) the rollouts of iteration 1 repeat byte for byte on one worker; (4) the projection of the
- * wall time of a full run of ONE arm is at most 8 hours; (5) the forced share, decisions per episode, candidates per decision and the learner's results are reported, with no threshold. The verdict is `pass` only
+ * wall time of a full run of ONE arm is at most 8 hours; (5) the forced share, decisions per episode, candidates per decision, the learner's results, the mean potential at the first learner decision and the
+ * mean per-episode shaping and terminal sums (so a flat or inverted potential shows) are reported, with no threshold. The verdict is `pass` only
  * when checks 1 to 4 all pass: a check that was not measured is not a pass.
  */
 export function pilotVerdict(input: PilotVerdictInput): PilotVerdict {
@@ -240,14 +250,23 @@ export function pilotVerdict(input: PilotVerdictInput): PilotVerdict {
             policyLoss: isNum(last['policyLoss']) ? last['policyLoss'] : null,
             valueLoss: isNum(last['valueLoss']) ? last['valueLoss'] : null,
           };
+    // the potential: Phi at the first learner decision (episodes that have one), the shaped and terminal sums of every episode
+    const episodesOf = (input.rolloutEpisodes ?? []).flatMap((e) => e ?? []);
+    const finiteMean = (xs: unknown[]): number | null => {
+      const ok = xs.filter((x): x is number => isNum(x) && Number.isFinite(x));
+      return ok.length > 0 ? mean(ok) : null;
+    };
+    const meanPhiStart = finiteMean(episodesOf.map((e) => e.phiStart));
+    const meanShapingSum = finiteMean(episodesOf.map((e) => e.shapingSum));
+    const meanTerminal = finiteMean(episodesOf.map((e) => e.terminal));
     const f = (x: number | null, d = 3): string => (x === null ? 'n/a' : x.toFixed(d));
     checks.push({
       n: 5,
-      name: 'decisions and results (reported)',
+      name: 'decisions, results and the shaping potential (reported)',
       status: 'reported',
-      detail: `forced decisions ${f(forcedShare === null ? null : forcedShare * 100, 1)} %, ${f(meanDecisionsPerEpisode, 1)} decisions per episode, ${f(meanCandidatesPerDecision, 2)} candidates per decision; ${learner.map((l) => `iteration ${l.iteration}: ${l.wins} won, ${l.losses} lost, ${l.draws} drawn, ${l.capped} capped`).join('; ') || 'no learner results'}`,
+      detail: `forced decisions ${f(forcedShare === null ? null : forcedShare * 100, 1)} %, ${f(meanDecisionsPerEpisode, 1)} decisions per episode, ${f(meanCandidatesPerDecision, 2)} candidates per decision; ${learner.map((l) => `iteration ${l.iteration}: ${l.wins} won, ${l.losses} lost, ${l.draws} drawn, ${l.capped} capped`).join('; ') || 'no learner results'}; mean potential at the first learner decision ${f(meanPhiStart)}, mean shaping sum per episode ${f(meanShapingSum)}, mean terminal term per episode ${f(meanTerminal)} (${episodesOf.length} episodes)`,
       threshold: null,
-      values: { forcedShare, meanDecisionsPerEpisode, meanCandidatesPerDecision, learner, meanEpisodeReturn, lastIteration },
+      values: { forcedShare, meanDecisionsPerEpisode, meanCandidatesPerDecision, learner, meanEpisodeReturn, lastIteration, meanPhiStart, meanShapingSum, meanTerminal },
     });
   }
 
@@ -400,16 +419,22 @@ export async function runPilot(opts: PilotOptions, deps: PpoTrainDeps = {}): Pro
   const metrics = readLines(join(outDir, 'metrics.jsonl'));
   const finished = run.status === 'finished' && metrics.length === PILOT_ITERATIONS;
   const workers = run.params?.workers ?? config.workers;
-  const rolloutCounts = [1, 2, 3].map((k) => {
+  const manifests = [1, 2, 3].map((k): Obj | null => {
     const p = join(outDir, 'rollouts', `iter-${k}`, 'manifest.json');
     if (!existsSync(p)) return null;
     try {
-      const counts = (JSON.parse(readFileSync(p, 'utf8')) as Obj)['counts'];
-      return isObj(counts) ? (counts as unknown as RolloutCounts) : null;
+      const m = JSON.parse(readFileSync(p, 'utf8')) as unknown;
+      return isObj(m) ? m : null;
     } catch {
       return null;
     }
   });
+  const rolloutCounts = manifests.map((m) => (m !== null && isObj(m['counts']) ? (m['counts'] as unknown as RolloutCounts) : null));
+  const rolloutEpisodes = manifests.map((m) =>
+    m !== null && Array.isArray(m['episodes'])
+      ? (m['episodes'] as unknown[]).filter(isObj).map((e) => ({ phiStart: isNum(e['phiStart']) ? e['phiStart'] : null, shapingSum: isNum(e['shapingSum']) ? e['shapingSum'] : Number.NaN, terminal: isNum(e['terminal']) ? e['terminal'] : Number.NaN }))
+      : null,
+  );
 
   let rolloutCompare: RolloutCompare | null = null;
   let selectionMs: number | null = null;
@@ -463,6 +488,7 @@ export async function runPilot(opts: PilotOptions, deps: PpoTrainDeps = {}): Pro
     ...(selectionError !== undefined ? { selectionError } : {}),
     loadavg: { before: load(first, 'loadavgStart'), after: load(lastLine, 'loadavgEnd') },
     rolloutCounts,
+    rolloutEpisodes,
     config,
   });
   const configHash = typeof run.configHash === 'string' ? run.configHash : loaded.hash;

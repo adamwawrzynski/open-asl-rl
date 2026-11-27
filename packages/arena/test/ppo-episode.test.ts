@@ -251,6 +251,20 @@ describe('[PPO-002] the episode', () => {
     });
   });
 
+  it('reports its shaping diagnostics: phiStart is phi at the first decision, shapingSum the shaped terms without the terminal, terminal the terminal term (telescoping with gamma 1)', async () => {
+    const ep = await runEpisode(spec());
+    const terminal = terminalReward(ep.result);
+    expect(ep.shaping.phiStart).toBe(ep.transitions[0]!.phi);
+    expect(ep.shaping.terminal).toBe(terminal);
+    expect(ep.shaping.shapingSum).toBeCloseTo(ep.transitions.reduce((s, t) => s + t.reward, 0) - terminal, 12);
+    const one = await runEpisode(spec({ gamma: 1 }));
+    expect(one.shaping.shapingSum).toBeCloseTo(-one.shaping.phiStart!, 12);
+    // an empty episode: no decision, so no potential at a first decision and no term at all
+    const empty = await runEpisode(spec({ maxSteps: 0 }));
+    expect(empty.transitions).toHaveLength(0);
+    expect(empty.shaping).toEqual({ phiStart: null, shapingSum: 0, terminal: 0 });
+  });
+
   it('plays the defender too: the first learner decision is the first the engine asks of that side', async () => {
     const ep = await runEpisode(spec({ side: 'ge' as SideId, opponentSpec: 'pass' }));
     const ref = await scriptedReplay('ppo-u3-a', 'ge');

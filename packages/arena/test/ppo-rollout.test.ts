@@ -69,7 +69,7 @@ interface Manifest {
   files: Record<string, string>;
   contextNames: string[];
   candidateNames: string[];
-  episodes: { ord: number; seed: string; mirror: boolean; result: string; decisions: number; capped: boolean }[];
+  episodes: { ord: number; seed: string; mirror: boolean; result: string; decisions: number; capped: boolean; phiStart: number | null; shapingSum: number; terminal: number }[];
 }
 
 interface Rollout {
@@ -201,6 +201,21 @@ describe('[PPO-003] the shards and the manifest', () => {
     expect(m.counts.capped).toBe(m.episodes.filter((e) => e.capped).length);
     expect(m.counts.wins + m.counts.losses + m.counts.draws + m.counts.capped).toBe(m.counts.episodes);
     expect(m.counts.emptyEpisodes).toBe(m.episodes.filter((e) => e.decisions === 0).length);
+  });
+
+  it('[PPO-003] round trip of the shaping diagnostics of every episode (PPO-006 check 5): phiStart, shapingSum and terminal agree with the rewards in the shards', () => {
+    const m = A.manifest;
+    const sums = m.episodes.map(() => 0);
+    for (let i = 0; i < A.D; i++) sums[A.episode[i]!]! += A.reward[i]!;
+    for (const e of m.episodes) {
+      expect(Object.keys(e)).toEqual(expect.arrayContaining(['phiStart', 'shapingSum', 'terminal']));
+      expect(e.terminal, `terminal ${e.ord}`).toBe(e.decisions === 0 ? 0 : e.result === 'win' ? 1 : e.result === 'draw' ? 0 : -1);
+      if (e.decisions === 0) expect(e.phiStart).toBeNull();
+      else expect(e.phiStart! >= 0 && e.phiStart! <= 1, `phiStart ${e.ord}`).toBe(true);
+      // the shards hold float32 rewards: their sum is the shaped sum plus the terminal term within float32 rounding
+      expect(Math.abs(sums[e.ord]! - (e.shapingSum + e.terminal)), `episode ${e.ord}`).toBeLessThan(1e-4 * Math.max(1, e.decisions));
+    }
+    expect(m.episodes.some((e) => e.phiStart !== null && e.phiStart > 0)).toBe(true);
   });
 
   it('[PPO-003] the manifest names the model, scenario, side, opponent, seeds, gamma and engine; every file has its sha256', () => {
@@ -406,6 +421,10 @@ describe('[PPO-003] empty episodes are counted, not dropped', () => {
     expect(r.manifest.counts.emptyEpisodes).toBe(2);
     expect(r.manifest.counts.capped).toBe(2);
     expect(r.manifest.episodes.map((e) => e.decisions)).toEqual([0, 0]);
+    expect(r.manifest.episodes.map((e) => [e.phiStart, e.shapingSum, e.terminal])).toEqual([
+      [null, 0, 0],
+      [null, 0, 0],
+    ]);
     for (const name of ROLLOUT_FILES) expect(r.manifest.files[name], name).toBe(sha256(readFileSync(join(out, name))));
   });
 });
