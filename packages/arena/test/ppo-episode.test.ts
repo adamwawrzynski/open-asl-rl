@@ -1,4 +1,4 @@
-import { candidateFeaturesV2, contextFeaturesV2, decide, passBot, resolveBot, rngFor } from '@asl/bots';
+import { actionKey, candidateFeaturesV2, contextFeaturesV2, decide, passBot, resolveBot, rngFor } from '@asl/bots';
 import { newGame, scenarioById } from '@asl/content';
 import type { GameState, SideId } from '@asl/engine';
 import { observeVictory, redactState } from '@asl/rules';
@@ -41,22 +41,72 @@ function expectedPotential(state: GameState, engine: ReturnType<typeof newGame>[
   return ratios.length > 0 ? ratios.reduce((s, x) => s + x, 0) / ratios.length : 0;
 }
 
-/** Plays `side` with the first legal action and the other side with `pass`, recording the full state at each decision of `side`. Independent of runEpisode. */
-async function scriptedReplay(seed: string, side: SideId, mirror = false) {
-  const game = newGame(scenarioById(SCENARIO)!, gameSeed({ seed, mirror }), { los: 'grid' });
+/**
+ * The indices (within the legal actions, over the NON-forced learner decisions in order) that Heuristic 2 plays for `side` against Heuristic 2 on `seed`.
+ * A learner that follows them against the same opponent replays that game, so its potential moves (a learner that plays index 0, or at random, makes no
+ * progress and leaves the potential constant, which cannot tell a wrong `s'` from a right one).
+ */
+async function heuristicIndices(seed: string, side: SideId, maxSteps: number): Promise<number[]> {
+  const scenario = scenarioById(SCENARIO)!;
+  const game = newGame(scenario, seed, { los: 'grid' });
   const { engine } = game;
-  const pass = await passBot.start({} as never);
+  const bot = resolveBot('heuristic2');
+  const sessions = new Map<SideId, Awaited<ReturnType<typeof bot.start>>>();
+  const rands = new Map<SideId, () => number>();
+  for (const s of game.state.sides) {
+    sessions.set(s, await bot.start({ scenario, side: s, engine, seed }));
+    rands.set(s, rngFor(seed, s, bot.id));
+  }
+  const indices: number[] = [];
+  let state = game.state;
+  for (let steps = 0; !state.result && steps < maxSteps; steps++) {
+    const owner = engine.currentDecision(state)!.owner;
+    const action = (await decide(engine, state, owner, sessions.get(owner)!, { rand: rands.get(owner)! }))!;
+    if (owner === side) {
+      const legal = engine.legalActions(state, owner);
+      if (legal.length > 1) {
+        const i = legal.findIndex((a) => actionKey(a) === actionKey(action));
+        expect(i).toBeGreaterThanOrEqual(0);
+        indices.push(i);
+      }
+    }
+    state = engine.submit(state, action).state;
+  }
+  return indices;
+}
+
+/**
+ * Plays `side` with the first legal action (or `pick`) and the other sides with `opponent` (`pass`, or `heuristic2` with the stream of the episode:
+ * `rngFor(seed, side, bot id)`), recording the full state at each decision of `side`. Independent of runEpisode.
+ */
+async function scriptedReplay(seed: string, side: SideId, mirror = false, opts: { opponent?: 'pass' | 'heuristic2'; pick?: (asked: number) => number; maxSteps?: number } = {}) {
+  const scenario = scenarioById(SCENARIO)!;
+  const game = newGame(scenario, gameSeed({ seed, mirror }), { los: 'grid' });
+  const { engine } = game;
+  const bot = opts.opponent === 'heuristic2' ? resolveBot('heuristic2') : passBot;
+  const sessions = new Map<SideId, Awaited<ReturnType<typeof bot.start>>>();
+  const rands = new Map<SideId, () => number>();
+  for (const s of game.state.sides) {
+    if (s === side) continue;
+    sessions.set(s, await bot.start({ scenario, side: s, engine, seed }));
+    rands.set(s, rngFor(seed, s, bot.id));
+  }
   let state = game.state;
   const learnerStates: GameState[] = [];
   const all: GameState[] = [state];
   let steps = 0;
-  while (!state.result && steps < 6000) {
+  let asked = 0;
+  const maxSteps = opts.maxSteps ?? 6000;
+  while (!state.result && steps < maxSteps) {
     const owner = engine.currentDecision(state)!.owner;
     if (owner === side) {
       learnerStates.push(state);
-      state = engine.submit(state, engine.legalActions(state, side)[0]!).state;
+      const legal = engine.legalActions(state, side);
+      const index = legal.length > 1 && opts.pick ? opts.pick(asked) : 0;
+      if (legal.length > 1) asked++;
+      state = engine.submit(state, legal[index]!).state;
     } else {
-      const a = await decide(engine, state, owner, pass, { rand: () => 0.5 });
+      const a = await decide(engine, state, owner, sessions.get(owner)!, { rand: rands.get(owner)! });
       state = engine.submit(state, a!).state;
     }
     all.push(state);
@@ -152,10 +202,45 @@ describe('[PPO-002] the episode', () => {
 
   it('telescopes: with gamma 1 and the terminal term removed the rewards sum to minus the potential of the first learner decision', async () => {
     const ep = await runEpisode(spec({ gamma: 1 }));
-    const last = ep.transitions[ep.transitions.length - 1]!;
     const total = ep.transitions.reduce((s, t) => s + t.reward, 0) - terminalReward(ep.result);
     expect(total).toBeCloseTo(-ep.transitions[0]!.phi, 12);
-    expect(last.reward).toBeDefined();
+  });
+
+  describe('on an episode where the potential varies (Heuristic 2 as the opponent, a cycling learner)', () => {
+    const SEED = 'ppo-u3-var';
+    const MAX = 600;
+    const varying = (indices: number[], over: Partial<EpisodeSpec> = {}): EpisodeSpec => {
+      let asked = 0;
+      return spec({ seed: SEED, opponentSpec: 'heuristic2', maxSteps: MAX, policy: (f) => ({ chosen: indices[asked++]!, logp: 0, value: 0 }), ...over });
+    };
+
+    it('rewards each transition gamma * phi(the learner state of the NEXT decision, after the opponent replies) - phi(this), replicated independently', async () => {
+      const indices = await heuristicIndices(SEED, 'am', MAX);
+      const ep = await runEpisode(varying(indices));
+      const ref = await scriptedReplay(SEED, 'am', false, { opponent: 'heuristic2', pick: (k) => indices[k]!, maxSteps: MAX });
+      expect(ep.transitions.length).toBe(ref.learnerStates.length);
+      const phis = ref.learnerStates.map((s) => phi(ref.engine, s, 'am'));
+      // the potential really moves between learner decisions, so a wrong s' changes the numbers
+      expect(new Set(phis).size).toBeGreaterThan(3);
+      expect(phis.some((v, i) => i > 0 && v !== phis[i - 1])).toBe(true);
+      // the opponent's replies matter: the state right after the learner's own move differs in potential from the next learner decision somewhere
+      const own = ref.learnerStates.map((s) => ref.all[ref.all.indexOf(s) + 1]!);
+      expect(own.some((s, i) => i + 1 < phis.length && phi(ref.engine, s, 'am') !== phis[i + 1])).toBe(true);
+      expect(ep.result).toBe(ref.final.result ? (ref.final.result.winner === 'am' ? 'win' : ref.final.result.winner === null ? 'draw' : 'loss') : 'capped');
+      const terminal = terminalReward(ep.result);
+      ep.transitions.forEach((t, i) => {
+        const last = i === phis.length - 1;
+        expect(t.phi).toBeCloseTo(phis[i]!, 12);
+        expect(t.reward).toBeCloseTo(GAMMA * (last ? 0 : phis[i + 1]!) - phis[i]! + (last ? terminal : 0), 12);
+      });
+    });
+
+    it('telescopes to minus the potential of the first learner decision (gamma 1, terminal term removed)', async () => {
+      const ep = await runEpisode(varying(await heuristicIndices(SEED, 'am', MAX), { gamma: 1 }));
+      expect(new Set(ep.transitions.map((t) => t.phi)).size).toBeGreaterThan(3);
+      const shaping = ep.transitions.reduce((s, t) => s + t.reward, 0) - terminalReward(ep.result);
+      expect(shaping).toBeCloseTo(-ep.transitions[0]!.phi, 12);
+    });
   });
 
   it('plays the defender too: the first learner decision is the first the engine asks of that side', async () => {

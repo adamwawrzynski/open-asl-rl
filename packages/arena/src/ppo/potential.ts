@@ -1,5 +1,5 @@
 import type { Engine, GameState, SideId } from '@asl/engine';
-import { observeVictory, type VictoryObservation } from '@asl/rules';
+import { observeVictory, statics, type VictoryCondition, type VictoryObservation } from '@asl/rules';
 
 /** `current / required` of the first metric of an observation, in [0, 1]; undefined when it has no metric (an `all` / `any`). As `metricFraction` of schema 2: nothing required counts as done, a hidden requirement as no progress. */
 function metricFraction(o: VictoryObservation): number | undefined {
@@ -11,6 +11,9 @@ function metricFraction(o: VictoryObservation): number | undefined {
   return Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0;
 }
 
+/** Whether a victory condition, or one nested in an `all` / `any`, is a `custom` one, which the rules cannot observe (as `hasCustom` of schema 2). */
+const hasCustom = (vc: VictoryCondition): boolean => vc.kind === 'custom' || ((vc.kind === 'all' || vc.kind === 'any') && vc.of.some(hasCustom));
+
 /**
  * The shaping potential of PPO-002: `victoryFrac` of `side`, computed on the FULL game state (not a redacted view): the mean over the
  * observations of `side`'s victory conditions (those nested in `all` / `any` included) of `min(1, current / required)` of their first
@@ -19,13 +22,9 @@ function metricFraction(o: VictoryObservation): number | undefined {
  */
 export function phi(engine: Engine, state: GameState, side: SideId): number {
   if (state.result) return 0;
-  let observations: VictoryObservation[];
-  try {
-    observations = observeVictory(engine.env(state));
-  } catch (e) {
-    if (/No victory observation adapter for custom module/.test(e instanceof Error ? e.message : '')) return 0;
-    throw e;
-  }
+  const env = engine.env(state);
+  if (statics(env).scenario.victory.some(hasCustom)) return 0;
+  const observations = observeVictory(env);
   const ratios: number[] = [];
   const walk = (o: VictoryObservation): void => {
     const r = o.side === side ? metricFraction(o) : undefined;
