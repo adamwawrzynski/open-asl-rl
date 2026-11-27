@@ -39,7 +39,7 @@ training (it is ~20-30x slower; with 64 games per iteration it would dominate th
 ### D5 — Budget, stopping and the one-attempt rule
 Per arm: 250 iterations of 64 games (`~12k` learner decisions per iteration, 3M in total), PPO defaults (gamma 0.999 per learner decision, lambda 0.95, epsilon 0.2, 4 epochs, minibatch 1024, Adam 3e-4, entropy
 0.01, value 0.5, gradient clip 0.5) frozen in the configuration BEFORE the pilot; these are defaults, not tuned on the acceptance seeds (nothing is tuned on them). The wall time of the budget is projected by the pilot and must
-be at most 8 hours per arm (expected: ~30 s per iteration, ~2 hours). Selection every 25 iterations (100 games on `r6sel-`). One acceptance per cell; a failed criterion is a result, not a reason to retrain on the same seeds.
+be at most 8 hours per arm (expected: ~30 s per iteration, ~2 hours). Selection every 25 iterations (100 games on `r6sel-`). One acceptance per cell; a failed criterion is a result, not a reason to retrain on the same seeds. A rerun of the same acceptance output directory only plays games that lack a record, on the same seeds (no additional clusters, no extension); a decided PA1 is final.
 If both arms of a cell show no learning at all in the selection (win rate not above the first evaluation's by more than its interval) the cell is reported as "no learning signal" and the controller asks the user before anything else
 (hyperparameter work is a new change, not a tuning loop inside this one).
 

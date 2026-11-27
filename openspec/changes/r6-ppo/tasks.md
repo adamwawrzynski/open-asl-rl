@@ -14,22 +14,22 @@
 
 - [x] 3.1 Write failing tests (`PPO-002`): the potential on the full state, the shaped reward on a scripted episode (telescoping with gamma 1, terminal +1/-1/-1 for capped/0), forced decisions flagged, never an illegal index
 - [x] 3.2 Implement the episode loop (learner seat natively, opponent bot, grid LOS, step limit) and the potential/reward module
-- [x] 3.3 Write failing tests (`PPO-003`): shard and manifest format round trip, byte-identical rerun (1 and 4 workers), log-probability recomputed from the stored features within 1e-6, refusals (seed family, schema, existing out, unknown opponent) with exit 2 before any game
+- [x] 3.3 Write failing tests (`PPO-003`): shard and manifest format round trip, byte-identical rerun (1 and 4 workers), log-probability recomputed from the stored features within 1e-6, refusals (seed family, schema, no value head, existing out, unknown or remote opponent) with exit 2 before any game
 - [x] 3.4 Implement `arena ppo-rollout` (worker pool, shard writer, manifest) and the seed family `r6trn-` in `seedPrefixes.ts`; add it to the CLI usage text
 
 ## 4. Trainer (PPO-004; `python/asl_rl/train_ppo.py`)
 
 - [x] 4.1 Write failing tests (`PPO-004`): GAE by hand, positive advantage raises the probability (padding stays 0), the clip stops the gradient, ratio equals 1 at epoch 0 and the abort on stale log-probabilities, non-finite abort leaves the model, determinism on CPU, the diagnostics are present
-- [x] 4.2 Implement the shard reader, GAE, the PPO update, the diagnostics, the export of `model.json` plus the optimiser state
+- [x] 4.2 Implement the shard reader, GAE, the PPO update, the diagnostics, the export of `model.json` plus the optimiser state, and `--init` (builds iteration 0 from `init:model:<json>` or `init:scratch`)
 
 ## 5. Loop, configuration, selection, acceptance (PPO-005, PPO-006, PPO-007)
 
 - [x] 5.1 Write failing tests (`PPO-005`): resume gives the same model hashes (tiny synthetic scenario fixture), seed families fenced both ways, frozen config hash and unknown keys refused
-- [x] 5.2 Implement the loop driver (rollout command, trainer, export, metrics, resume, MLflow logging, provenance of the run directory) and the families `r6sel-`, `r6acc-`
+- [x] 5.2 Implement the loop driver `arena ppo-train` (rollout command, trainer subprocess with `--init` for iteration 0, export, metrics, resume, live MLflow logging, `logs/trainer.log`, provenance of the run directory, the in-loop selection evaluation) and the families `r6sel`, `r6acc`
 - [x] 5.3 Write failing tests (`PPO-006`): pilot verdict arithmetic (projection above 8 h fails and names it; the importance check and the determinism check are verdict inputs; the pilot models refused by the selection)
-- [x] 5.4 Implement `arena ppo-pilot` (or a pilot mode of the driver) and the verdict record
-- [x] 5.5 Write failing tests (`PPO-007`): the selection picks the highest win rate (ties later), the arm and checkpoint are named before acceptance, acceptance refuses without it or on a hash mismatch, a second acceptance refused unless `insufficient`, the verdict has the thresholds (lower bound 0.47 fails PA1), the cluster bootstrap on synthetic games
-- [x] 5.6 Implement the selection evaluation and `arena validate --mode ppo` (reuse the `validate` plan/run/verdict machinery and the recorded play path)
+- [x] 5.4 Implement `arena ppo-pilot` (pilot mode of the driver, `pilot.json`/`pilot.md`) and the verdict record, and `assertFullRunDir`
+- [x] 5.5 Write failing tests (`PPO-007`): the selection picks the highest win rate (ties later), the arm and checkpoint are named before acceptance, acceptance refuses without it or on a hash mismatch, a second acceptance of a decided and complete verdict refused, the verdict has the thresholds (lower bound 0.47 fails PA1), the cluster bootstrap on synthetic games
+- [x] 5.6 Implement `arena ppo-select` (choice written to `chosen.json` in every listed run directory) and `arena validate --mode ppo` (reuse the `validate` plan/run/verdict machinery and the recorded play path; marker `acceptance.json`)
 
 ## 6. Delivery code (PPO-008)
 
@@ -41,8 +41,8 @@
 - [ ] 7.2 Run the pilot of one cell (PPO-006) and read the verdict; STOP and report on a failed check (`M1-r6-pilot.md`, untracked)
 - [ ] 7.3 Run the full training of `am` (both arms) one after the other; monitor the metrics (no polling with sleep; background command and notifications)
 - [ ] 7.4 Run the full training of `ge` (both arms)
-- [ ] 7.5 Choose the arm and checkpoint per cell on the selection seeds and record it in the run directory; apply the no-learning-signal rule of D5
-- [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun only on `insufficient`
+- [ ] 7.5 Choose the arm and checkpoint per cell on the selection seeds (one `arena ppo-select` per cell listing all its arms; it records `chosen.json` in every run directory); apply the no-learning-signal rule of D5
+- [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun the same `--out` only when a game has no record (`insufficient`), never to change a decided PA1
 - [ ] 7.7 Report (`runs/`, untracked): cells, arms, curves, acceptance table with the references, wall time
 - [ ] 7.8 Only for a cell that passes PA1: register the model-bound bot (task 6.1 path) with its embedded model, after the failing registry test
 
