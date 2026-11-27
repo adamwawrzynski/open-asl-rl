@@ -22,6 +22,7 @@ import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './searc
 import { assertImitationPrefix, assertPrefixOwnedBy } from './seedPrefixes';
 import { RolloutRefusal, runRollout } from './ppo/rollout';
 import { runPilot } from './ppo/pilot';
+import { runPpoSelect } from './ppo/select';
 import { PpoTrainFailure, PpoTrainRefusal, runPpoTrain, type PpoTrainDeps } from './ppo/train';
 import { loadImitationConfig, type ImitationConfig } from './imitation/config';
 import { ImitationPlayRefusal, checkImitationEngine, checkImitationOutDir, runImitationPlay } from './imitation/dataplay';
@@ -622,6 +623,15 @@ Commands:
       checks 1 to 4 all pass; exit code 2 naming each failed check, its number and its threshold, when one fails (a failed trainer or rollout in the pilot is a failed check 1); exit code 2 before any game for a
       refusal: a configuration that is not valid or frozen, a non-empty --out, or an --out that already holds pilot.json (the pilot is NOT repeated on the same configuration: a retry needs a new dated
       configuration file, a ledger ruling that names the failed check, and a new --out). The pilot's models are not candidates: selection and acceptance refuse a run directory that is a pilot.
+
+  arena ppo-select --runs <runDirA>,<runDirB>,... --out <chosen.json>
+      R6 (PPO-007), the choice of the checkpoint of ONE cell, before any acceptance game: every run directory must be a FINISHED full run of arena ppo-train (not a pilot, not running, not failed), its
+      config.json the frozen configuration of its run.json (same hash), its selection prefix r6sel*, and the runs must share scenario, side, opponent, selection prefix, selectGames and engine pin (refused
+      otherwise, naming the difference). Every line of each run's selection.jsonl must name the model file of its iteration by the sha256 of the file (and of run.json). The chosen checkpoint is the line
+      with the highest winRate over ALL lines of ALL the runs; ties to the later iteration, a remaining tie to the run listed first. Writes --out (chosen.json: schema 1, cell, runDir, arm init|scratch,
+      iteration, modelPath, modelSha256 of the file, configHash, selection, candidates, learningSignal {firstWinRate, bestWinRate, firstWilson95, noLearningSignal}) and prints the candidates and the choice.
+      noLearningSignal (design D5) is true when the best win rate is not above the first evaluation's (same run) by more than the half-width of that evaluation's Wilson 95% interval: printed as
+      "NO LEARNING SIGNAL", reported only, it never blocks (exit 0). No game is played. Exit code 2 for every refusal, and for an --out that exists (a choice is never overwritten).
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -2809,6 +2819,22 @@ async function cmdPpoPilot(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+async function cmdPpoSelect(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), { runs: { type: 'string' }, out: { type: 'string' } });
+  const runs = required(v, 'runs').split(',').map((x) => x.trim());
+  if (runs.some((x) => x.length === 0)) throw new UsageError(`--runs has an empty entry: "${String(v['runs'])}"`);
+  const out = resolve(required(v, 'out'));
+  try {
+    const r = runPpoSelect({ runs: runs.map((x) => resolve(x)), out });
+    io.stdout.write(r.text);
+    io.stdout.write(`wrote ${r.out}\n`);
+    return 0;
+  } catch (e) {
+    if (e instanceof PpoTrainRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2833,6 +2859,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'ppo-rollout': cmdPpoRollout,
   'ppo-train': cmdPpoTrain,
   'ppo-pilot': cmdPpoPilot,
+  'ppo-select': cmdPpoSelect,
   validate: cmdValidate,
 };
 
