@@ -17,7 +17,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-const cfg = (over: Record<string, unknown> = {}): string => writeJson(join(root, `cfg-${n++}`, 'r6-ppo-a.json'), configObject(model, { iterations: 2, selectEvery: 100, ...over }));
+const cfg = (over: Record<string, unknown> = {}): string => writeJson(join(root, `cfg-${n++}`, 'r6-ppo-a.json'), configObject(model, { iterations: 2, selectEvery: over['iterations'] ?? 2, ...over }));
 
 function cli(argv: string[], fake: FakeOptions = {}, calls = newCalls()) {
   let out = '';
@@ -39,7 +39,7 @@ describe('PPO-005 arena ppo-train', () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain('finished');
     expect(r.out).toContain(out);
-    expect(calls.log).toEqual(['init', 'rollout 1', 'train 1', 'rollout 2', 'train 2']);
+    expect(calls.log).toEqual(['init', 'rollout 1', 'train 1', 'rollout 2', 'train 2', 'evaluate 2']);
     const rj = readJson(join(out, 'run.json'));
     expect(rj['status']).toBe('finished');
     expect(rj['command']).toContain('ppo-train');
@@ -64,7 +64,7 @@ describe('PPO-005 arena ppo-train', () => {
     expect((await first.run()).code).toBe(1);
     const second = cli(['ppo-train', '--config', config, '--out', out, '--resume']);
     expect((await second.run()).code).toBe(0);
-    expect(second.calls.log).toEqual(['rollout 3', 'train 3']);
+    expect(second.calls.log).toEqual(['rollout 3', 'train 3', 'evaluate 3']);
   });
 
   it('PPO-005 a trainer refusal (exit 2) is exit code 2 with its message on stderr; any other trainer failure is exit code 1; run.json says failed', async () => {
@@ -116,6 +116,16 @@ describe('PPO-005 arena ppo-train', () => {
     expect(r.err).toContain('r6acc');
     expect(existsSync(out)).toBe(false);
     expect(o.calls.log).toEqual([]);
+  });
+
+  it('PPO-005 refuses a configuration whose iterations are not a multiple of selectEvery (the final model would never be evaluated), exit code 2, before any game', async () => {
+    const out = join(root, `run-${n++}`);
+    const o = cli(['ppo-train', '--config', cfg({ iterations: 7, selectEvery: 2 }), '--out', out]);
+    const r = await o.run();
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('selectEvery');
+    expect(o.calls.log).toEqual([]);
+    expect(existsSync(out)).toBe(false);
   });
 
   it('PPO-005 the usage text names the command, its flags and the exit codes', () => {

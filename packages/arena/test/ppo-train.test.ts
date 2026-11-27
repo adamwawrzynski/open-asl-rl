@@ -40,9 +40,9 @@ const fileSha = (out: string, name: string): string => sha256(readFileSync(join(
 
 describe('PPO-005 order and files of an iteration', () => {
   it('PPO-005 initialises the model before iteration 1, then per iteration k: rollout with iter-(k-1), update to iter-k, in that order', async () => {
-    const { calls, out, result } = await run({ config: { iterations: 3, selectEvery: 100 } });
+    const { calls, out, result } = await run({ config: { iterations: 3, selectEvery: 3 } });
     expect(result).toMatchObject({ status: 'finished', iterationsDone: 3 });
-    expect(calls.log).toEqual(['init', 'rollout 1', 'train 1', 'rollout 2', 'train 2', 'rollout 3', 'train 3']);
+    expect(calls.log).toEqual(['init', 'rollout 1', 'train 1', 'rollout 2', 'train 2', 'rollout 3', 'train 3', 'evaluate 3']);
     expect(calls.rollouts.map((r) => r.modelPath)).toEqual([0, 1, 2].map((k) => join(out, 'models', `iter-${k}.json`)));
     expect(calls.rollouts.map((r) => r.outDir)).toEqual([1, 2, 3].map((k) => join(out, 'rollouts', `iter-${k}`)));
     for (const k of [0, 1, 2, 3]) {
@@ -83,7 +83,7 @@ describe('PPO-005 order and files of an iteration', () => {
     const out = fresh();
     const { result } = await run({
       out,
-      config: { iterations: 2, selectEvery: 100 },
+      config: { iterations: 2, selectEvery: 2 },
       deps: {
         // called at the start and at the end of every iteration: the 2nd, 4th, ... call is "load at the end", just before the line is written
         loadavg: () => {
@@ -113,16 +113,16 @@ describe('PPO-005 order and files of an iteration', () => {
   });
 
   it('PPO-005 deletes the rollout directory after the update unless keepRollouts', async () => {
-    const dropped = await run({ config: { iterations: 2, selectEvery: 100 } });
+    const dropped = await run({ config: { iterations: 2, selectEvery: 2 } });
     expect(existsSync(join(dropped.out, 'rollouts', 'iter-1'))).toBe(false);
     expect(existsSync(join(dropped.out, 'rollouts', 'iter-2'))).toBe(false);
-    const kept = await run({ config: { iterations: 2, selectEvery: 100, keepRollouts: true } });
+    const kept = await run({ config: { iterations: 2, selectEvery: 2, keepRollouts: true } });
     expect(existsSync(join(kept.out, 'rollouts', 'iter-1', 'manifest.json'))).toBe(true);
     expect(existsSync(join(kept.out, 'rollouts', 'iter-2', 'manifest.json'))).toBe(true);
   });
 
   it('PPO-005 the model of iteration k is the one the rollout of iteration k+1 is played with (chained through the files)', async () => {
-    const { out } = await run({ config: { iterations: 3, selectEvery: 100, keepRollouts: true } });
+    const { out } = await run({ config: { iterations: 3, selectEvery: 3, keepRollouts: true } });
     for (const k of [1, 2, 3]) {
       const manifest = readJson(join(out, 'rollouts', `iter-${k}`, 'manifest.json'));
       expect(manifest['modelSha256']).toBe(fileSha(out, `iter-${k - 1}.json`));
@@ -134,7 +134,7 @@ describe('PPO-005 seeds', () => {
   const seedsOf = (c: ReturnType<typeof newCalls>) => c.rollouts.map((r) => ({ prefix: r.seedPrefix, iteration: r.iteration, games: r.games }));
 
   it('PPO-005 plays r6trn-<k>-<i>: no seed repeats across the iterations of one run', async () => {
-    const { calls } = await run({ config: { iterations: 6, gamesPerIteration: 4, selectEvery: 100 } });
+    const { calls } = await run({ config: { iterations: 6, gamesPerIteration: 4, selectEvery: 6 } });
     expect(calls.rollouts.map((r) => r.iteration)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(new Set(calls.rollouts.map((r) => `${r.seedPrefix}-${r.iteration}`)).size).toBe(6);
     const all = calls.rollouts.flatMap((r) => Array.from({ length: r.games / 2 }, (_, i) => `${r.seedPrefix}-${r.iteration}-${i}`));
@@ -143,22 +143,22 @@ describe('PPO-005 seeds', () => {
   });
 
   it('PPO-005 two runs of the same configuration play the same seed sequence', async () => {
-    const a = await run({ config: { iterations: 3, selectEvery: 100 } });
-    const b = await run({ config: { iterations: 3, selectEvery: 100 } });
+    const a = await run({ config: { iterations: 3, selectEvery: 3 } });
+    const b = await run({ config: { iterations: 3, selectEvery: 3 } });
     expect(seedsOf(a.calls)).toEqual(seedsOf(b.calls));
   });
 });
 
 describe('PPO-005 resume', () => {
   const full = async () => {
-    const r = await run({ config: { iterations: 6, selectEvery: 100 } });
+    const r = await run({ config: { iterations: 6, selectEvery: 6 } });
     return r;
   };
 
   it('PPO-005 a run stopped after iteration 3 and resumed to 6 yields models 4 to 6 with the same sha256 as an uninterrupted run 0..6', async () => {
     const whole = await full();
     const calls = newCalls();
-    const stopped = await run({ config: { iterations: 6, selectEvery: 100 }, calls, options: { stopAfter: 3 } });
+    const stopped = await run({ config: { iterations: 6, selectEvery: 6 }, calls, options: { stopAfter: 3 } });
     expect(stopped.result).toMatchObject({ status: 'running', iterationsDone: 3 });
     expect(readJsonl(join(stopped.out, 'metrics.jsonl'))).toHaveLength(3);
     expect(calls.log.filter((l) => l.startsWith('rollout'))).toEqual(['rollout 1', 'rollout 2', 'rollout 3']);
@@ -179,7 +179,7 @@ describe('PPO-005 resume', () => {
     const whole = await full();
     const fake: FakeOptions = { failTrainAt: { iteration: 4, exitCode: 2, message: 'train_ppo: refused: boom', writeBefore: true } };
     const calls = newCalls();
-    const failed = await run({ config: { iterations: 6, selectEvery: 100 }, calls, fake });
+    const failed = await run({ config: { iterations: 6, selectEvery: 6 }, calls, fake });
     expect(failed.result).toBeInstanceOf(PpoTrainFailure);
     expect((failed.result as PpoTrainFailure).exitCode).toBe(2);
     expect((failed.result as PpoTrainFailure).message).toContain('boom');
@@ -209,30 +209,30 @@ describe('PPO-005 resume', () => {
   });
 
   it('PPO-005 a half-finished iteration (rollout directory present, no metrics line) is redone from its start, with stale outputs removed', async () => {
-    const r = await run({ config: { iterations: 3, selectEvery: 100 }, options: { stopAfter: 2 } });
+    const r = await run({ config: { iterations: 3, selectEvery: 3 }, options: { stopAfter: 2 } });
     mkdirSync(join(r.out, 'rollouts', 'iter-3'), { recursive: true });
     writeFileSync(join(r.out, 'rollouts', 'iter-3', 'stale.bin'), 'half written');
     writeFileSync(join(r.out, 'models', 'iter-3.json'), 'stale');
     const calls = newCalls();
     const done = await runPpoTrain(trainOptions(r.configPath, r.out, { resume: true }), fakeDeps(calls));
     expect(done).toMatchObject({ status: 'finished', iterationsDone: 3 });
-    expect(calls.log).toEqual(['rollout 3', 'train 3']);
+    expect(calls.log).toEqual(['rollout 3', 'train 3', 'evaluate 3']);
     expect(existsSync(join(r.out, 'rollouts', 'iter-3', 'stale.bin'))).toBe(false);
     expect(readFileSync(join(r.out, 'models', 'iter-3.json'), 'utf8')).not.toBe('stale');
   });
 
   it('PPO-005 a torn last metrics line (the driver was killed while writing it) is a missing line: the iteration is redone', async () => {
-    const r = await run({ config: { iterations: 3, selectEvery: 100 }, options: { stopAfter: 2 } });
+    const r = await run({ config: { iterations: 3, selectEvery: 3 }, options: { stopAfter: 2 } });
     const path = join(r.out, 'metrics.jsonl');
     writeFileSync(path, `${readFileSync(path, 'utf8')}{"iteration":3,"modelSha`);
     const calls = newCalls();
     await runPpoTrain(trainOptions(r.configPath, r.out, { resume: true }), fakeDeps(calls));
-    expect(calls.log).toEqual(['rollout 3', 'train 3']);
+    expect(calls.log).toEqual(['rollout 3', 'train 3', 'evaluate 3']);
     expect(readJsonl(path).map((l) => l['iteration'])).toEqual([1, 2, 3]);
   });
 
   it('PPO-005 the resume verifies the chain: a missing model up to the last metrics line, or one whose sha256 changed, is refused before any game', async () => {
-    const r = await run({ config: { iterations: 4, selectEvery: 100 }, options: { stopAfter: 3 } });
+    const r = await run({ config: { iterations: 4, selectEvery: 4 }, options: { stopAfter: 3 } });
     const calls = newCalls();
     const kept = readFileSync(join(r.out, 'models', 'iter-2.json'));
     rmSync(join(r.out, 'models', 'iter-2.json'));
@@ -246,7 +246,7 @@ describe('PPO-005 resume', () => {
   });
 
   it('PPO-005 resuming a finished run does nothing and exits cleanly', async () => {
-    const r = await run({ config: { iterations: 2, selectEvery: 100 } });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 } });
     const calls = newCalls();
     const again = await runPpoTrain(trainOptions(r.configPath, r.out, { resume: true }), fakeDeps(calls));
     expect(again).toMatchObject({ status: 'finished', iterationsDone: 2 });
@@ -254,18 +254,18 @@ describe('PPO-005 resume', () => {
   });
 
   it('PPO-005 a stop before iteration 1 (iteration 0 exists) is resumable: the model of iteration 0 is not built again', async () => {
-    const r = await run({ config: { iterations: 2, selectEvery: 100 }, options: { stopAfter: 0 } });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 }, options: { stopAfter: 0 } });
     expect(Object.keys(models(r.out))).toEqual(['0']);
     const calls = newCalls();
     await runPpoTrain(trainOptions(r.configPath, r.out, { resume: true }), fakeDeps(calls));
-    expect(calls.log).toEqual(['rollout 1', 'train 1', 'rollout 2', 'train 2']);
+    expect(calls.log).toEqual(['rollout 1', 'train 1', 'rollout 2', 'train 2', 'evaluate 2']);
   });
 });
 
 describe('PPO-005 the frozen configuration is checked', () => {
   it('PPO-005 a start with a config whose hash differs from the run directory is refused before any game', async () => {
-    const r = await run({ config: { iterations: 2, selectEvery: 100 }, options: { stopAfter: 1 } });
-    const other = cfgFile({ iterations: 2, selectEvery: 100, gamesPerIteration: 8 });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 }, options: { stopAfter: 1 } });
+    const other = cfgFile({ iterations: 2, selectEvery: 2, gamesPerIteration: 8 });
     const calls = newCalls();
     await expect(runPpoTrain(trainOptions(other, r.out, { resume: true }), fakeDeps(calls))).rejects.toThrow(/hash/);
     await expect(runPpoTrain(trainOptions(other, r.out, { resume: true }), fakeDeps(calls))).rejects.toBeInstanceOf(PpoTrainRefusal);
@@ -274,8 +274,8 @@ describe('PPO-005 the frozen configuration is checked', () => {
   });
 
   it('PPO-005 extending a run by changing "iterations" is a different configuration: refused (a longer run is a new run)', async () => {
-    const r = await run({ config: { iterations: 2, selectEvery: 100 } });
-    const longer = cfgFile({ iterations: 3, selectEvery: 100 });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 } });
+    const longer = cfgFile({ iterations: 3, selectEvery: 3 });
     await expect(runPpoTrain(trainOptions(longer, r.out, { resume: true }), fakeDeps(newCalls()))).rejects.toThrow(/hash/);
   });
 
@@ -291,13 +291,13 @@ describe('PPO-005 the frozen configuration is checked', () => {
 
   it('PPO-005 --resume on a directory that has no run.json is refused, and so is a pilot resume of a full run and the reverse', async () => {
     const calls = newCalls();
-    const cfg = cfgFile({ iterations: 5, selectEvery: 100 });
+    const cfg = cfgFile({ iterations: 5, selectEvery: 5 });
     const empty = fresh();
     mkdirSync(empty);
     await expect(runPpoTrain(trainOptions(cfg, empty, { resume: true }), fakeDeps(calls))).rejects.toThrow(/run\.json/);
-    const full = await run({ config: { iterations: 5, selectEvery: 100 }, options: { stopAfter: 1 } });
+    const full = await run({ config: { iterations: 5, selectEvery: 5 }, options: { stopAfter: 1 } });
     await expect(runPpoTrain(trainOptions(full.configPath, full.out, { resume: true, pilot: true }), fakeDeps(calls))).rejects.toThrow(/pilot/);
-    const pilot = await run({ config: { iterations: 5, selectEvery: 100 }, options: { pilot: true, stopAfter: 1 } });
+    const pilot = await run({ config: { iterations: 5, selectEvery: 5 }, options: { pilot: true, stopAfter: 1 } });
     await expect(runPpoTrain(trainOptions(pilot.configPath, pilot.out, { resume: true }), fakeDeps(calls))).rejects.toThrow(/pilot/);
   });
 
@@ -350,7 +350,7 @@ describe('PPO-005 seed fences of the driver', () => {
 describe('PPO-005 provenance of the run directory', () => {
   it('PPO-005 run.json holds the config hash, the RL and fork commits with their dirty flags and diff hash, the command line, pilot false, status finished, the sha256 of the model of every iteration, and says the training games are not stored', async () => {
     const dirty = { ...GIT, dirty: true, diffHash: 'd'.repeat(64), diff: 'diff --git a/x b/x\n' };
-    const r = await run({ config: { iterations: 2, selectEvery: 100 }, options: { provenance: { git: dirty, engineGit: { ...ENGINE_GIT }, env: trainOptions('', '').provenance.env } } });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 }, options: { provenance: { git: dirty, engineGit: { ...ENGINE_GIT }, env: trainOptions('', '').provenance.env } } });
     const rj = readJson(join(r.out, 'run.json')) as Record<string, any>;
     const { loadPpoConfig } = await import('../src/ppo/config');
     expect(rj['configHash']).toBe(loadPpoConfig(r.configPath).hash);
@@ -373,7 +373,7 @@ describe('PPO-005 provenance of the run directory', () => {
   });
 
   it('PPO-005 a resume is recorded in run.json without losing the first start, and the run is running again until it finishes', async () => {
-    const r = await run({ config: { iterations: 2, selectEvery: 100 }, options: { stopAfter: 1 } });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 }, options: { stopAfter: 1 } });
     const first = readJson(join(r.out, 'run.json'));
     expect(first['status']).toBe('running');
     await r.go({ resume: true, argv: ['ppo-train', '--resume'] });
@@ -409,8 +409,8 @@ describe('PPO-005 pilot mode', () => {
   });
 
   it('PPO-005 the pilot seeds are disjoint from the full run seeds', async () => {
-    const p = await run({ config: { iterations: 3, selectEvery: 100 }, options: { pilot: true } });
-    const f = await run({ config: { iterations: 3, selectEvery: 100 } });
+    const p = await run({ config: { iterations: 3, selectEvery: 3 }, options: { pilot: true } });
+    const f = await run({ config: { iterations: 3, selectEvery: 3 } });
     const seeds = (c: ReturnType<typeof newCalls>): string[] => c.rollouts.flatMap((x) => Array.from({ length: x.games / 2 }, (_, i) => `${x.seedPrefix}-${x.iteration}-${i}`));
     const full = new Set(seeds(f.calls));
     expect(seeds(p.calls).filter((s) => full.has(s))).toEqual([]);
@@ -468,19 +468,21 @@ describe('PPO-005 MLflow', () => {
     path: string;
     body: string;
   }
-  const fakeMlflow = (failing = false) => {
+  const fakeMlflow = (failing = false, runId = 'run42') => {
     const requests: Req[] = [];
+    let attempts = 0;
     const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+      attempts++;
       if (failing) throw new Error('connection refused');
       const u = new URL(String(url));
       requests.push({ method: init?.method ?? 'GET', path: u.pathname, body: typeof init?.body === 'string' ? init.body : init?.body ? Buffer.from(init.body as Uint8Array).toString() : '' });
       const json = (o: unknown): Response => new Response(JSON.stringify(o), { status: 200 });
       if (u.pathname.endsWith('get-by-name')) return json({ experiment: { experiment_id: '7' } });
-      if (u.pathname.endsWith('runs/create')) return json({ run: { info: { run_id: 'run42', experiment_id: '7' } } });
-      if (u.pathname.endsWith('runs/get')) return json({ run: { info: { run_id: 'run42', artifact_uri: 'mlflow-artifacts:/7/run42/artifacts' } } });
+      if (u.pathname.endsWith('runs/create')) return json({ run: { info: { run_id: runId, experiment_id: '7' } } });
+      if (u.pathname.endsWith('runs/get')) return json({ run: { info: { run_id: runId, artifact_uri: `mlflow-artifacts:/7/${runId}/artifacts` } } });
       return json({});
     }) as typeof fetch;
-    return { client: new MlflowClient('http://mlflow.test', fetchImpl), requests };
+    return { client: new MlflowClient('http://mlflow.test', fetchImpl), requests, attempts: () => attempts };
   };
 
   it('PPO-005 logs the config as params and every iteration\'s metrics and every selection result as stepped metrics, and records the MLflow run id in run.json', async () => {
@@ -512,10 +514,103 @@ describe('PPO-005 MLflow', () => {
 
   it('PPO-005 an MLflow failure never fails the run: it finishes, no run id is recorded, and the data is kept in mlflow-pending.json', async () => {
     const m = fakeMlflow(true);
-    const r = await run({ config: { iterations: 2, selectEvery: 100 }, options: { mlflow: true }, deps: { mlflowClient: m.client } });
+    const r = await run({ config: { iterations: 2, selectEvery: 2 }, options: { mlflow: true }, deps: { mlflowClient: m.client } });
     expect(r.result).toMatchObject({ status: 'finished' });
     expect(readJson(join(r.out, 'run.json'))['mlflowRunId']).toBeUndefined();
     expect(existsSync(join(r.out, 'mlflow-pending.json'))).toBe(true);
+  });
+
+  type Batch = { run_id: string; params: { key: string; value: string }[]; metrics: { key: string; value: number; step: number }[] };
+  const batches = (requests: Req[]): Batch[] => requests.filter((q) => q.path.endsWith('runs/log-batch')).map((q) => JSON.parse(q.body) as Batch);
+  const steps = (requests: Req[], key: string): number[] => batches(requests).flatMap((b) => b.metrics.filter((x) => x.key === key).map((x) => x.step));
+
+  it('PPO-005 the MLflow run exists from the first iteration and every metrics line and selection result is logged as it is written, BEFORE the end of the run (a killed run keeps its data)', async () => {
+    const m = fakeMlflow();
+    const out = fresh();
+    let seen: { creates: number; policyLoss: number[]; winRate: number[]; params: boolean; updates: number; puts: number; runJsonId: unknown } | undefined;
+    const r = await run({
+      out,
+      config: { iterations: 4, selectEvery: 2 },
+      options: { mlflow: true },
+      deps: { mlflowClient: m.client },
+      fake: {
+        onTrain: (call) => {
+          if (call.kind !== 'update' || call.iteration !== 3) return;
+          seen = {
+            creates: m.requests.filter((q) => q.path.endsWith('runs/create')).length,
+            policyLoss: steps(m.requests, 'ppo.policyLoss'),
+            winRate: steps(m.requests, 'selection.winRate'),
+            params: batches(m.requests).some((b) => b.params.some((p) => p.key === 'scenarioId')),
+            updates: m.requests.filter((q) => q.path.endsWith('runs/update')).length,
+            puts: m.requests.filter((q) => q.method === 'PUT').length,
+            runJsonId: readJson(join(out, 'run.json'))['mlflowRunId'],
+          };
+        },
+      },
+    });
+    expect(r.result).toMatchObject({ status: 'finished', mlflowRunId: 'run42' });
+    // while iteration 3 was being trained: iterations 1-2 and the selection of 2 were already in MLflow, the run id was already in run.json, nothing was finished or uploaded yet
+    expect(seen).toEqual({ creates: 1, policyLoss: [1, 2], winRate: [2], params: true, updates: 0, puts: 0, runJsonId: 'run42' });
+    expect(steps(m.requests, 'ppo.policyLoss')).toEqual([1, 2, 3, 4]);
+    expect(steps(m.requests, 'selection.winRate')).toEqual([2, 4]);
+    expect(m.requests.filter((q) => q.path.endsWith('runs/create'))).toHaveLength(1);
+    const finish = m.requests.filter((q) => q.path.endsWith('runs/update')).map((q) => JSON.parse(q.body) as { status: string });
+    expect(finish).toEqual([expect.objectContaining({ status: 'FINISHED' })]);
+  });
+
+  it('PPO-005 a resume continues the SAME MLflow run (the id is read from run.json): no second run is created and the steps continue', async () => {
+    const first = fakeMlflow();
+    const failed = await run({ config: { iterations: 4, selectEvery: 2 }, options: { mlflow: true }, deps: { mlflowClient: first.client }, fake: { failTrainAt: { iteration: 3, exitCode: 137, message: 'killed' } } });
+    expect(failed.result).toBeInstanceOf(PpoTrainFailure);
+    expect(readJson(join(failed.out, 'run.json'))['mlflowRunId']).toBe('run42');
+    expect(steps(first.requests, 'ppo.policyLoss')).toEqual([1, 2]);
+
+    const second = fakeMlflow(false, 'run99');
+    const resumed = await runPpoTrain(trainOptions(failed.configPath, failed.out, { resume: true, mlflow: true }), { ...fakeDeps(newCalls()), mlflowClient: second.client });
+    expect(resumed).toMatchObject({ status: 'finished', mlflowRunId: 'run42' });
+    expect(second.requests.filter((q) => q.path.endsWith('runs/create'))).toEqual([]);
+    expect(batches(second.requests).every((b) => b.run_id === 'run42')).toBe(true);
+    expect(steps(second.requests, 'ppo.policyLoss')).toEqual([3, 4]);
+    expect(steps(second.requests, 'selection.winRate')).toEqual([4]);
+    expect(second.requests.some((q) => q.path.endsWith('runs/update') && q.body.includes('"run42"') && q.body.includes('FINISHED'))).toBe(true);
+    expect(readJson(join(failed.out, 'run.json'))['mlflowRunId']).toBe('run42');
+  });
+
+  it('PPO-005 when the MLflow run could not be created the first time, a resume creates it and logs the whole history', async () => {
+    const down = fakeMlflow(true);
+    const failed = await run({ config: { iterations: 4, selectEvery: 2 }, options: { mlflow: true, stopAfter: 2 }, deps: { mlflowClient: down.client } });
+    expect(readJson(join(failed.out, 'run.json'))['mlflowRunId']).toBeUndefined();
+    const up = fakeMlflow();
+    await runPpoTrain(trainOptions(failed.configPath, failed.out, { resume: true, mlflow: true }), { ...fakeDeps(newCalls()), mlflowClient: up.client });
+    expect(up.requests.filter((q) => q.path.endsWith('runs/create'))).toHaveLength(1);
+    expect(steps(up.requests, 'ppo.policyLoss').sort()).toEqual([1, 2, 3, 4]);
+    expect(steps(up.requests, 'selection.winRate').sort()).toEqual([2, 4]);
+  });
+
+  it('PPO-005 an MLflow server that is down is tried ONCE per invocation (the loop is not slowed by it), never fails the run, and the data is kept in mlflow-pending.json', async () => {
+    const m = fakeMlflow(true);
+    const r = await run({ config: { iterations: 4, selectEvery: 2 }, options: { mlflow: true }, deps: { mlflowClient: m.client } });
+    expect(r.result).toMatchObject({ status: 'finished' });
+    expect(m.attempts()).toBe(1);
+    const pending = readJson(join(r.out, 'mlflow-pending.json')) as { error: string; metrics: { key: string; step: number }[] };
+    expect(pending.error).toContain('connection refused');
+    expect(pending.metrics.filter((x) => x.key === 'ppo.policyLoss').map((x) => x.step)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('PPO-005 a failure to log to MLflow does not mask a training failure: the trainer\'s message and exit code are what is thrown', async () => {
+    const m = fakeMlflow(true);
+    const r = await run({ config: { iterations: 3 }, options: { mlflow: true }, deps: { mlflowClient: m.client }, fake: { failTrainAt: { iteration: 2, exitCode: 2, message: 'train_ppo: refused: boom' } } });
+    expect(r.result).toBeInstanceOf(PpoTrainFailure);
+    expect((r.result as PpoTrainFailure).exitCode).toBe(2);
+    expect((r.result as PpoTrainFailure).message).toContain('boom');
+    expect(readJson(join(r.out, 'run.json'))).toMatchObject({ status: 'failed' });
+  });
+
+  it('PPO-005 a failure of the MLflow end (finish, upload) is contained too: it cannot mask the original failure', async () => {
+    const m = fakeMlflow();
+    const throwing = { ...m.client, getOrCreateExperiment: m.client.getOrCreateExperiment.bind(m.client), createRun: m.client.createRun.bind(m.client), logBatch: m.client.logBatch.bind(m.client), uploadArtifact: async () => { throw new Error('upload down'); }, finish: async () => { throw new Error('finish down'); } } as unknown as MlflowClient;
+    const r = await run({ config: { iterations: 3 }, options: { mlflow: true }, deps: { mlflowClient: throwing }, fake: { failTrainAt: { iteration: 2, exitCode: 2, message: 'train_ppo: refused: boom2' } } });
+    expect((r.result as PpoTrainFailure).message).toContain('boom2');
   });
 
   it('PPO-005 logs nothing when MLflow is not enabled', async () => {
@@ -528,6 +623,29 @@ describe('PPO-005 MLflow', () => {
     const m = fakeMlflow();
     const r = await run({ config: { iterations: 1, mlflow: true }, deps: { mlflowClient: m.client } });
     expect(r.result).toMatchObject({ mlflowRunId: 'run42' });
+  });
+});
+
+describe('PPO-005 the trainer log', () => {
+  it('PPO-005 the output of the trainer of EVERY call (stdout and stderr, successful or failed) is appended to <run>/logs/trainer.log with the command that produced it', async () => {
+    const { subprocessTrainer } = await import('../src/ppo/train');
+    const script = join(root, `chatty-${n++}.sh`);
+    writeFileSync(script, '#!/bin/sh\necho "out line $4"\necho "err line $4" >&2\nif [ "$4" = "boom" ]; then exit 2; fi\n', { mode: 0o755 });
+    const log = join(root, `logs-${n++}`, 'trainer.log');
+    const train = subprocessTrainer(script, root, {}, log);
+    await train({ kind: 'init', init: 'boom-not', config: '/c', outModel: '/m', outState: '/s' });
+    await train({ kind: 'init', init: 'boom', config: '/c', outModel: '/m2', outState: '/s2' }).catch(() => undefined);
+    const text = readFileSync(log, 'utf8');
+    expect(text).toContain('out line boom-not');
+    expect(text).toContain('err line boom-not');
+    expect(text).toContain('out line boom');
+    expect(text).toContain('--out-model /m2');
+    expect(text.indexOf('--out-model /m ')).toBeLessThan(text.indexOf('--out-model /m2'));
+  });
+
+  it('PPO-005 the driver gives the real trainer the log file in the run directory', async () => {
+    const { defaultTrainerLog } = await import('../src/ppo/train');
+    expect(defaultTrainerLog('/runs/a')).toBe('/runs/a/logs/trainer.log');
   });
 });
 

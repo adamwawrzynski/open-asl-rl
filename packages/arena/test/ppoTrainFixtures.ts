@@ -18,6 +18,8 @@ export const ENV: EnvInfo = { hostname: 'h', platform: 'linux', arch: 'x64', cpu
 
 /** A complete configuration (every key of PPO-005); `over` replaces top-level keys. */
 export function configObject(initialModelPath: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  // iterations must be a multiple of selectEvery: a config that names only the iterations is evaluated once, at its end
+  const iterations = (over['iterations'] as number | undefined) ?? 6;
   return {
     scenarioId: 'sk-s7',
     side: 'am',
@@ -25,8 +27,8 @@ export function configObject(initialModelPath: string, over: Record<string, unkn
     initialModel: { path: initialModelPath, sha256: sha256(readFileSync(initialModelPath)) },
     hyper: { gamma: 0.99, lambda: 0.95, epsilon: 0.2, entropyCoef: 0.01, valueCoef: 0.5, lr: 0.0003, epochs: 2, minibatch: 64, gradClip: 0.5, seed: 7, threads: 1, network: { valueHidden: [8] } },
     gamesPerIteration: 4,
-    iterations: 6,
-    selectEvery: 2,
+    iterations,
+    selectEvery: over['iterations'] === undefined ? 2 : iterations,
     selectGames: 4,
     acceptGames: 8,
     seedPrefixes: { train: 'r6trn', select: 'r6sel', accept: 'r6acc' },

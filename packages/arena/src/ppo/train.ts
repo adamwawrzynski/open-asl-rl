@@ -2,9 +2,9 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { loadavg as osLoadavg } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MlflowClient, logRunSafely, type MlflowMetric, type RunArtifact, type RunSummary } from '../mlflow';
+import { MLFLOW_EXPERIMENT, MlflowClient, type MlflowMetric } from '../mlflow';
 import type { EnvInfo, GitInfo, RunManifest } from '../provenance';
 import { newRunId } from '../provenance';
 import { writeAtomic } from '../tune/run';
@@ -60,7 +60,7 @@ export function trainerArgs(call: TrainerCall): string[] {
  * The real trainer: `<pythonCmd> -m asl_rl.train_ppo ...` as a subprocess in `cwd` (the `python/` directory), the environment passing through. `pythonCmd` is split on white space (`uv run --no-sync python`).
  * A non-zero exit rejects with a `TrainerError` carrying the exit code and the end of stderr (the trainer's `train_ppo: refused: ...` line) next to the arguments.
  */
-export function subprocessTrainer(pythonCmd: string, cwd: string, env: Record<string, string | undefined>): TrainFn {
+export function subprocessTrainer(pythonCmd: string, cwd: string, env: Record<string, string | undefined>, logFile?: string): TrainFn {
   const parts = pythonCmd.trim().split(/\s+/).filter((p) => p.length > 0);
   if (parts.length === 0) throw new PpoTrainRefusal('--python-cmd is empty');
   return (call) =>
@@ -69,18 +69,36 @@ export function subprocessTrainer(pythonCmd: string, cwd: string, env: Record<st
       const shown = `${parts.join(' ')} ${trainerArgs(call).join(' ')}`;
       const child = spawn(parts[0]!, args, { cwd, env: { ...process.env, ...env } as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'] });
       let tail = '';
+      // the whole output of every call, successful or not, goes to the log file (the message of a failure keeps only its tail)
+      const toLog = (text: string): void => {
+        if (logFile === undefined) return;
+        try {
+          mkdirSync(dirname(logFile), { recursive: true });
+          appendFileSync(logFile, text);
+        } catch {
+          /* a log that cannot be written never fails the training */
+        }
+      };
+      toLog(`\n=== ${new Date().toISOString()} ${shown}\n`);
       const keep = (b: Buffer): void => {
-        tail = (tail + b.toString('utf8')).slice(-4000);
+        const text = b.toString('utf8');
+        tail = (tail + text).slice(-4000);
+        toLog(text);
       };
       child.stdout.on('data', keep);
       child.stderr.on('data', keep);
+      child.on('error', (e) => toLog(`=== cannot start: ${e.message}\n`));
       child.on('error', (e) => reject(new TrainerError(`cannot start the trainer command "${parts[0]}" (${e.message}); command: ${shown}`, 1)));
       child.on('close', (code, signal) => {
+        toLog(`=== exit ${code === null ? `signal ${String(signal)}` : `code ${code}`}\n`);
         if (code === 0) return resolveCall();
         reject(new TrainerError(`the trainer exited with ${code === null ? `signal ${String(signal)}` : `code ${code}`}: ${tail.trim() || '(no output)'}\n  command: ${shown}`, code ?? 1));
       });
     });
 }
+
+/** Where the output of the trainer of every call is appended: `<run>/logs/trainer.log`. */
+export const defaultTrainerLog = (outDir: string): string => join(outDir, 'logs', 'trainer.log');
 
 export interface PpoTrainOptions {
   /** `experiments/r6-ppo-<cell>.json`. */
@@ -329,7 +347,81 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
   const save = (): void => writeAtomic(runJsonPath, `${JSON.stringify(run, null, 2)}\n`);
   save();
 
-  const train: TrainFn = deps.train ?? subprocessTrainer(opts.pythonCmd ?? DEFAULT_PYTHON_CMD, opts.pythonCwd ?? join(REPO_ROOT, 'python'), opts.env ?? {});
+  // ---- MLflow, live: the run is created when the first iteration starts (its id goes into run.json at once, so a resume continues it), every metrics line and every selection result is sent as it is
+  // written, the artifacts and the end of the run last. One failure switches MLflow off for the rest of the invocation (the loop is never slowed by a server that is down) and the data is kept in
+  // mlflow-pending.json; nothing here ever throws.
+  const mlflowOn = opts.mlflow === true || config.mlflow;
+  const client = mlflowOn ? (deps.mlflowClient === undefined ? new MlflowClient(DEFAULT_MLFLOW_URI) : deps.mlflowClient) : null;
+  const redact = deps.redact ?? (<T>(v: T): T => v);
+  let mlflowRunId: string | undefined = client === null ? undefined : run.mlflowRunId;
+  let mlflowDown: string | undefined;
+  const mlflowParams = (): Record<string, string> => {
+    const params: Record<string, string> = {};
+    for (const [k, v] of Object.entries(redact({ ...(config as unknown as Obj), configHash: run.configHash, pilot, runDir: outDir, workers }))) params[k] = (typeof v === 'string' ? v : (JSON.stringify(v) ?? String(v))).slice(0, 6000);
+    return params;
+  };
+  const series = (prefix: string, line: Obj): MlflowMetric[] => {
+    const flat = new Map<string, number>();
+    for (const [key, value] of Object.entries(line)) if (key !== 'iteration' && key !== 'schema') flattenNumbers(`${prefix}.${key}`, value, flat);
+    return [...flat].map(([key, value]) => ({ key: key.replace(/[^A-Za-z0-9_\-./]/g, '_'), value, step: line['iteration'] as number }));
+  };
+  const history = (): MlflowMetric[] => [...metrics.flatMap((m) => series('ppo', m)), ...selections.flatMap((s) => series('selection', s))];
+  const markDown = (e: unknown): void => {
+    mlflowDown ??= e instanceof Error ? e.message : String(e);
+    process.stderr.write(`warning: MLflow logging failed (${mlflowDown}); the data is kept in ${join(outDir, 'mlflow-pending.json')}\n`);
+  };
+  /** Creates the MLflow run when there is none yet, with the parameters and the history so far; true when it was created just now. */
+  const mlflowEnsure = async (): Promise<boolean> => {
+    if (client === null || mlflowDown !== undefined || mlflowRunId !== undefined) return false;
+    try {
+      const experiment = await client.getOrCreateExperiment(MLFLOW_EXPERIMENT);
+      const tags = { 'git.commit': run.git.commit ?? 'unknown', 'git.dirty': String(run.git.dirty), 'engine.commit': run.engineGit.commit ?? 'unknown', host: run.env.hostname, stage: 'R6', pilot: String(pilot) };
+      mlflowRunId = await client.createRun(experiment, run.id, tags, Date.parse(run.startedAt));
+      run.mlflowRunId = mlflowRunId;
+      save();
+      await client.logBatch(mlflowRunId, { params: mlflowParams(), metrics: history() });
+      return true;
+    } catch (e) {
+      markDown(e);
+      return false;
+    }
+  };
+  /** Sends what was just written (the history sent at creation already holds it when the run was created now). */
+  const mlflowLog = async (fresh: MlflowMetric[]): Promise<void> => {
+    if (client === null || mlflowDown !== undefined) return;
+    if (await mlflowEnsure()) return;
+    if (mlflowRunId === undefined || mlflowDown !== undefined) return;
+    try {
+      await client.logBatch(mlflowRunId, { metrics: fresh });
+    } catch (e) {
+      markDown(e);
+    }
+  };
+  const mlflowEnd = async (): Promise<void> => {
+    if (client === null) return;
+    try {
+      if (mlflowDown === undefined && mlflowRunId !== undefined && run.status !== 'running') {
+        for (const name of ['run.json', 'config.json', 'metrics.jsonl', 'selection.jsonl']) {
+          const p = join(outDir, name);
+          if (!existsSync(p)) continue;
+          const data = name === 'run.json' ? Buffer.from(`${JSON.stringify(redact(JSON.parse(readFileSync(p, 'utf8'))), null, 2)}\n`) : readFileSync(p);
+          await client.uploadArtifact(mlflowRunId, name, data);
+        }
+        await client.finish(mlflowRunId, run.status === 'failed' ? 'FAILED' : 'FINISHED');
+      }
+    } catch (e) {
+      markDown(e);
+    }
+    if (mlflowDown !== undefined) {
+      try {
+        writeFileSync(join(outDir, 'mlflow-pending.json'), `${JSON.stringify({ error: mlflowDown, failedAt: new Date().toISOString(), params: mlflowParams(), metrics: history() }, null, 2)}\n`);
+      } catch {
+        /* reported on stderr above */
+      }
+    }
+  };
+
+  const train: TrainFn = deps.train ?? subprocessTrainer(opts.pythonCmd ?? DEFAULT_PYTHON_CMD, opts.pythonCwd ?? join(REPO_ROOT, 'python'), opts.env ?? {}, defaultTrainerLog(outDir));
   const selectionDue = (k: number): boolean => !pilot && k % config.selectEvery === 0;
   let ran = 0;
   let current: number | null = null;
@@ -353,6 +445,7 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
     appendFileSync(selectionPath, `${JSON.stringify(line)}\n`);
     selections.push(line);
     ran++;
+    await mlflowLog(series('selection', line));
     log(`selection ${k}: win rate ${r.winRate.toFixed(3)} (${r.wins}/${r.games})`);
   };
 
@@ -383,6 +476,7 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
     // ---- the iterations
     for (let k = metrics.length + 1; k <= limit; k++) {
       current = k;
+      await mlflowEnsure();
       const t0 = now();
       const loadStart = loadavg();
       const rolloutDir = join(outDir, 'rollouts', `iter-${k}`);
@@ -441,6 +535,7 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
       run.iterationsDone = k;
       save();
       ran++;
+      await mlflowLog(series('ppo', line));
       log(`iteration ${k}/${total}: ${((t1 - t0) / 1000).toFixed(1)} s (rollout ${((r1 - r0) / 1000).toFixed(1)} s, update ${((r2 - r1) / 1000).toFixed(1)} s)`);
 
       if (selectionDue(k)) await evaluateAndAppend(k);
@@ -453,44 +548,10 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
     save();
   } catch (e) {
     const failure = markFailed(e);
-    await logMlflow();
+    await mlflowEnd();
     throw failure;
   }
 
-  const mlflowRunId = ran > 0 ? await logMlflow() : undefined;
+  await mlflowEnd();
   return { status: run.status === 'finished' ? 'finished' : 'running', iterationsDone: metrics.length, runDir: outDir, ...(mlflowRunId !== undefined ? { mlflowRunId } : {}) };
-
-  /** One MLflow run per invocation that did something: the config as params, every iteration's metrics and every selection result as stepped metrics. Never throws and never fails the run. */
-  async function logMlflow(): Promise<string | undefined> {
-    if (opts.mlflow !== true && !config.mlflow) return undefined;
-    const client = deps.mlflowClient === undefined ? new MlflowClient(DEFAULT_MLFLOW_URI) : deps.mlflowClient;
-    const redact = deps.redact ?? (<T>(v: T): T => v);
-    const manifest: RunManifest = redact({ ...run, params: { ...(config as unknown as Obj), configHash: run.configHash, pilot, runDir: outDir, workers }, endedAt: run.endedAt ?? new Date(now()).toISOString() }) as RunManifest;
-    const series: MlflowMetric[] = [];
-    for (const m of metrics) {
-      const flat = new Map<string, number>();
-      for (const [key, value] of Object.entries(m)) if (key !== 'iteration' && key !== 'schema') flattenNumbers(`ppo.${key}`, value, flat);
-      for (const [key, value] of flat) series.push({ key, value, step: m['iteration'] as number });
-    }
-    for (const s of selections) {
-      const flat = new Map<string, number>();
-      for (const [key, value] of Object.entries(s)) if (key !== 'iteration') flattenNumbers(`selection.${key}`, value, flat);
-      for (const [key, value] of flat) series.push({ key, value, step: s['iteration'] as number });
-    }
-    const capped = metrics.reduce((sum, m) => sum + (typeof m['capped'] === 'number' ? m['capped'] : 0), 0);
-    const last = metrics.at(-1);
-    const summary: RunSummary = { gamesTotal: metrics.length * config.gamesPerIteration, gamesCapped: capped, winRates: typeof last?.['winRate'] === 'number' ? { learner: last['winRate'] } : {} };
-    const artifacts: RunArtifact[] = [];
-    for (const name of ['run.json', 'config.json', 'metrics.jsonl', 'selection.jsonl']) {
-      const p = join(outDir, name);
-      if (existsSync(p)) artifacts.push({ path: name, data: Buffer.from(name === 'run.json' ? JSON.stringify(redact(JSON.parse(readFileSync(p, 'utf8'))), null, 2) + '\n' : readFileSync(p)) });
-    }
-    if (client === null) return undefined;
-    const id = await logRunSafely(client, manifest, summary, artifacts, outDir, { metrics: series, tags: { stage: 'R6', pilot: String(pilot) } });
-    if (id !== undefined) {
-      run.mlflowRunId = id;
-      save();
-    }
-    return id;
-  }
 }

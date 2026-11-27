@@ -162,6 +162,9 @@ export function parsePpoConfig(raw: unknown): PpoConfig {
   const opponent = str(o, 'opponent', 'the configuration');
   const initialModel = parseInitialModel(need(o, 'initialModel', 'the configuration'));
   const hyper = parseHyper(need(o, 'hyper', 'the configuration'));
+  const iterations = num(o, 'iterations', 'the configuration', (n) => n >= 1, 'of at least 1', true);
+  const selectEvery = num(o, 'selectEvery', 'the configuration', (n) => n >= 1, 'of at least 1', true);
+  if (iterations % selectEvery !== 0) refuse(`iterations (${iterations}) must be a multiple of selectEvery (${selectEvery}): otherwise the final model is never evaluated by the selection`);
   return {
     scenarioId,
     side,
@@ -169,8 +172,8 @@ export function parsePpoConfig(raw: unknown): PpoConfig {
     initialModel,
     hyper,
     gamesPerIteration: evenGames(o, 'gamesPerIteration'),
-    iterations: num(o, 'iterations', 'the configuration', (n) => n >= 1, 'of at least 1', true),
-    selectEvery: num(o, 'selectEvery', 'the configuration', (n) => n >= 1, 'of at least 1', true),
+    iterations,
+    selectEvery,
     selectGames: evenGames(o, 'selectGames'),
     acceptGames: evenGames(o, 'acceptGames'),
     seedPrefixes,

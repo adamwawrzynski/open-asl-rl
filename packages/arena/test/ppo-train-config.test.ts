@@ -123,6 +123,15 @@ describe('PPO-005 the frozen configuration', () => {
   });
 });
 
+describe('PPO-005 the last iteration is evaluated', () => {
+  it('PPO-005 refuses iterations that are not a multiple of selectEvery (the final model would never be evaluated), naming both', () => {
+    expect(() => parsePpoConfig(base({ iterations: 7, selectEvery: 2 }))).toThrow(/iterations.*selectEvery|selectEvery.*iterations/);
+    expect(() => parsePpoConfig(base({ iterations: 250, selectEvery: 25 }))).not.toThrow();
+    expect(() => parsePpoConfig(base({ iterations: 6, selectEvery: 6 }))).not.toThrow();
+    expect(() => parsePpoConfig(base({ iterations: 3, selectEvery: 4 }))).toThrow(PpoTrainRefusal);
+  });
+});
+
 describe('PPO-005 the configuration hash', () => {
   it('PPO-005 is the sha256 of the canonical JSON: the same content in another key order and with the defaults written out hashes alike', () => {
     const a = parsePpoConfig(base());
@@ -134,7 +143,7 @@ describe('PPO-005 the configuration hash', () => {
 
   it('PPO-005 changes with any key, including the number of iterations and a hyperparameter', () => {
     const h = ppoConfigHash(parsePpoConfig(base()));
-    expect(ppoConfigHash(parsePpoConfig(base({ iterations: 7 })))).not.toBe(h);
+    expect(ppoConfigHash(parsePpoConfig(base({ iterations: 8 })))).not.toBe(h);
     expect(ppoConfigHash(parsePpoConfig(base({ keepRollouts: true })))).not.toBe(h);
     const o = base();
     (o['hyper'] as Record<string, unknown>)['lr'] = 0.001;

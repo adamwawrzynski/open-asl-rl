@@ -24,7 +24,7 @@ beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'ppo-select-'));
   const model = join(root, 'initial.json');
   writeFileSync(model, '{"initial":true}\n');
-  const cfg = writeJson(join(root, 'cfg', 'r6-ppo-a.json'), configObject(model, { iterations: 4, selectEvery: 100, selectGames: 6 }));
+  const cfg = writeJson(join(root, 'cfg', 'r6-ppo-a.json'), configObject(model, { iterations: 4, selectEvery: 4, selectGames: 6 }));
   runDir = join(root, 'run');
   await runPpoTrain(trainOptions(cfg, runDir), fakeDeps(newCalls()));
   // the fake trainer's models are not models: the selection bot is built from a real one (the variant spec validates the file)
