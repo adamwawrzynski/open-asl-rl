@@ -30,6 +30,12 @@ export interface RunSummary {
   winRates: Record<string, number>;
 }
 
+/** What a caller may add to a logged run: more metrics (each with its step, e.g. the iteration of a training loop) and tags (they replace the defaults of the same name). */
+export interface RunExtra {
+  metrics?: MlflowMetric[];
+  tags?: Record<string, string>;
+}
+
 export interface RunArtifact {
   path: string;
   data: Uint8Array;
@@ -217,6 +223,7 @@ export async function logRunToMlflow(
   manifest: RunManifest,
   summary: RunSummary,
   artifacts: RunArtifact[],
+  extra: RunExtra = {},
 ): Promise<string> {
   const experimentId = await client.getOrCreateExperiment(MLFLOW_EXPERIMENT);
   const tags: Record<string, string> = {
@@ -225,6 +232,7 @@ export async function logRunToMlflow(
     'engine.commit': manifest.engineGit.commit ?? 'unknown',
     host: manifest.env.hostname,
     stage: 'M1',
+    ...(extra.tags ?? {}),
   };
   if (manifest.env.gpu !== null) tags['gpu'] = manifest.env.gpu;
   const los = manifest.params['los'];
@@ -244,6 +252,7 @@ export async function logRunToMlflow(
       { key: 'games_total', value: summary.gamesTotal },
       { key: 'games_capped', value: summary.gamesCapped },
       ...Object.entries(summary.winRates).map(([bot, value]) => ({ key: `win_rate.${metricKey(bot)}`, value })),
+      ...(extra.metrics ?? []).map((m) => ({ ...m, key: metricKey(m.key) })),
     ];
     await client.logBatch(runId, { params, metrics });
     for (const a of artifacts) await client.uploadArtifact(runId, a.path, a.data);
@@ -274,10 +283,11 @@ export async function logRunSafely(
   summary: RunSummary,
   artifacts: RunArtifact[],
   outDir: string,
+  extra: RunExtra = {},
 ): Promise<string | undefined> {
   if (client === null) return undefined;
   try {
-    return await logRunToMlflow(client, manifest, summary, artifacts);
+    return await logRunToMlflow(client, manifest, summary, artifacts, extra);
   } catch (e) {
     const message = errorMessage(e);
     let saved = false;

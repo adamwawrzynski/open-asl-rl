@@ -21,6 +21,7 @@ import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertImitationPrefix, assertPrefixOwnedBy } from './seedPrefixes';
 import { RolloutRefusal, runRollout } from './ppo/rollout';
+import { PpoTrainFailure, PpoTrainRefusal, runPpoTrain, type PpoTrainDeps } from './ppo/train';
 import { loadImitationConfig, type ImitationConfig } from './imitation/config';
 import { ImitationPlayRefusal, checkImitationEngine, checkImitationOutDir, runImitationPlay } from './imitation/dataplay';
 import { IMITATION_SEED_PREFIX, buildImitationPlan, estimateImitationCoreSeconds, formatImitationPlan } from './imitation/plan';
@@ -88,6 +89,8 @@ export interface CliIo {
     engine?: () => { commit: string | null; dirty: boolean };
     /** `os.loadavg` of `arena imitation-cost` (read before and after the games). */
     loadavg?: () => number[];
+    /** The rollout, the trainer, the selection evaluation, the clock and the MLflow client of `arena ppo-train`: tests pass fakes, so that no game and no Python process is started. */
+    ppo?: PpoTrainDeps;
   };
 }
 
@@ -580,6 +583,30 @@ Commands:
       existing non-empty --out, an unknown opponent spec, an opponent that cannot play the opposite seat, an unknown scenario or side, an odd --games with --mirror. A failure of an episode (features, forward pass, game) fails the
       command (exit code 1) with the seed in the message and writes no manifest; a game is never silently dropped. The same model, seeds, opponent and engine give byte-identical files for any --workers (the manifest holds no
       time, path or worker count). counts.emptyEpisodes counts episodes in which the game ended before the learner decided. --max-steps stops a game after that many actions (capped, reward -1), default 6000.
+
+  arena ppo-train --config <experiments/r6-ppo-<cell>.json> --out <run dir> [--resume] [--pilot] [--workers <n>] [--mlflow] [--python-cmd "<cmd>"]
+      R6 (PPO-005), the training loop of the PPO bot: iteration-synchronous, resumable, one configuration file and one run directory. For iteration k = 1..N it plays gamesPerIteration mirrored episodes of the
+      learner with the current model (the rollout of ppo-rollout, in-process) on the seeds r6trn-<k>-<i>, runs one update of the Python trainer (python -m asl_rl.train_ppo, a subprocess: --python-cmd, default
+      "uv run --no-sync python", run in the python/ directory, the environment passing through) to models/iter-<k>.json (+ iter-<k>.pt, the optimiser state), deletes rollouts/iter-<k> unless the configuration says
+      keepRollouts, and appends ONE line to metrics.jsonl (written last: the trainer's metrics plus rollout, train and iteration milliseconds, os.loadavg at the start and at the end, the sha256 of the model and of
+      the state). models/iter-0.json is built by the trainer from initialModel (a path and its sha256, or scratch with normalisationFrom) before iteration 1. Seeds never repeat across the iterations of a run; two runs
+      of one configuration play the same seed sequence. Every selectEvery iterations of a FULL run the loop plays the greedy checkpoint (the imit bot of models/iter-<k>.json) as the learner against the training
+      opponent on the fixed seeds r6sel-<j> (selectGames games = half as many seed clusters, each with its mirror; the SAME seeds every time), recorded in full (game records with provenance) in selection/iter-<k>/,
+      and appends {iteration, modelSha256, games, wins, losses, draws, capped, winRate} to selection.jsonl. The training games are not stored as game records (reproducible from seed, model sha256, opponent and engine
+      commit, PPO-005); the evaluation games are.
+      The configuration is frozen before the first iteration and hashed (sha256 of its canonical JSON, defaults filled in); keys: scenarioId, side, opponent, initialModel, hyper (gamma, lambda, epsilon, entropyCoef,
+      valueCoef, lr, epochs, minibatch, gradClip, seed, threads, network{valueHidden}), gamesPerIteration (even), iterations, selectEvery, selectGames (even), acceptGames (even), seedPrefixes {train: r6trn*,
+      select: r6sel*, accept: r6acc*}, workers, enginePin, keepRollouts (default false), mlflow (default false); an unknown key is refused. config.json (the file verbatim), ppo-hyper.json (the trainer's configuration),
+      run.json (config hash, the commits of this repo and of the engine with their dirty flags and diff hash, the command line, pilot, status running|finished|failed, the sha256 of the model of every iteration) are
+      written into --out.
+      --resume continues the run in --out from its last finished iteration (the run directory is the state): the chain of models up to the last metrics line and the configuration hash are verified first, an
+      iteration without a metrics line is redone from its start, and the resumed run produces the same models as an uninterrupted one. --pilot (PPO-006): 3 iterations of the configured size on r6trn-pilot-<k>-<i>,
+      no selection evaluation, run.json says pilot: true (a pilot run directory is never a candidate). --workers overrides the configured workers (it changes no byte of the models). --mlflow (or "mlflow": true in
+      the configuration) logs the configuration as params and every iteration's metrics and every selection result as stepped metrics at $MLFLOW_TRACKING_URI (default http://127.0.0.1:5000); an MLflow failure never
+      fails the run (mlflow-pending.json). Refused with exit code 2, before any game: an unknown key or a value out of range, a training prefix that is not r6trn* (r6sel*, r6acc* and every earlier family are
+      refused), an engine that is not the pinned commit or is dirty, an initial model whose sha256 differs from the file, a non-empty --out without --resume, a --resume whose configuration hash or pilot flag differs from
+      run.json or whose chain of models is broken. A trainer failure (exit code 2: its refusal; any other: 1) or a failed episode fails the run: status failed, the message kept in run.json, the half-finished iteration
+      redone on --resume.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -2652,6 +2679,67 @@ async function cmdPpoRollout(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/**
+ * `arena ppo-train` (PPO-005): the training loop. Every refusal (configuration, seed family, engine pin, directory, resume checks) is a usage error raised before any game; a failure of the trainer, a rollout or
+ * an evaluation fails the run (`run.json` says `failed`) with exit code 2 when the trainer or the rollout refused and 1 otherwise.
+ */
+async function cmdPpoTrain(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    config: { type: 'string' },
+    out: { type: 'string' },
+    resume: { type: 'boolean' },
+    pilot: { type: 'boolean' },
+    workers: { type: 'string' },
+    mlflow: { type: 'boolean' },
+    'python-cmd': { type: 'string' },
+  });
+  const configPath = resolve(required(v, 'config'));
+  const outDir = resolve(required(v, 'out'));
+  const workersText = optional(v, 'workers');
+  const workers = workersText === undefined ? undefined : positiveInt(v, 'workers', 1);
+  const pythonCmd = optional(v, 'python-cmd');
+  if (pythonCmd !== undefined && pythonCmd.trim().length === 0) throw new UsageError('--python-cmd must not be empty');
+  const env = io.env ?? process.env;
+  const envUri = env['MLFLOW_TRACKING_URI'];
+  const git = collectGit(REPO_ROOT);
+  const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
+  const home = env['HOME'];
+  try {
+    const result = await runPpoTrain(
+      {
+        configPath,
+        outDir,
+        ...(v['resume'] === true ? { resume: true } : {}),
+        ...(v['pilot'] === true ? { pilot: true } : {}),
+        ...(workers !== undefined ? { workers } : {}),
+        ...(v['mlflow'] === true ? { mlflow: true } : {}),
+        ...(pythonCmd !== undefined ? { pythonCmd } : {}),
+        ...(io.env !== undefined ? { env: io.env } : {}),
+        commandLine: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+        argv: [...argv],
+        cwd: process.cwd(),
+        provenance: { git, engineGit, env: collectEnv() },
+      },
+      {
+        mlflowClient: new MlflowClient(envUri !== undefined && envUri !== '' ? envUri : DEFAULT_MLFLOW_URI),
+        redact: (value) => redactHome(value, home),
+        log: (m) => void io.stderr.write(`ppo-train: ${m}\n`),
+        ...(io.hooks?.ppo ?? {}),
+      },
+    );
+    io.stdout.write(`ppo-train: ${result.status} after ${result.iterationsDone} iterations; run directory ${result.runDir}\n`);
+    if (result.mlflowRunId !== undefined) io.stdout.write(`MLflow run ${result.mlflowRunId}\n`);
+    return 0;
+  } catch (e) {
+    if (e instanceof PpoTrainRefusal) throw new UsageError(e.message);
+    if (e instanceof PpoTrainFailure) {
+      io.stderr.write(`error: ppo-train failed: ${e.message}\nThe run directory ${outDir} is resumable with --resume.\n`);
+      return e.exitCode;
+    }
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2674,6 +2762,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'imitation-ceiling': cmdImitationCeiling,
   'imitation-featcost': cmdImitationFeatcost,
   'ppo-rollout': cmdPpoRollout,
+  'ppo-train': cmdPpoTrain,
   validate: cmdValidate,
 };
 
