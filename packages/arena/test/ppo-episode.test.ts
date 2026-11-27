@@ -27,18 +27,27 @@ const spec = (over: Partial<EpisodeSpec> = {}): EpisodeSpec => ({
   ...over,
 });
 
-/** The victoryFrac semantics written out again (spec PPO-002): mean over the side's observations, nested ones included, of min(1, current / required) of the first metric. */
+/**
+ * The potential of PPO-002 written out again, independently of `potential.ts`: leaf progress respecting the comparison of the first metric, `all` the mean, `any` the maximum, a side's progress the mean
+ * over its top-level conditions, and a side without conditions `1 - ` the mean progress of the sides that have some.
+ */
 function expectedPotential(state: GameState, engine: ReturnType<typeof newGame>['engine'], side: SideId): number {
-  const ratios: number[] = [];
-  const walk = (o: ReturnType<typeof observeVictory>[number]): void => {
-    if (o.side === side && o.metrics[0]) {
-      const m = o.metrics[0];
-      ratios.push(m.required === null ? 0 : m.required <= 0 ? 1 : Math.min(1, Math.max(0, m.current / m.required)));
-    }
-    o.children.forEach(walk);
+  type Obs = ReturnType<typeof observeVictory>[number];
+  const progress = (o: Obs): number => {
+    if (o.condition.kind === 'all') return o.children.length === 0 ? 0 : o.children.map(progress).reduce((a, b) => a + b, 0) / o.children.length;
+    if (o.condition.kind === 'any') return o.children.length === 0 ? 0 : Math.max(...o.children.map(progress));
+    const m = o.metrics[0];
+    if (!m || m.required === null) return 0;
+    const up = m.comparison === '>=' || m.comparison === '>';
+    if (up) return m.required <= 0 ? 1 : Math.min(1, m.current / m.required);
+    return m.required <= 0 ? 1 / (1 + m.current) : 1 - Math.min(1, m.current / m.required);
   };
-  observeVictory(engine.env(state)).forEach(walk);
-  return ratios.length > 0 ? ratios.reduce((s, x) => s + x, 0) / ratios.length : 0;
+  const obs = observeVictory(engine.env(state));
+  const of = (s: SideId): number[] => obs.filter((o) => o.side === s).map(progress);
+  const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+  if (of(side).length > 0) return mean(of(side));
+  const others = [...new Set(obs.map((o) => o.side))];
+  return others.length === 0 ? 0 : 1 - mean(others.map((s) => mean(of(s))));
 }
 
 /**
@@ -135,7 +144,7 @@ async function heuristicGame(seed: string) {
 }
 
 describe('[PPO-002] the shaping potential', () => {
-  it('equals the victoryFrac semantics on the full state, at the start and after a scripted sequence of moves that changes it', async () => {
+  it('equals the PPO-002 definition (progress respecting the comparison) on the full state, at the start and after a scripted sequence of moves that changes it', async () => {
     const { engine, all } = await heuristicGame('ppo-u3-h');
     const live = all.filter((s) => !s.result);
     const values = live.map((s) => phi(engine, s, 'am'));
@@ -144,12 +153,11 @@ describe('[PPO-002] the shaping potential', () => {
     expect(values.every((v) => v >= 0 && v <= 1)).toBe(true);
   });
 
-  it('is the victoryFrac context feature of schema 2, computed on the full state', async () => {
+  it('gives the side without victory conditions (ge in sk-s7) 1 - phi of the side that has them, so it is not identically 0', async () => {
     const { engine, all } = await heuristicGame('ppo-u3-h');
-    for (const s of [all[0]!, all[Math.floor(all.length / 2)]!, all[all.length - 2]!]) {
-      const ctx = contextFeaturesV2(s, 'am', engine);
-      expect(phi(engine, s, 'am')).toBeCloseTo(ctx[ctx.length - 1]!, 12);
-    }
+    const live = all.filter((s) => !s.result);
+    for (const s of live) expect(phi(engine, s, 'ge')).toBeCloseTo(1 - phi(engine, s, 'am'), 12);
+    expect(new Set(live.map((s) => phi(engine, s, 'ge'))).size).toBeGreaterThan(3);
   });
 
   it('reads the observations of the side asked for', async () => {
