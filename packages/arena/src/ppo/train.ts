@@ -314,6 +314,9 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
       }
       if (run.models[String(k)] !== undefined && run.models[String(k)] !== actual) refuse(`${modelPath(k)} has sha256 ${actual}, run.json recorded ${run.models[String(k)]}`);
     }
+    // the crash window between a metrics line and the save of run.json: the model of a finished iteration (its file verified against the metrics line above) is recorded now, so that selection and
+    // acceptance do not find run.json recording nothing for it
+    for (let k = 1; k <= metrics.length; k++) run.models[String(k)] ??= metrics[k - 1]!['modelSha256'] as string;
   } else {
     if (existsSync(outDir)) {
       if (!statSync(outDir).isDirectory()) refuse(`--out ${outDir} exists and is not a directory`);

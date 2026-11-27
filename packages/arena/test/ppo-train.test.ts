@@ -245,6 +245,30 @@ describe('PPO-005 resume', () => {
     expect(calls.log).toEqual([]);
   });
 
+  it('PPO-005 the crash window between a metrics line and run.json: the resume backfills run.models from the verified metrics line, and a model file that does not match it is still refused', async () => {
+    const whole = await run({ config: { iterations: 4, selectEvery: 4 } });
+    const r = await run({ config: { iterations: 4, selectEvery: 4 }, options: { stopAfter: 3 } });
+    // the driver died after writing the metrics line of iteration 3 and before saving run.json
+    const path = join(r.out, 'run.json');
+    const rj = readJson(path) as Record<string, unknown> & { models: Record<string, string> };
+    delete rj.models['3'];
+    delete rj.models['2'];
+    writeJson(path, rj);
+    const tampered = readFileSync(join(r.out, 'models', 'iter-3.json'));
+    writeFileSync(join(r.out, 'models', 'iter-3.json'), 'not the model of the metrics line');
+    const calls = newCalls();
+    await expect(runPpoTrain(trainOptions(r.configPath, r.out, { resume: true }), fakeDeps(calls))).rejects.toThrow(/iter-3\.json.*sha256/);
+    expect(calls.log).toEqual([]);
+    expect(Object.keys(models(r.out)).sort()).toEqual(['0', '1']);
+    writeFileSync(join(r.out, 'models', 'iter-3.json'), tampered);
+    // a resume that plays nothing more (stopAfter 3) already backfills
+    await runPpoTrain(trainOptions(r.configPath, r.out, { resume: true, stopAfter: 3 }), fakeDeps(calls));
+    expect(models(r.out)).toEqual(Object.fromEntries(Object.entries(models(whole.out)).filter(([k]) => k !== '4')));
+    await runPpoTrain(trainOptions(r.configPath, r.out, { resume: true }), fakeDeps(calls));
+    expect(models(r.out)).toEqual(models(whole.out));
+    expect(Object.keys(models(r.out)).sort()).toEqual(['0', '1', '2', '3', '4']);
+  });
+
   it('PPO-005 resuming a finished run does nothing and exits cleanly', async () => {
     const r = await run({ config: { iterations: 2, selectEvery: 2 } });
     const calls = newCalls();
