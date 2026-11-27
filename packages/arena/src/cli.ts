@@ -20,6 +20,7 @@ import { gate, parseGateInput, renderGateMarkdown } from './search/gate';
 import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertImitationPrefix, assertPrefixOwnedBy } from './seedPrefixes';
+import { RolloutRefusal, runRollout } from './ppo/rollout';
 import { loadImitationConfig, type ImitationConfig } from './imitation/config';
 import { ImitationPlayRefusal, checkImitationEngine, checkImitationOutDir, runImitationPlay } from './imitation/dataplay';
 import { IMITATION_SEED_PREFIX, buildImitationPlan, estimateImitationCoreSeconds, formatImitationPlan } from './imitation/plan';
@@ -566,6 +567,19 @@ Commands:
       prefix are refused), and every other command refuses r5acc and r5bacc.
       Writes <out>/validation.json, the game records, run.json, diffs/ and the markdown report. Running again with the same --out plays only the missing games.
       Every refusal is exit code 2 before any game is played and before anything is written.
+
+  arena ppo-rollout --model <model.json> --scenario <id> --side <id> --opponent <spec> --seeds <prefix> --games <n> [--mirror] --out <dir> [--iteration <k>] [--gamma 0.999] [--workers 6] [--max-steps 6000]
+      R6 (PPO-003), the Node side of the bridge to the Python PPO trainer: plays --games episodes of the learner (--side of --scenario) with the policy of the model against --opponent on the worker pool and
+      writes the learner's decisions as flat little-endian typed arrays plus manifest.json into --out (the layout is in .superpowers/sdd/tasks/interfaces.md of the RL repo: context.f32, cand_numeric.f32,
+      cand_type.i32, cand_offset.i32, chosen.i32, logp.f32, value.f32, reward.f32, forced.u8, episode.i32, done.u8). The model must be a feature schema 2 model WITH a value head (PPO-001). The learner samples its action
+      from the softmax of the model's logits at temperature 1 (inverse CDF, one draw of rngFor(seed, side, "ppo") per non-forced decision); logp and value come from the same forward pass as the imit bot's; a forced
+      decision (one legal action) records chosen 0, logp 0 and the model's value of that state. The reward is the shaped reward of PPO-002 with --gamma (default 0.999). The seed of episode i is <prefix>-<i>
+      (<prefix>-<k>-<i> with --iteration k, the form of the training loop); with --mirror, --games must be even and the episodes are games/2 seeds, each followed by its mirrored game. The prefix must be of the
+      r6trn family (the pilot form r6trn-pilot works). --opponent is a registered bot id or a heuristic2+<overrides> / mcts2+<overrides> variant spec; an unknown id is refused (the registry would silently play random),
+      as is a remote: bot. Refused with exit code 2, before any game is played and with nothing written (--out is not even created): a seed prefix that is not r6trn*, a model of feature schema 1 or without a value head, an
+      existing non-empty --out, an unknown opponent spec, an opponent that cannot play the opposite seat, an unknown scenario or side, an odd --games with --mirror. A failure of an episode (features, forward pass, game) fails the
+      command (exit code 1) with the seed in the message and writes no manifest; a game is never silently dropped. The same model, seeds, opponent and engine give byte-identical files for any --workers (the manifest holds no
+      time, path or worker count). counts.emptyEpisodes counts episodes in which the game ended before the learner decided. --max-steps stops a game after that many actions (capped, reward -1), default 6000.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -2576,6 +2590,68 @@ async function cmdImitationFeatcost(argv: string[], io: CliIo): Promise<number> 
   }
 }
 
+/**
+ * `arena ppo-rollout` (PPO-003): the rollout of the PPO loop. Every refusal (seed family, model, opponent, scenario, side, --out) is a usage error raised before any worker starts and with nothing written;
+ * a failed episode is a runtime failure (exit 1) with the seed in the message and no manifest.
+ */
+async function cmdPpoRollout(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    model: { type: 'string' },
+    scenario: { type: 'string' },
+    side: { type: 'string' },
+    opponent: { type: 'string' },
+    seeds: { type: 'string' },
+    games: { type: 'string' },
+    mirror: { type: 'boolean' },
+    out: { type: 'string' },
+    iteration: { type: 'string' },
+    gamma: { type: 'string' },
+    workers: { type: 'string' },
+    'max-steps': { type: 'string' },
+  });
+  const modelPath = resolve(required(v, 'model'));
+  const scenarioId = required(v, 'scenario');
+  const side = required(v, 'side');
+  const opponent = required(v, 'opponent');
+  const seedPrefix = required(v, 'seeds');
+  required(v, 'games');
+  const games = positiveInt(v, 'games', 1);
+  const outDir = resolve(required(v, 'out'));
+  const iterationText = optional(v, 'iteration');
+  if (iterationText !== undefined && !/^\d+$/.test(iterationText)) throw new UsageError(`--iteration must be a non-negative integer, got "${iterationText}"`);
+  const gammaText = optional(v, 'gamma');
+  if (gammaText !== undefined && !/^(\d+\.?\d*|\.\d+)$/.test(gammaText)) throw new UsageError(`--gamma must be a number in (0, 1], got "${gammaText}"`);
+  const workers = positiveInt(v, 'workers', 6);
+  const maxSteps = positiveInt(v, 'max-steps', DEFAULTS.maxSteps);
+  const engineCommit = io.hooks?.engine !== undefined ? io.hooks.engine().commit : collectGit(ENGINE_DIR).commit;
+  if (engineCommit === null) throw new UsageError('the commit of the engine checkout cannot be read (it is recorded in the manifest)');
+  const started = Date.now();
+  try {
+    const { manifest } = await runRollout({
+      modelPath,
+      scenarioId,
+      side,
+      opponent,
+      seedPrefix,
+      games,
+      mirror: v['mirror'] === true,
+      outDir,
+      ...(iterationText !== undefined ? { iteration: Number(iterationText) } : {}),
+      gamma: gammaText === undefined ? 0.999 : Number(gammaText),
+      workers,
+      maxSteps,
+      engineCommit,
+    });
+    const c = manifest.counts;
+    io.stdout.write(`ppo-rollout: ${c.episodes} episodes (${c.wins} won, ${c.losses} lost, ${c.draws} drawn, ${c.capped} capped, ${c.emptyEpisodes} empty), ${c.decisions} decisions (${c.forced} forced), ${c.candidates} candidates in ${((Date.now() - started) / 1000).toFixed(1)} s\n`);
+    io.stdout.write(`wrote ${join(outDir, 'manifest.json')}\n`);
+    return 0;
+  } catch (e) {
+    if (e instanceof RolloutRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2597,6 +2673,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'imitation-cost': cmdImitationCost,
   'imitation-ceiling': cmdImitationCeiling,
   'imitation-featcost': cmdImitationFeatcost,
+  'ppo-rollout': cmdPpoRollout,
   validate: cmdValidate,
 };
 
