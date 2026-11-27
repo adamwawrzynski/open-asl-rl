@@ -36,8 +36,7 @@ action is ever sampled or given probability).
 
 The reward of the transition from one learner decision to the next (or to the end of the game) SHALL be `gamma * Phi(s') - Phi(s) + terminal`, where `Phi` is
 the shaping potential, `gamma` is the discount of the trainer, `s` is the state at the decision and `s'` the state at the learner's next decision, and
-`terminal` is added only at the last transition. The potential SHALL be `Phi(s) = victoryFrac(s)` of the learner's side computed on the FULL game state (the
-mean over the learner's victory observations of `min(1, current / required)` of their first metric, as `victoryFrac` of schema 2), and `Phi` of a terminal state SHALL be 0 (the potential
+`terminal` is added only at the last transition. The potential SHALL be computed on the FULL game state from the victory observations of the rules (`observeVictory`) and SHALL point in the direction of winning: a leaf observation (the first metric of a condition) has progress in [0, 1] that RESPECTS the metric's comparison: for `>=` and `>` it is `min(1, current / required)` (1 when `required` is 0 or less, 0 when the requirement is hidden); for `<=` and `<` it is `1 - min(1, current / required)` when `required` is greater than 0, and `1 / (1 + current)` when `required` is 0 or less (progress falls as the quantity that must stay low grows); `all` is the mean of its children's progress and `any` is the maximum of its children's progress; the progress of a side with conditions is the mean over its top-level conditions. A side that has victory conditions of its own has `Phi(s)` equal to that progress; a side that has NONE (it wins when the other side fails) has `Phi(s) = 1 - Phi_other(s)`, where `Phi_other` is the mean progress of the sides that do have conditions, so the potential of such a side is not identically 0. (The schema 2 feature `victoryFrac` keeps its own, direction-blind definition: it is a model input and is not changed.) `Phi` of a terminal state SHALL be 0 (the potential
 of the absorbing state, so that the shaping telescopes and leaves the optimal policy unchanged); the end of an episode, whether by the scenario's end or by the step limit, is terminal. `terminal` SHALL be +1 for a win of the learner's side, -1
 for a loss and -1 for a game stopped by the step limit (`capped`, so that stalling never pays), and 0 for a draw. The step limit is the arena's (6000 actions by default; the rollout command's `--max-steps` overrides it, a test hook recorded in the manifest). An episode in which the learner makes no decision has no transitions and SHALL be counted (`counts.emptyEpisodes` of the manifest).
 
@@ -56,6 +55,10 @@ for a loss and -1 for a game stopped by the step limit (`capped`, so that stalli
 #### Scenario: Capped games are losses
 - **WHEN** an episode ends because the step limit is reached
 - **THEN** its terminal reward is -1 and the episode is counted as capped in the manifest
+
+#### Scenario: The potential points toward winning
+- **WHEN** the potential of a side is computed on a state of `sk-s7` before and after the side that must keep its casualties below a limit loses a unit, and before and after it holds one more objective hex, and for the side that has no victory conditions of its own
+- **THEN** losing a unit lowers the potential of the side with conditions, holding an objective hex raises it, and the side without conditions has `1 - Phi_other` and not 0
 
 ### Requirement: PPO-003 — Rollout command (the Node side of the bridge)
 `arena ppo-rollout --model <model.json> --scenario <id> --side <id> --opponent <spec> --seeds <prefix> --games <n> [--mirror] --out <dir> [--iteration <k>] [--gamma <g>] [--workers <n>] [--max-steps <n>]` SHALL play
@@ -147,7 +150,7 @@ the training family) and the run SHALL start only if checks (1) to (4) pass (the
 holds before the first step of every iteration (read from the trainer's `ratioCheck.meanAbsLogRatio`, at most 1e-3); (3) the rollouts of the first iteration repeat byte-identically on one worker (PPO-003); (4) the measured wall time
 projects a full run of one arm of at most 8 hours on the machine at the configured workers, the projection being `(iterations * meanIterationMs + (iterations / selectEvery) * selectionMs) / 3.6e6` hours with `meanIterationMs` the mean of the three pilot iterations and
 `selectionMs` the time of one evaluation of the last pilot model on the selection seeds, measured in a scratch directory inside the pilot directory (the load of the machine
-is recorded before and after); (5) the share of forced decisions, the mean number of decisions per episode and the mean candidates per decision are reported (no threshold). A
+is recorded before and after); (5) the share of forced decisions, the mean number of decisions per episode, the mean candidates per decision, the mean shaping potential `Phi` of the first learner decision of an episode, and the mean per-episode sums of the shaping term and of the terminal term are reported (no threshold), so that a flat or inverted potential shows in the pilot. A
 failed check stops the change and is reported to the user (exit 2, with `pilot.json` and `pilot.md` written; a failure of the pilot run itself is a failed check 1); the pilot is NOT repeated on the same configuration: the command refuses to start in an `--out` that already holds `pilot.json`, and the
 controller's ledger refuses a second pilot of the same configuration hash. Going on requires a new, dated configuration file (so a new configuration hash)
 and a ledger ruling that names the failed check, and the new configuration gets its own pilot. The pilot's models are not candidates: a pilot run directory is marked as a pilot, uses the
