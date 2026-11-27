@@ -1,0 +1,255 @@
+import { candidateFeaturesV2, contextFeaturesV2, decide, passBot, resolveBot, rngFor } from '@asl/bots';
+import { newGame, scenarioById } from '@asl/content';
+import type { GameState, SideId } from '@asl/engine';
+import { observeVictory, redactState } from '@asl/rules';
+import { describe, expect, it } from 'vitest';
+import { phi } from '../src/ppo/potential';
+import { outcomeOf, shapedReward, terminalReward } from '../src/ppo/reward';
+import { runEpisode, type EpisodePolicy, type EpisodeSpec, type Transition } from '../src/ppo/episode';
+import { gameSeed } from '../src/record';
+
+const SCENARIO = 'sk-s7';
+const GAMMA = 0.99;
+
+/** Always the first legal action, with a flat distribution (logp = -log N) and a recognisable value. */
+const first: EpisodePolicy = (f) => ({ chosen: 0, logp: -Math.log(f.candidates.length), value: 0.25 });
+
+const spec = (over: Partial<EpisodeSpec> = {}): EpisodeSpec => ({
+  scenarioId: SCENARIO,
+  balance: [],
+  side: 'am' as SideId,
+  opponentSpec: 'pass',
+  seed: 'ppo-u3-a',
+  mirror: false,
+  los: 'grid',
+  policy: first,
+  gamma: GAMMA,
+  ...over,
+});
+
+/** The victoryFrac semantics written out again (spec PPO-002): mean over the side's observations, nested ones included, of min(1, current / required) of the first metric. */
+function expectedPotential(state: GameState, engine: ReturnType<typeof newGame>['engine'], side: SideId): number {
+  const ratios: number[] = [];
+  const walk = (o: ReturnType<typeof observeVictory>[number]): void => {
+    if (o.side === side && o.metrics[0]) {
+      const m = o.metrics[0];
+      ratios.push(m.required === null ? 0 : m.required <= 0 ? 1 : Math.min(1, Math.max(0, m.current / m.required)));
+    }
+    o.children.forEach(walk);
+  };
+  observeVictory(engine.env(state)).forEach(walk);
+  return ratios.length > 0 ? ratios.reduce((s, x) => s + x, 0) / ratios.length : 0;
+}
+
+/** Plays `side` with the first legal action and the other side with `pass`, recording the full state at each decision of `side`. Independent of runEpisode. */
+async function scriptedReplay(seed: string, side: SideId, mirror = false) {
+  const game = newGame(scenarioById(SCENARIO)!, gameSeed({ seed, mirror }), { los: 'grid' });
+  const { engine } = game;
+  const pass = await passBot.start({} as never);
+  let state = game.state;
+  const learnerStates: GameState[] = [];
+  const all: GameState[] = [state];
+  let steps = 0;
+  while (!state.result && steps < 6000) {
+    const owner = engine.currentDecision(state)!.owner;
+    if (owner === side) {
+      learnerStates.push(state);
+      state = engine.submit(state, engine.legalActions(state, side)[0]!).state;
+    } else {
+      const a = await decide(engine, state, owner, pass, { rand: () => 0.5 });
+      state = engine.submit(state, a!).state;
+    }
+    all.push(state);
+    steps++;
+  }
+  return { engine, learnerStates, all, final: state, steps };
+}
+
+/** A game of Heuristic 2 against itself (a few hundred actions): a scripted sequence of moves that changes the potential. Returns every state, the start included. */
+async function heuristicGame(seed: string) {
+  const scenario = scenarioById(SCENARIO)!;
+  const game = newGame(scenario, seed, { los: 'grid' });
+  const { engine } = game;
+  const bot = resolveBot('heuristic2');
+  const sessions = new Map<SideId, Awaited<ReturnType<typeof bot.start>>>();
+  for (const s of game.state.sides) sessions.set(s, await bot.start({ scenario, side: s, engine, seed }));
+  const rand = rngFor(seed, 'am', 'heuristic2');
+  let state = game.state;
+  const all: GameState[] = [state];
+  while (!state.result && all.length < 6000) {
+    const owner = engine.currentDecision(state)!.owner;
+    state = engine.submit(state, (await decide(engine, state, owner, sessions.get(owner)!, { rand }))!).state;
+    all.push(state);
+  }
+  return { engine, all };
+}
+
+describe('[PPO-002] the shaping potential', () => {
+  it('equals the victoryFrac semantics on the full state, at the start and after a scripted sequence of moves that changes it', async () => {
+    const { engine, all } = await heuristicGame('ppo-u3-h');
+    const live = all.filter((s) => !s.result);
+    const values = live.map((s) => phi(engine, s, 'am'));
+    values.forEach((v, i) => expect(v).toBeCloseTo(expectedPotential(live[i]!, engine, 'am'), 12));
+    expect(new Set(values).size).toBeGreaterThan(3);
+    expect(values.every((v) => v >= 0 && v <= 1)).toBe(true);
+  });
+
+  it('is the victoryFrac context feature of schema 2, computed on the full state', async () => {
+    const { engine, all } = await heuristicGame('ppo-u3-h');
+    for (const s of [all[0]!, all[Math.floor(all.length / 2)]!, all[all.length - 2]!]) {
+      const ctx = contextFeaturesV2(s, 'am', engine);
+      expect(phi(engine, s, 'am')).toBeCloseTo(ctx[ctx.length - 1]!, 12);
+    }
+  });
+
+  it('reads the observations of the side asked for', async () => {
+    const { engine, all } = await scriptedReplay('ppo-u3-a', 'am');
+    for (const s of all.slice(0, 5)) expect(phi(engine, s, 'ge')).toBeCloseTo(expectedPotential(s, engine, 'ge'), 12);
+  });
+
+  it('is 0 on a terminal state', async () => {
+    const { engine, final } = await scriptedReplay('ppo-u3-a', 'am');
+    expect(final.result).toBeTruthy();
+    expect(phi(engine, final, 'am')).toBe(0);
+    expect(phi(engine, final, 'ge')).toBe(0);
+  });
+});
+
+describe('[PPO-002] the terminal reward and the shaped term', () => {
+  it('maps a win of the learner to +1, a loss to -1, a draw to 0 and a capped game to -1', () => {
+    expect(outcomeOf({ winner: 'am', reason: 'x' }, 'am', false)).toBe('win');
+    expect(outcomeOf({ winner: 'ge', reason: 'x' }, 'am', false)).toBe('loss');
+    expect(outcomeOf({ winner: null, reason: 'x' }, 'am', false)).toBe('draw');
+    expect(outcomeOf(null, 'am', true)).toBe('capped');
+    expect(terminalReward('win')).toBe(1);
+    expect(terminalReward('loss')).toBe(-1);
+    expect(terminalReward('draw')).toBe(0);
+    expect(terminalReward('capped')).toBe(-1);
+  });
+
+  it('shaped reward is gamma * phi(next) - phi(this)', () => {
+    expect(shapedReward(0.9, 0.5, 0.2)).toBeCloseTo(0.9 * 0.5 - 0.2, 12);
+    expect(shapedReward(1, 0, 0.3)).toBeCloseTo(-0.3, 12);
+  });
+});
+
+describe('[PPO-002] the episode', () => {
+  it('rewards every transition gamma * phi(next learner decision) - phi(this), the last next being 0, plus the terminal on the last', async () => {
+    const ep = await runEpisode(spec());
+    const ref = await scriptedReplay('ppo-u3-a', 'am');
+    expect(ep.transitions.length).toBe(ref.learnerStates.length);
+    expect(ep.transitions.length).toBeGreaterThan(5);
+    const phis = ref.learnerStates.map((s) => phi(ref.engine, s, 'am'));
+    const terminal = terminalReward(outcomeOf(ref.final.result, 'am', !ref.final.result));
+    ep.transitions.forEach((t, i) => {
+      const next = i + 1 < phis.length ? phis[i + 1]! : 0;
+      const expected = GAMMA * next - phis[i]! + (i === phis.length - 1 ? terminal : 0);
+      expect(t.reward).toBeCloseTo(expected, 12);
+      expect(t.phi).toBeCloseTo(phis[i]!, 12);
+    });
+    expect(ep.result).toBe(ref.final.result!.winner === 'am' ? 'win' : ref.final.result!.winner === null ? 'draw' : 'loss');
+  });
+
+  it('telescopes: with gamma 1 and the terminal term removed the rewards sum to minus the potential of the first learner decision', async () => {
+    const ep = await runEpisode(spec({ gamma: 1 }));
+    const last = ep.transitions[ep.transitions.length - 1]!;
+    const total = ep.transitions.reduce((s, t) => s + t.reward, 0) - terminalReward(ep.result);
+    expect(total).toBeCloseTo(-ep.transitions[0]!.phi, 12);
+    expect(last.reward).toBeDefined();
+  });
+
+  it('plays the defender too: the first learner decision is the first the engine asks of that side', async () => {
+    const ep = await runEpisode(spec({ side: 'ge' as SideId, opponentSpec: 'pass' }));
+    const ref = await scriptedReplay('ppo-u3-a', 'ge');
+    expect(ep.transitions.length).toBe(ref.learnerStates.length);
+    expect(ep.transitions[0]!.phi).toBeCloseTo(phi(ref.engine, ref.learnerStates[0]!, 'ge'), 12);
+  });
+
+  it('observes the learner through its redacted view with the schema 2 features, over the legal actions in engine order', async () => {
+    const seen: { context: number[]; candidates: { typeIndex: number; numeric: number[] }[] }[] = [];
+    const ep = await runEpisode(spec({ policy: (f) => (seen.push(f), first(f)) }));
+    const ref = await scriptedReplay('ppo-u3-a', 'am');
+    const nonForced = ref.learnerStates.filter((s) => ref.engine.legalActions(s, 'am').length > 1);
+    expect(seen.length).toBe(nonForced.length);
+    for (const [i, s] of nonForced.slice(0, 6).entries()) {
+      const view = redactState(ref.engine, s, 'am');
+      const legal = ref.engine.legalActions(s, 'am');
+      expect(seen[i]!.context).toEqual(contextFeaturesV2(view, 'am', ref.engine));
+      expect(seen[i]!.candidates).toEqual(legal.map((a) => candidateFeaturesV2(view, a, 'am', ref.engine)));
+    }
+    // the transition carries the same arrays
+    const firstFree = ep.transitions.find((t) => !t.forced)!;
+    expect(firstFree.context).toEqual(seen[0]!.context);
+    expect(firstFree.typeIndices).toEqual(seen[0]!.candidates.map((c) => c.typeIndex));
+    expect(firstFree.numerics).toEqual(seen[0]!.candidates.map((c) => c.numeric));
+    expect(firstFree.chosen).toBe(0);
+    expect(firstFree.value).toBe(0.25);
+    expect(firstFree.logp).toBeCloseTo(-Math.log(firstFree.typeIndices.length), 12);
+  });
+
+  it('plays forced decisions (one legal action): flagged, rewarded, chosen 0, and the policy is never asked to choose on them', async () => {
+    const asked: number[] = [];
+    const ep = await runEpisode(spec({ policy: (f) => (asked.push(f.candidates.length), first(f)) }));
+    const forced = ep.transitions.filter((t) => t.forced);
+    expect(forced.length).toBeGreaterThan(0);
+    for (const t of forced) {
+      expect(t.typeIndices.length).toBe(1);
+      expect(t.chosen).toBe(0);
+      expect(t.logp).toBe(0);
+      expect(Number.isFinite(t.reward)).toBe(true);
+    }
+    expect(asked.every((n) => n > 1)).toBe(true);
+    expect(asked.length).toBe(ep.transitions.length - forced.length);
+    expect(ep.counts.forced).toBe(forced.length);
+    expect(ep.counts.decisions).toBe(ep.transitions.length);
+  });
+
+  it('takes the value of a forced decision from the optional forcedValue callback (default 0)', async () => {
+    const without = await runEpisode(spec());
+    expect(without.transitions.filter((t) => t.forced).every((t) => t.value === 0)).toBe(true);
+    const withValue = await runEpisode(spec({ forcedValue: () => 0.75 }));
+    expect(withValue.transitions.filter((t) => t.forced).every((t) => t.value === 0.75)).toBe(true);
+    expect(withValue.transitions.filter((t) => !t.forced).every((t) => t.value === 0.25)).toBe(true);
+  });
+
+  it('fails the game, with the seed in the message, when the policy returns an index out of range', async () => {
+    for (const chosen of [-1, 99999, 1.5, Number.NaN]) {
+      await expect(runEpisode(spec({ seed: 'ppo-u3-bad', policy: (f) => ({ ...first(f), chosen: chosen === 99999 ? f.candidates.length : chosen }) }))).rejects.toThrow(/ppo-u3-bad/);
+    }
+  });
+
+  it('fails the game, with the seed in the message, when the policy throws or returns a non-finite log-probability or value', async () => {
+    await expect(
+      runEpisode(spec({ seed: 'ppo-u3-throw', policy: () => { throw new Error('boom'); } })),
+    ).rejects.toThrow(/ppo-u3-throw.*boom/s);
+    await expect(runEpisode(spec({ seed: 'ppo-u3-nan', policy: (f) => ({ ...first(f), logp: Number.NaN }) }))).rejects.toThrow(/ppo-u3-nan/);
+    await expect(runEpisode(spec({ seed: 'ppo-u3-inf', policy: (f) => ({ ...first(f), value: Number.POSITIVE_INFINITY }) }))).rejects.toThrow(/ppo-u3-inf/);
+  });
+
+  it('stops a game at the step limit as capped: terminal -1 on the last transition and next potential 0', async () => {
+    const ep = await runEpisode(spec({ maxSteps: 12 }));
+    expect(ep.result).toBe('capped');
+    expect(ep.steps).toBe(12);
+    const last = ep.transitions[ep.transitions.length - 1]!;
+    expect(last.reward).toBeCloseTo(0 - last.phi - 1, 12);
+    expect(ep.counts.capped).toBe(1);
+  });
+
+  it('is deterministic: the same seed, policy and opponent give identical transitions, and the mirror seed plays another game', async () => {
+    const random = (m: boolean): Promise<Awaited<ReturnType<typeof runEpisode>>> => runEpisode(spec({ opponentSpec: 'random', seed: 'ppo-u3-det', mirror: m, maxSteps: 400 }));
+    const a = await random(false);
+    const b = await random(false);
+    expect(b.transitions).toEqual(a.transitions);
+    expect(b.result).toBe(a.result);
+    const m = await random(true);
+    const strip = (ts: Transition[]): unknown => ts.map((t) => [t.context, t.chosen, t.reward]);
+    expect(strip(m.transitions)).not.toEqual(strip(a.transitions));
+  });
+
+  it('refuses an unknown scenario, a side that is not in the scenario and an opponent that does not support the side', async () => {
+    await expect(runEpisode(spec({ scenarioId: 'nope' }))).rejects.toThrow(/unknown scenario/);
+    await expect(runEpisode(spec({ side: 'zz' as SideId }))).rejects.toThrow(/side zz/);
+    const picky = { ...passBot, supports: () => false };
+    await expect(runEpisode(spec({ resolveBot: async () => picky }))).rejects.toThrow(/does not support side/);
+  });
+});
