@@ -26,8 +26,8 @@
 
 - [x] 5.1 Write failing tests (`PPO-005`): resume gives the same model hashes (tiny synthetic scenario fixture), seed families fenced both ways, frozen config hash and unknown keys refused
 - [x] 5.2 Implement the loop driver (rollout command, trainer, export, metrics, resume, MLflow logging, provenance of the run directory) and the families `r6sel-`, `r6acc-`
-- [ ] 5.3 Write failing tests (`PPO-006`): pilot verdict arithmetic (projection above 8 h fails and names it; the importance check and the determinism check are verdict inputs; the pilot models refused by the selection)
-- [ ] 5.4 Implement `arena ppo-pilot` (or a pilot mode of the driver) and the verdict record
+- [x] 5.3 Write failing tests (`PPO-006`): pilot verdict arithmetic (projection above 8 h fails and names it; the importance check and the determinism check are verdict inputs; the pilot models refused by the selection)
+- [x] 5.4 Implement `arena ppo-pilot` (or a pilot mode of the driver) and the verdict record
 - [ ] 5.5 Write failing tests (`PPO-007`): the selection picks the highest win rate (ties later), the arm and checkpoint are named before acceptance, acceptance refuses without it or on a hash mismatch, a second acceptance refused unless `insufficient`, the verdict has the thresholds (lower bound 0.47 fails PA1), the cluster bootstrap on synthetic games
 - [ ] 5.6 Implement the selection evaluation and `arena validate --mode ppo` (reuse the `validate` plan/run/verdict machinery and the recorded play path)
 
