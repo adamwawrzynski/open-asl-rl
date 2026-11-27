@@ -1,6 +1,6 @@
 import { HELD_OUT_SCENARIOS, type EvalConfig } from '../tune/config';
 import { LONG_SCENARIOS, expandGauntlet, type GauntletTask, type OpponentRole } from '../gauntlet';
-import { R4_PREFIX_OWNERS, R5B_PREFIX_OWNERS, R5_PREFIX_OWNERS } from '../seedPrefixes';
+import { R4_PREFIX_OWNERS, R5B_PREFIX_OWNERS, R5_PREFIX_OWNERS, R6_PREFIX_OWNERS } from '../seedPrefixes';
 import { RATED_SCENARIOS } from './scenarios';
 
 /**
@@ -88,7 +88,7 @@ export function strongAttackerOf(config: Pick<EvalConfig, 'opponents'>): string 
 }
 
 /** Seed prefixes of other phases and baselines: a validation seed must not start like any of them. */
-const RESERVED_PREFIXES = ['tune', 'cal', 'gate', 'scal', 'sval', 'arena', 'fixv', ...Object.keys(R4_PREFIX_OWNERS), ...Object.keys(R5_PREFIX_OWNERS), ...Object.keys(R5B_PREFIX_OWNERS)];
+const RESERVED_PREFIXES = ['tune', 'cal', 'gate', 'scal', 'sval', 'arena', 'fixv', ...Object.keys(R4_PREFIX_OWNERS), ...Object.keys(R5_PREFIX_OWNERS), ...Object.keys(R5B_PREFIX_OWNERS), ...Object.keys(R6_PREFIX_OWNERS)];
 
 /** Refuses a seed prefix that is empty or could collide with the seeds of the campaign (`tune-g*`), calibration (`cal*`), search gate (`gate*`, `scal*`, `sval*`), baselines (`arena-*`, `d<digits>*`), the play-fixes validation (`fixv*`, which only `--mode fixes` uses, through its own check) and the learned-value experiment (`r4trn*`, `r4sel*`, `r4acc*`, VEX-001: `r4trn` is `arena run`'s, the other two belong to `--mode value`, which has its own check) and the imitation experiment (`r5trn*`, `r5acc*`, IME-001: `r5trn` is `arena run`'s and the data play's, `r5acc` belongs to `--mode imitation`; `r5cost*`, and R5b's `r5bacc*`, IMF-005, which also belongs to `--mode imitation`). */
 export function assertSeedPrefix(prefix: string): void {

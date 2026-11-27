@@ -10,10 +10,16 @@
  * `r5acc*` or `r5bacc*` according to the acceptance prefix its experiment configuration names (`acceptSeedPrefix`, default `r5acc`, so the R5 configuration
  * works unchanged) and refuses the other one; every other command refuses `r5bacc*` (`assertPrefixOwnedBy`) and the acceptance refuses `r5trn`, `r5cost`,
  * the R4 families and every prefix owned by another command (`assertImitationPrefix`).
+ *
+ * R6 (PPO-005) adds THREE families, all together: `r6trn` (the rollouts and the training loop: `arena ppo-rollout`, `arena ppo-train`; the pilot seeds `r6trn-pilot-<k>-<i>` are
+ * plain `r6trn` seeds), `r6sel` (the selection evaluation: `arena ppo-select`) and `r6acc` (the acceptance: `arena validate --mode ppo`, command `validate-ppo`). They are disjoint from every
+ * earlier prefix and none starts with another. Unlike `r4trn` and `r5trn` the generic `arena run` is NOT an owner of `r6trn`: every command but the owners refuses `r6*`
+ * (`assertPrefixOwnedBy`, and the reserved list of the generic validation), and each PPO command takes its own family only (`assertPpoPrefix`). The commands `ppo-train`, `ppo-select` and
+ * `validate-ppo` do not exist yet: only their ownership entries do.
  */
 
 /** The commands that take a seed prefix of some kind. */
-export const PREFIX_COMMANDS = ['run', 'tune', 'tune-calibrate', 'validate-attacker', 'validate-fixes', 'validate-search', 'validate-value', 'search-calibrate', 'search-gate', 'imitation-play', 'imitation-cost', 'validate-imitation'] as const;
+export const PREFIX_COMMANDS = ['run', 'tune', 'tune-calibrate', 'validate-attacker', 'validate-fixes', 'validate-search', 'validate-value', 'search-calibrate', 'search-gate', 'imitation-play', 'imitation-cost', 'validate-imitation', 'ppo-rollout', 'ppo-train', 'ppo-select', 'validate-ppo'] as const;
 export type PrefixCommand = (typeof PREFIX_COMMANDS)[number];
 
 const LABELS: Readonly<Record<PrefixCommand, string>> = {
@@ -29,6 +35,10 @@ const LABELS: Readonly<Record<PrefixCommand, string>> = {
   'imitation-play': 'arena imitation-play',
   'imitation-cost': 'arena imitation-cost',
   'validate-imitation': 'arena validate --mode imitation',
+  'ppo-rollout': 'arena ppo-rollout',
+  'ppo-train': 'arena ppo-train',
+  'ppo-select': 'arena ppo-select',
+  'validate-ppo': 'arena validate --mode ppo',
 };
 
 /**
@@ -51,6 +61,15 @@ export const R5_PREFIX_OWNERS: Readonly<Record<string, readonly PrefixCommand[]>
  */
 export const R5B_PREFIX_OWNERS: Readonly<Record<string, readonly PrefixCommand[]>> = Object.freeze({ r5bacc: ['validate-imitation'] });
 
+/**
+ * The R6 (PPO) families (PPO-005): `r6trn` (rollouts and the training loop) is played by `arena ppo-rollout` and the training driver `arena ppo-train`, `r6sel` (the selection evaluation) only by
+ * `arena ppo-select`, `r6acc` (the acceptance) only by `arena validate --mode ppo`. The generic `arena run` owns none of them.
+ */
+export const R6_PREFIX_OWNERS: Readonly<Record<string, readonly PrefixCommand[]>> = Object.freeze({ r6trn: ['ppo-rollout', 'ppo-train'], r6sel: ['ppo-select'], r6acc: ['validate-ppo'] });
+
+/** The one seed family each PPO command takes (PPO-003, PPO-005). */
+export const PPO_COMMAND_PREFIX: Readonly<Record<'ppo-rollout' | 'ppo-train' | 'ppo-select' | 'validate-ppo', string>> = Object.freeze({ 'ppo-rollout': 'r6trn', 'ppo-train': 'r6trn', 'ppo-select': 'r6sel', 'validate-ppo': 'r6acc' });
+
 /** The seed families `arena validate --mode imitation` may be configured to take (`acceptSeedPrefix` of the experiment configuration): R5's `r5acc` (the default) and R5b's `r5bacc`. */
 export const IMITATION_ACCEPT_PREFIXES = ['r5acc', 'r5bacc'] as const;
 export type ImitationAcceptPrefix = (typeof IMITATION_ACCEPT_PREFIXES)[number];
@@ -60,7 +79,7 @@ const DEFAULT_ACCEPT_PREFIX: ImitationAcceptPrefix = 'r5acc';
 export const IMITATION_COMMAND_PREFIX: Readonly<Record<'imitation-play' | 'imitation-cost' | 'validate-imitation', string>> = Object.freeze({ 'imitation-play': 'r5trn', 'imitation-cost': 'r5cost', 'validate-imitation': 'r5acc' });
 
 /**
- * Refuses an R4, R5 or R5b seed prefix (one that starts with `r4trn`, `r4sel`, `r4acc`, `r5trn`, `r5cost`, `r5acc` or `r5bacc`) for every command but
+ * Refuses an R4, R5, R5b or R6 seed prefix (one that starts with `r4trn`, `r4sel`, `r4acc`, `r5trn`, `r5cost`, `r5acc`, `r5bacc`, `r6trn`, `r6sel` or `r6acc`) for every command but
  * its owner(s), and accepts everything else: the prefixes of the other phases are checked by the guards of their own commands.
  */
 export function assertPrefixOwnedBy(prefix: string, command: PrefixCommand): void {
@@ -72,6 +91,20 @@ export function assertPrefixOwnedBy(prefix: string, command: PrefixCommand): voi
     if (!prefix.startsWith(r5) || owners.includes(command)) continue;
     throw new Error(`seed prefix "${prefix}" is reserved (${r5}*): it belongs to ${owners.map((o) => LABELS[o]).join(' and ')}, not to ${LABELS[command]} (IME-001)`);
   }
+  for (const [r6, owners] of Object.entries(R6_PREFIX_OWNERS)) {
+    if (!prefix.startsWith(r6) || owners.includes(command)) continue;
+    throw new Error(`seed prefix "${prefix}" is reserved (${r6}*): it belongs to ${owners.map((o) => LABELS[o]).join(' and ')}, not to ${LABELS[command]} (PPO-005)`);
+  }
+}
+
+/**
+ * The guard of a PPO command (PPO-003, PPO-005): it takes its own family only (`ppo-rollout` and `ppo-train` `r6trn*`, `ppo-select` `r6sel*`, `validate-ppo` `r6acc*`); every other prefix is
+ * refused, the other R6 families and every earlier prefix included.
+ */
+export function assertPpoPrefix(prefix: string, command: keyof typeof PPO_COMMAND_PREFIX): void {
+  const own = PPO_COMMAND_PREFIX[command];
+  if (prefix.startsWith(own)) return;
+  throw new Error(`seed prefix "${prefix}" is not ${LABELS[command]}'s: it takes ${own}* only; the prefixes of the other commands (r6sel*, r6acc*, r5*, r4*, ...) are refused (PPO-003, PPO-005)`);
 }
 
 /**
