@@ -113,7 +113,22 @@ export function fakeDeps(calls: Calls, fo: FakeOptions = {}): PpoTrainDeps {
       writeFileSync(call.outState, `state ${String(call.iteration)} ${sha256(model)}\n`);
     }
     if (fail !== undefined) throw new TrainerError(fail.message, fail.exitCode);
-    const metrics = { schema: 1, iteration: call.iteration, modelSha256Out: sha256(`${model}\n`), decisions: 100 + call.iteration, winRate: 0.5, policyLoss: 0.1 * call.iteration, approxKl: { mean: 0.001, max: 0.002 } };
+    const metrics = {
+      schema: 1,
+      iteration: call.iteration,
+      modelSha256Out: sha256(`${model}\n`),
+      decisions: 100 + call.iteration,
+      nonForcedDecisions: 70,
+      episodes: 4,
+      meanEpisodeReturn: 0.1 * call.iteration,
+      winRate: 0.5,
+      explainedVariance: 0.2,
+      ratioCheck: { meanAbsLogRatio: 1e-7, maxAbsLogRatio: 2e-6, tolerance: 1e-3 },
+      policyLoss: 0.1 * call.iteration,
+      entropy: 1.2,
+      approxKl: { mean: 0.001, max: 0.002 },
+      clipFraction: 0.05,
+    };
     writeFileSync(call.metricsOut, `${JSON.stringify(metrics)}\n`);
   };
   const evaluate = async (o: { run: string; iteration: number }): Promise<SelectionResult> => {

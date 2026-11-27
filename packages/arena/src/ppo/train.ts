@@ -100,6 +100,28 @@ export function subprocessTrainer(pythonCmd: string, cwd: string, env: Record<st
 /** Where the output of the trainer of every call is appended: `<run>/logs/trainer.log`. */
 export const defaultTrainerLog = (outDir: string): string => join(outDir, 'logs', 'trainer.log');
 
+/**
+ * The rollout of iteration `iteration` of a run: the one place that says which model, seeds, opponent and size an iteration is played with, shared by the loop and by the pilot's re-run of iteration 1 on one
+ * worker (PPO-006 check 3), so the two cannot drift apart. A pilot plays on the seeds `<train prefix>-pilot-<k>-<i>`.
+ */
+export function iterationRolloutOptions(config: PpoConfig, o: { pilot: boolean; iteration: number; modelPath: string; outDir: string; workers: number; engineCommit: string }): RolloutOptions {
+  return {
+    modelPath: o.modelPath,
+    scenarioId: config.scenarioId,
+    side: config.side,
+    opponent: config.opponent,
+    seedPrefix: o.pilot ? `${config.seedPrefixes.train}-pilot` : config.seedPrefixes.train,
+    games: config.gamesPerIteration,
+    mirror: true,
+    outDir: o.outDir,
+    iteration: o.iteration,
+    gamma: config.hyper.gamma,
+    workers: o.workers,
+    maxSteps: DEFAULT_MAX_STEPS,
+    engineCommit: o.engineCommit,
+  };
+}
+
 export interface PpoTrainOptions {
   /** `experiments/r6-ppo-<cell>.json`. */
   configPath: string;
@@ -110,8 +132,10 @@ export interface PpoTrainOptions {
   pilot?: boolean;
   /** Overrides `workers` of the configuration (it does not change a byte of the models, so it is not part of the hash). */
   workers?: number;
-  /** Log to MLflow (also when the configuration says `mlflow: true`). */
+  /** Log to MLflow: `true` logs (also when the configuration says `mlflow: false`), `false` does not (also when it says `true`: the pilot), absent follows the configuration. */
   mlflow?: boolean;
+  /** Keep `rollouts/iter-<k>` whatever the configuration says (the pilot's check 3 needs the rollout of iteration 1); absent follows `keepRollouts` of the configuration. Not part of the configuration hash. */
+  keepRollouts?: boolean;
   /** The trainer command; default `uv run --no-sync python`, run in `<repo>/python`. */
   pythonCmd?: string;
   pythonCwd?: string;
@@ -350,7 +374,7 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
   // ---- MLflow, live: the run is created when the first iteration starts (its id goes into run.json at once, so a resume continues it), every metrics line and every selection result is sent as it is
   // written, the artifacts and the end of the run last. One failure switches MLflow off for the rest of the invocation (the loop is never slowed by a server that is down) and the data is kept in
   // mlflow-pending.json; nothing here ever throws.
-  const mlflowOn = opts.mlflow === true || config.mlflow;
+  const mlflowOn = opts.mlflow ?? config.mlflow;
   const client = mlflowOn ? (deps.mlflowClient === undefined ? new MlflowClient(DEFAULT_MLFLOW_URI) : deps.mlflowClient) : null;
   const redact = deps.redact ?? (<T>(v: T): T => v);
   let mlflowRunId: string | undefined = client === null ? undefined : run.mlflowRunId;
@@ -487,21 +511,7 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
       mkdirSync(work, { recursive: true });
 
       const r0 = now();
-      await rollout({
-        modelPath: modelPath(k - 1),
-        scenarioId: config.scenarioId,
-        side: config.side,
-        opponent: config.opponent,
-        seedPrefix: pilot ? `${config.seedPrefixes.train}-pilot` : config.seedPrefixes.train,
-        games: config.gamesPerIteration,
-        mirror: true,
-        outDir: rolloutDir,
-        iteration: k,
-        gamma: config.hyper.gamma,
-        workers,
-        maxSteps: DEFAULT_MAX_STEPS,
-        engineCommit: engineGit.commit!,
-      });
+      await rollout(iterationRolloutOptions(config, { pilot, iteration: k, modelPath: modelPath(k - 1), outDir: rolloutDir, workers, engineCommit: engineGit.commit! }));
       const r1 = now();
       await train({ kind: 'update', iteration: k, rollout: rolloutDir, stateIn: statePath(k - 1), config: hyperPath, outModel: modelPath(k), outState: statePath(k), metricsOut });
       const r2 = now();
@@ -518,7 +528,7 @@ export async function runPpoTrain(opts: PpoTrainOptions, deps: PpoTrainDeps = {}
         throw new Error(`the trainer's metrics say the model of iteration ${k} has sha256 ${String(trainerMetrics['modelSha256Out'])}, the file has ${modelSha256}`);
       }
       const stateSha256 = fileSha(statePath(k));
-      if (!config.keepRollouts) rmSync(rolloutDir, { recursive: true, force: true });
+      if (!(opts.keepRollouts ?? config.keepRollouts)) rmSync(rolloutDir, { recursive: true, force: true });
       rmSync(metricsOut, { force: true });
       try {
         rmdirSync(work);

@@ -21,6 +21,7 @@ import { BUDGETS, CALIBRATION_SCENARIOS } from './search/calibration';
 import { MIN_TIMEOUT_MS, fullRunDeviations, runSearchCalibration } from './search/calibrateRun';
 import { assertImitationPrefix, assertPrefixOwnedBy } from './seedPrefixes';
 import { RolloutRefusal, runRollout } from './ppo/rollout';
+import { runPilot } from './ppo/pilot';
 import { PpoTrainFailure, PpoTrainRefusal, runPpoTrain, type PpoTrainDeps } from './ppo/train';
 import { loadImitationConfig, type ImitationConfig } from './imitation/config';
 import { ImitationPlayRefusal, checkImitationEngine, checkImitationOutDir, runImitationPlay } from './imitation/dataplay';
@@ -607,6 +608,20 @@ Commands:
       refused), an engine that is not the pinned commit or is dirty, an initial model whose sha256 differs from the file, a non-empty --out without --resume, a --resume whose configuration hash or pilot flag differs from
       run.json or whose chain of models is broken. A trainer failure (exit code 2: its refusal; any other: 1) or a failed episode fails the run: status failed, the message kept in run.json, the half-finished iteration
       redone on --resume.
+
+  arena ppo-pilot --config <experiments/r6-ppo-<cell>.json> --out <dir> [--workers <n>] [--mlflow] [--python-cmd "<cmd>"]
+      R6 (PPO-006), the pilot of a cell and its verdict: the same driver as ppo-train in pilot mode (3 iterations of the configured size on the seeds r6trn-pilot-<k>-<i>, no in-loop selection, run.json says pilot:
+      true, MLflow off unless --mlflow) with the rollouts of the pilot kept (keepRollouts forced on for the pilot only; it is not part of the configuration hash), then the checks that must pass before the full run:
+      (1) every iteration finished with finite diagnostics; (2) the importance ratio check of PPO-004 held at epoch 0 of every iteration (ratioCheck.meanAbsLogRatio of the trainer's metrics, tolerance 0.001);
+      (3) the rollout of iteration 1 repeats byte-identically on ONE worker (it is run again with workers 1 into a temporary directory and compared, file by file with sha256 and the manifest, with the kept rollout
+      made with the configured workers); (4) projectedHours = (iterations * meanIterationMs + (iterations / selectEvery) * selectionMs) / 3.6e6 is at most 8 (the 8 hour limit), meanIterationMs being the mean
+      wall time of the pilot's iterations and selectionMs the measured wall time of ONE selection evaluation of the last pilot model (selectGames games, in <out>/selection-timing, a timing measurement that is never
+      a run and never offered to selection); the machine load (os.loadavg 1 minute) before the first iteration and after the last, and the workers, are recorded; the projection is for ONE arm; (5) reported without
+      threshold: the share of forced decisions, the mean decisions per episode, the mean candidates per decision, the learner's win/loss/draw/capped counts and the mean episode return per iteration, the trainer's
+      diagnostics of the last iteration (KL, clip fraction, entropy, explained variance). Writes pilot.json (the verdict and every number) and pilot.md (the table of the five checks) into --out. Exit code 0 when
+      checks 1 to 4 all pass; exit code 2 naming each failed check, its number and its threshold, when one fails (a failed trainer or rollout in the pilot is a failed check 1); exit code 2 before any game for a
+      refusal: a configuration that is not valid or frozen, a non-empty --out, or an --out that already holds pilot.json (the pilot is NOT repeated on the same configuration: a retry needs a new dated
+      configuration file, a ledger ruling that names the failed check, and a new --out). The pilot's models are not candidates: selection and acceptance refuse a run directory that is a pilot.
 
 Exit codes: 0 success, 1 runtime failure, 2 bad invocation.
 `;
@@ -2740,6 +2755,60 @@ async function cmdPpoTrain(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+/**
+ * `arena ppo-pilot` (PPO-006): the pilot of a cell and its verdict. Every refusal (configuration, directory, an existing pilot.json) is a usage error raised before any game; a failed check (the trainer
+ * failing in the pilot included) writes pilot.json and pilot.md and exits with code 2 naming the check and its threshold.
+ */
+async function cmdPpoPilot(argv: string[], io: CliIo): Promise<number> {
+  const v = parse(argv.slice(1), {
+    config: { type: 'string' },
+    out: { type: 'string' },
+    workers: { type: 'string' },
+    mlflow: { type: 'boolean' },
+    'python-cmd': { type: 'string' },
+  });
+  const configPath = resolve(required(v, 'config'));
+  const outDir = resolve(required(v, 'out'));
+  const workersText = optional(v, 'workers');
+  const workers = workersText === undefined ? undefined : positiveInt(v, 'workers', 1);
+  const pythonCmd = optional(v, 'python-cmd');
+  if (pythonCmd !== undefined && pythonCmd.trim().length === 0) throw new UsageError('--python-cmd must not be empty');
+  const env = io.env ?? process.env;
+  const envUri = env['MLFLOW_TRACKING_URI'];
+  const git = collectGit(REPO_ROOT);
+  const engineGit = io.hooks?.engine !== undefined ? { ...io.hooks.engine(), branch: null, diffHash: null, diff: null } : collectGit(ENGINE_DIR);
+  const home = env['HOME'];
+  try {
+    const result = await runPilot(
+      {
+        configPath,
+        outDir,
+        ...(workers !== undefined ? { workers } : {}),
+        ...(v['mlflow'] === true ? { mlflow: true } : {}),
+        ...(pythonCmd !== undefined ? { pythonCmd } : {}),
+        ...(io.env !== undefined ? { env: io.env } : {}),
+        commandLine: `pnpm arena ${argv.map(shellQuote).join(' ')}`,
+        argv: [...argv],
+        cwd: process.cwd(),
+        provenance: { git, engineGit, env: collectEnv() },
+      },
+      {
+        mlflowClient: new MlflowClient(envUri !== undefined && envUri !== '' ? envUri : DEFAULT_MLFLOW_URI),
+        redact: (value) => redactHome(value, home),
+        log: (m) => void io.stderr.write(`ppo-pilot: ${m}\n`),
+        ...(io.hooks?.ppo ?? {}),
+      },
+    );
+    io.stdout.write(`ppo-pilot: ${result.passed ? 'PASS' : 'FAIL'}; verdict ${result.pilotJson}, report ${result.pilotMd}\n`);
+    if (result.passed) return 0;
+    io.stderr.write(`error: ppo-pilot: the pilot failed, the full run is not started:\n${result.message}\nThe pilot is not repeated on this configuration: a retry needs a new dated configuration file, a ledger ruling that names the failed check, and a new --out.\n`);
+    return 2;
+  } catch (e) {
+    if (e instanceof PpoTrainRefusal) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
 const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> = {
   run: cmdRun,
   report: cmdReport,
@@ -2763,6 +2832,7 @@ const COMMANDS: Record<string, (argv: string[], io: CliIo) => Promise<number>> =
   'imitation-featcost': cmdImitationFeatcost,
   'ppo-rollout': cmdPpoRollout,
   'ppo-train': cmdPpoTrain,
+  'ppo-pilot': cmdPpoPilot,
   validate: cmdValidate,
 };
 
