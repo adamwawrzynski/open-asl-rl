@@ -19,8 +19,8 @@
 
 ## 4. Trainer (PPO-004; `python/asl_rl/train_ppo.py`)
 
-- [ ] 4.1 Write failing tests (`PPO-004`): GAE by hand, positive advantage raises the probability (padding stays 0), the clip stops the gradient, ratio equals 1 at epoch 0 and the abort on stale log-probabilities, non-finite abort leaves the model, determinism on CPU, the diagnostics are present
-- [ ] 4.2 Implement the shard reader, GAE, the PPO update, the diagnostics, the export of `model.json` plus the optimiser state
+- [x] 4.1 Write failing tests (`PPO-004`): GAE by hand, positive advantage raises the probability (padding stays 0), the clip stops the gradient, ratio equals 1 at epoch 0 and the abort on stale log-probabilities, non-finite abort leaves the model, determinism on CPU, the diagnostics are present
+- [x] 4.2 Implement the shard reader, GAE, the PPO update, the diagnostics, the export of `model.json` plus the optimiser state
 
 ## 5. Loop, configuration, selection, acceptance (PPO-005, PPO-006, PPO-007)
 
