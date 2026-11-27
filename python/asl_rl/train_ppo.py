@@ -11,7 +11,7 @@ normalisation of `network.normalisationFrom` with freshly seeded weights. The no
 
 One iteration: read and validate the rollout (`asl_rl.ppo_rollout`; its `modelSha256` must be the sha256 of the state's model file and its `gamma` the
 configuration's), GAE over whole episodes (`asl_rl.ppo_gae`), advantages normalised over the non-forced decisions, the importance-ratio check before any step
-(the mean absolute log-ratio between the stored behaviour log-probabilities and the model over ALL decisions must be at most 1e-3), then `epochs` passes over
+(the mean absolute log-ratio between the stored behaviour log-probabilities and the model over the NON-FORCED decisions must be at most 1e-3), then `epochs` passes over
 shuffled minibatches of ALL decisions: the policy terms (clipped surrogate, entropy bonus) are weighted means over the non-forced decisions of the minibatch, the
 value term the mean over all of them (forced decisions are valid states); gradient-norm clipping; Adam (its state is saved in the `.pt`). A non-finite loss,
 gradient norm or parameter aborts with `training diverged`.
@@ -31,6 +31,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -355,8 +356,28 @@ def _export(model: CandidateScorer, lists: dict[str, Any], provenance: dict[str,
         raise Refused(f"training diverged: {e}") from e
 
 
+def ppo_trainer_commit() -> str:
+    """The git commit of the trainer's checkout, `+dirty` when tracked files OF THE TRAINER PACKAGE (`asl_rl/`) differ from it (edits elsewhere in the
+    repository, e.g. docs or the submodule pointer, do not count), `unknown` without git. Recorded once at iteration 0 (see `init_state`)."""
+    here = str(Path(__file__).resolve().parent)
+    try:
+        head = subprocess.run(
+            ["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=20
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "-C", here, "status", "--porcelain", "--untracked-files=no", "--", here],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=20,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return head + ("+dirty" if dirty else "")
+
+
 def _provenance(
-    hc: HyperConfig, iteration: int, parent: str, engine: str, rollout: Rollout | None, extra: dict[str, Any]
+    hc: HyperConfig, iteration: int, parent: str, engine: str, rollout: Rollout | None, extra: dict[str, Any], trainer_commit: str
 ) -> dict[str, Any]:
     m = rollout.manifest if rollout is not None else {}
     seeds = m.get("seeds", []) if isinstance(m.get("seeds"), list) else []
@@ -368,7 +389,7 @@ def _provenance(
         "samples": int(m["counts"]["decisions"]) if rollout is not None else 0,
         "configHash": hc.hash(),
         "libraries": train_bc.libraries(),
-        "trainerCommit": train_bc.trainer_commit(),
+        "trainerCommit": trainer_commit,
         "engineCommit": engine,
         "trainer": TRAINER,
         "iteration": iteration,
@@ -418,9 +439,12 @@ def init_state(spec: str, hc: HyperConfig) -> tuple[TrainState, bytes]:
         assert not unexpected and (kind == "scratch" or all(name.startswith("value_head.") for name in missing))
         lists = {key: doc[key] for key in LISTS}
         engine = doc["provenance"].get("engineCommit")
-        prov = _provenance(hc, 0, _sha(raw), engine if isinstance(engine, str) else "unknown", None, {"init": kind})
+        # the trainer commit is recorded ONCE, here, and every later model of the run reuses it: a commit or an edit made during a run (of anything) then
+        # never changes the bytes of a model, so a resumed run stays byte-identical to an uninterrupted one
+        commit = ppo_trainer_commit()
+        prov = _provenance(hc, 0, _sha(raw), engine if isinstance(engine, str) else "unknown", None, {"init": kind}, commit)
         model_bytes = _export(model, lists, prov)
-        meta = {"iteration": 0, "modelSha256": _sha(model_bytes), "configHash": hc.hash(), "lists": lists}
+        meta = {"iteration": 0, "modelSha256": _sha(model_bytes), "configHash": hc.hash(), "lists": lists, "trainerCommit": commit}
         return TrainState(model, _optimizer(model, hc), meta), model_bytes
 
 
@@ -452,19 +476,27 @@ def load_state(path: str | Path, hc: HyperConfig) -> TrainState:
         raise Refused(f"cannot read the state {path}: {e}") from e
     if not isinstance(blob, dict) or blob.get("format") != STATE_FORMAT:
         raise Refused(f"{path} is not a state of {TRAINER} ({STATE_FORMAT})")
-    meta = blob["meta"]
-    if meta.get("configHash") != hc.hash():
+    meta = blob.get("meta")
+    if not isinstance(meta, dict):
+        raise Refused(f"the state {path} has no meta object")
+    for key in ("iteration", "modelSha256", "configHash", "lists", "trainerCommit"):
+        if key not in meta:
+            raise Refused(f"the state {path} has no meta.{key}")
+    if meta["configHash"] != hc.hash():
         raise Refused(
-            f"the state {path} was written with the configuration hash {meta.get('configHash')}, this configuration has hash {hc.hash()}"
+            f"the state {path} was written with the configuration hash {meta['configHash']}, this configuration has hash {hc.hash()}"
         )
-    net = blob["network"]
-    with torch.random.fork_rng(devices=[]):
-        model = CandidateScorer(
-            Config.from_dict(net["config"]), net["contextDim"], net["numericDim"], net["nTypes"], value_hidden=net["valueHidden"]
-        )
-    model.load_state_dict(blob["model"])
-    opt = _optimizer(model, hc)
-    opt.load_state_dict(blob["optimizer"])
+    try:
+        net = blob["network"]
+        with torch.random.fork_rng(devices=[]):
+            model = CandidateScorer(
+                Config.from_dict(net["config"]), net["contextDim"], net["numericDim"], net["nTypes"], value_hidden=net["valueHidden"]
+            )
+        model.load_state_dict(blob["model"])
+        opt = _optimizer(model, hc)
+        opt.load_state_dict(blob["optimizer"])
+    except (KeyError, TypeError, ValueError, RuntimeError) as e:  # ConfigError is a ValueError
+        raise Refused(f"the state {path} is malformed: {type(e).__name__}: {e}") from e
     return TrainState(model, opt, meta)
 
 
@@ -586,12 +618,14 @@ def update(state: TrainState, r: Rollout, tg: Targets, hc: HyperConfig, iteratio
 
 
 def ratio_check(model: CandidateScorer, r: Rollout, tg: Targets, chunk: int = 1024) -> tuple[float, float]:
-    """(mean, max) over ALL decisions of |log pi(chosen) - stored logp| under the model as it is before any step."""
+    """(mean, max) over the NON-FORCED decisions (the domain of the surrogate; a forced decision's log-ratio is 0 by construction and would only dilute the
+    mean) of |log pi(chosen) - stored logp| under the model as it is before any step."""
     model.eval()
+    free = np.flatnonzero(~r.forced)
     diffs = []
     with torch.no_grad():
-        for start in range(0, r.decisions, chunk):
-            b = gather(r, np.arange(start, min(start + chunk, r.decisions)), tg)
+        for start in range(0, len(free), chunk):
+            b = gather(r, free[start : start + chunk], tg)
             logits = model(b.context, b.types, b.numeric, b.mask)
             diffs.append((ppo_loss.chosen_log_prob(logits, b.mask, b.chosen).double() - b.old_logp.double()).abs())
     d = torch.cat(diffs)
@@ -646,7 +680,7 @@ def run_iteration(state: TrainState, rollout_dir: str | Path, hc: HyperConfig, i
         stats = update(state, r, tg, hc, iteration)
         parent = state.meta["modelSha256"]
         engine = m.get("engineCommit")
-        prov = _provenance(hc, iteration, parent, engine if isinstance(engine, str) else "unknown", r, {})
+        prov = _provenance(hc, iteration, parent, engine if isinstance(engine, str) else "unknown", r, {}, state.meta["trainerCommit"])
         model_bytes = _export(state.model, lists, prov)
     returns = [float(r.reward[r.episode == e].astype(np.float64).sum()) for e in np.unique(r.episode)]
     counts = m["counts"]
@@ -678,6 +712,7 @@ def _write_all(outputs: dict[Path, bytes]) -> None:
     """Writes every output under a temporary name, then renames them all; on a failure removes what it wrote (and the directories it created)."""
     temps: list[Path] = []
     made: list[Path] = []
+    renamed: list[Path] = []
     try:
         for path, data in outputs.items():
             missing = [p for p in [path.parent, *path.parent.parents] if not p.exists()]
@@ -689,8 +724,9 @@ def _write_all(outputs: dict[Path, bytes]) -> None:
             tmp.write_bytes(data)
         for tmp, path in zip(temps, outputs):
             os.replace(tmp, path)
+            renamed.append(path)
     except OSError as e:
-        for p in temps:
+        for p in [*temps, *renamed]:  # the outputs are refused as a whole: one renamed before the failure is removed too
             p.unlink(missing_ok=True)
         for p in reversed(made):
             with contextlib.suppress(OSError):

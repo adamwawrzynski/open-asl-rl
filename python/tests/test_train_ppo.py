@@ -620,3 +620,81 @@ def test_PPO004_hyperparameter_defaults_are_those_of_design_d5():
     assert (h.gamma, h.lam, h.epsilon, h.epochs, h.minibatch, h.lr) == (0.999, 0.95, 0.2, 4, 1024, 3e-4)
     assert (h.entropy_coef, h.value_coef, h.grad_clip, h.seed, h.threads, h.value_hidden) == (0.01, 0.5, 0.5, 0, 1, (32,))
     assert h.hash() == hashlib.sha256(json.dumps(h.to_dict(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------------- review follow-up (U5 minors 1-4)
+
+
+def test_PPO004_the_dirty_check_of_the_trainer_commit_is_scoped_to_the_trainer_package(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        out = "abc123\n" if "rev-parse" in cmd else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(train_ppo.subprocess, "run", fake_run)
+    assert train_ppo.ppo_trainer_commit() == "abc123"
+    status = [c for c in calls if "status" in c]
+    assert len(status) == 1 and status[0][-2:] == ["--", str(Path(train_ppo.__file__).resolve().parent)]
+
+
+def test_PPO004_the_trainer_commit_is_recorded_at_iteration_0_and_reused_so_a_resume_is_byte_identical(tmp_path, monkeypatch):
+    # the trainer commit seen by the process changes between the iterations (an unrelated commit, a dirty tree): the models must not change
+    monkeypatch.setattr(train_ppo, "ppo_trainer_commit", lambda: "a" * 40)
+    env = Env(tmp_path)
+    assert train_ppo.main(env.train_args(k=1, tag="r")) == 0
+    m1, s1, _ = env.outputs(k=1, tag="r")
+    rollout2 = env.root / "rollouts" / "iter-2"
+    write_rollout(rollout2, env.net(m1), m1.read_bytes(), env.lists, [[2, 3, 1, 4], [3, 3]], seed=12)
+    monkeypatch.setattr(train_ppo, "ppo_trainer_commit", lambda: "b" * 40 + "+dirty")
+    assert train_ppo.main(env.train_args(k=2, rollout=rollout2, state_in=s1, tag="r")) == 0
+    resumed = env.outputs(k=2, tag="r")[0].read_bytes()
+    monkeypatch.setattr(train_ppo, "ppo_trainer_commit", lambda: "c" * 40)
+    h = HyperConfig.from_dict(json.loads(env.config.read_text()))
+    res1 = train_ppo.run_iteration(train_ppo.load_state(env.state0, h), env.rollout1, h, 1)
+    res2 = train_ppo.run_iteration(res1.state, rollout2, h, 2)
+    assert sha256(res2.model_bytes) == sha256(resumed)
+    for b in (env.iter0.read_bytes(), m1.read_bytes(), resumed):
+        assert json.loads(b)["provenance"]["trainerCommit"] == "a" * 40
+
+
+def test_PPO004_the_ratio_check_is_over_the_non_forced_decisions_only(tmp_path, capsys):
+    e = Env(tmp_path, episodes=[[3, 1, 2, 1], [1, 4, 1, 2]])  # half of the decisions are forced
+    forced = np.fromfile(e.rollout1 / "forced.u8", dtype="u1") == 1
+    assert forced.mean() == 0.5
+    logp = np.fromfile(e.rollout1 / "logp.f32", dtype="<f4")
+    # +0.0015 on every non-forced decision: 0.0015 over them (caught), but only 0.00075 over all decisions (the forced zeros would dilute it)
+    rewrite(e.rollout1, "logp.f32", np.where(forced, logp, logp + np.float32(0.0015)).astype("<f4"))
+    _refused(e, e.train_args(), capsys, "mean absolute log-ratio")
+
+
+def test_PPO004_a_failed_rename_removes_the_outputs_already_renamed(env, capsys, monkeypatch):
+    real = os.replace
+    n = []
+
+    def flaky(src, dst):
+        n.append(dst)
+        if len(n) == 2:
+            raise OSError(28, "No space left on device")
+        real(src, dst)
+
+    monkeypatch.setattr(train_ppo.os, "replace", flaky)
+    _refused(env, env.train_args(), capsys, "cannot write the outputs")
+    assert len(n) == 2
+
+
+@pytest.mark.parametrize("breaks", ["no meta", "no network", "bad config", "no trainer commit"])
+def test_PPO004_a_malformed_state_is_refused_not_a_traceback(env, capsys, breaks):
+    blob = torch.load(env.state0, weights_only=True)
+    if breaks == "no meta":
+        del blob["meta"]
+    elif breaks == "no network":
+        del blob["network"]
+    elif breaks == "bad config":
+        blob["network"]["config"]["contextHidden"] = "x"
+    else:
+        del blob["meta"]["trainerCommit"]
+    bad = env.root / "bad.pt"
+    torch.save(blob, bad)
+    _refused(env, env.train_args(state_in=bad), capsys, "state")
