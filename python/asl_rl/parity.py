@@ -17,6 +17,11 @@ refused (`parity: refused: ...`, exit code 2) and nothing is written.
 
 logits file: `{"schema": 1, "count": N, "modelSha256", "decisionsSha256" (of the input files), "logits": [[one float32-exact logit per candidate]...]}`, written
 deterministically (same inputs, same bytes).
+
+A model with a value head (R6, PPO-001: the optional top-level `value` section `{"hidden": [...], "layers": [{"weights": [[...]], "bias": [...]}, ...]}`, a relu MLP
+over the output of the context encoder, nested rows `[out][in]`, validated as the loader of the fork does) also gets `"values": [one float32-exact value per decision]`
+after the logits (the value of a decision does not depend on its candidates, a decision without candidates still has one). A model without the section gets exactly
+the file it got before the value head existed (no `values` key).
 """
 
 from __future__ import annotations
@@ -121,6 +126,39 @@ class Network:
             )
         self.ctx_out = self.ctx_layers[-1][0].shape[0]
         self.emb_dim = dim
+        self.value_layers: list[tuple[np.ndarray, np.ndarray]] | None = self._value(doc["value"]) if "value" in doc else None
+
+    def _value(self, raw: Any) -> list[tuple[np.ndarray, np.ndarray]]:
+        """The value head of the model JSON (PPO-001), refused with the first difference as the loader of the fork does (`hidden` against `layers`, widths, float32)."""
+        if not isinstance(raw, dict):
+            raise ParityError(f"value must be an object {{hidden, layers}} (got {raw!r})")
+        hidden = raw.get("hidden")
+        if not isinstance(hidden, list) or not all(isinstance(h, int) and not isinstance(h, bool) and h >= 1 for h in hidden):
+            raise ParityError(f"value.hidden must be a list of positive integers (got {hidden!r})")
+        layers = raw.get("layers")
+        if not isinstance(layers, list) or not layers:
+            raise ParityError(f"value.layers must be a non-empty list of {{weights, bias}} (got {layers!r})")
+        if len(layers) != len(hidden) + 1:
+            raise ParityError(
+                f"value.layers has {len(layers)} layers, expected {len(hidden) + 1} (hidden has {len(hidden)} entries plus the output layer)"
+            )
+        out_layers: list[tuple[np.ndarray, np.ndarray]] = []
+        prev = self.ctx_out
+        for k, layer in enumerate(layers):
+            out = 1 if k == len(layers) - 1 else hidden[k]
+            if not isinstance(layer, dict):
+                raise ParityError(f"value.layers[{k}] must be an object {{weights, bias}}")
+            rows = layer.get("weights")
+            if not isinstance(rows, list):
+                raise ParityError(f"value.layers[{k}].weights must be a list of {out} rows")
+            if len(rows) != out:
+                raise ParityError(f"value.layers[{k}].weights has {len(rows)} rows, expected {out}")
+            w = np.array([_vector(row, prev, f"value.layers[{k}].weights[{j}]") for j, row in enumerate(rows)], dtype=np.float64).reshape(
+                out, prev
+            )
+            out_layers.append((w, _vector(layer.get("bias"), out, f"value.layers[{k}].bias")))
+            prev = out
+        return out_layers
 
     @staticmethod
     def _tensor(doc: dict[str, Any], name: str, shape: list[int]) -> np.ndarray:
@@ -143,26 +181,43 @@ class Network:
             for i, s in enumerate(specs)
         ]
 
-    def logits(self, context: np.ndarray, types: list[int], numeric: np.ndarray) -> list[float]:
-        """One logit per candidate: `head(concat(ctx, embedding[type], candidate encoding))`, ctx the same for every candidate."""
+    def forward(self, context: np.ndarray, types: list[int], numeric: np.ndarray) -> tuple[list[float], float | None]:
+        """(one logit per candidate, the value or None without a head). The context encoder runs once and feeds the scoring head and the value head."""
         c = normalise(context, *self.norm_ctx)
         for w, b in self.ctx_layers:
             c = np.maximum(c @ w.T + b, 0.0)
-        x = normalise(numeric, *self.norm_cand)
-        for w, b in self.cand_layers:
-            x = np.maximum(x @ w.T + b, 0.0)
-        h = np.concatenate([np.broadcast_to(c, (len(types), c.shape[0])), self.embedding[types], x], axis=1)
-        for i, (w, b) in enumerate(self.head_layers):
-            h = h @ w.T + b
-            if i < len(self.head_layers) - 1:
-                h = np.maximum(h, 0.0)
-        return [float(np.float32(v)) for v in h[:, 0]]
+        logits: list[float] = []
+        if types:
+            x = normalise(numeric, *self.norm_cand)
+            for w, b in self.cand_layers:
+                x = np.maximum(x @ w.T + b, 0.0)
+            h = np.concatenate([np.broadcast_to(c, (len(types), c.shape[0])), self.embedding[types], x], axis=1)
+            for i, (w, b) in enumerate(self.head_layers):
+                h = h @ w.T + b
+                if i < len(self.head_layers) - 1:
+                    h = np.maximum(h, 0.0)
+            logits = [float(np.float32(v)) for v in h[:, 0]]
+        value = None
+        if self.value_layers is not None:
+            v = c
+            for i, (w, b) in enumerate(self.value_layers):
+                v = v @ w.T + b
+                if i < len(self.value_layers) - 1:
+                    v = np.maximum(v, 0.0)
+            value = float(np.float32(v[0]))
+        return logits, value
+
+    def logits(self, context: np.ndarray, types: list[int], numeric: np.ndarray) -> list[float]:
+        """One logit per candidate: `head(concat(ctx, embedding[type], candidate encoding))`, ctx the same for every candidate."""
+        return self.forward(context, types, numeric)[0]
 
 
-def score_decisions(net: Network, doc: Any) -> list[list[float]]:
+def score(net: Network, doc: Any) -> tuple[list[list[float]], list[float] | None]:
+    """The logits of every decision and, for a model with a value head, the value of every decision (None without one)."""
     if not isinstance(doc, dict) or not isinstance(doc.get("decisions"), list):
         raise ParityError("the decisions file must be an object with a `decisions` list")
-    out = []
+    out: list[list[float]] = []
+    values: list[float] = []
     for d, dec in enumerate(doc["decisions"]):
         if not isinstance(dec, dict) or not isinstance(dec.get("candidates"), list):
             raise ParityError(f"decision {d}: must be an object with `context` and a `candidates` list")
@@ -178,22 +233,32 @@ def score_decisions(net: Network, doc: Any) -> list[list[float]]:
             types.append(t)
             rows.append(_vector(cand.get("numeric"), net.cand_dim, f"decision {d} candidate {i}: numeric"))
         numeric = np.array(rows, dtype=np.float64).reshape(len(rows), net.cand_dim)
-        out.append(net.logits(context, types, numeric) if types else [])
-    return out
+        logits, value = net.forward(context, types, numeric)
+        out.append(logits)
+        if value is not None:
+            values.append(value)
+    return out, (values if net.value_layers is not None else None)
+
+
+def score_decisions(net: Network, doc: Any) -> list[list[float]]:
+    """The logits only (the entry point of the generator before the value head existed)."""
+    return score(net, doc)[0]
 
 
 def generate(model_path: str | Path, decisions_path: str | Path, out_path: str | Path) -> int:
     """Writes the logits file; returns the number of decisions. Nothing is written when anything is refused."""
     model, model_bytes = _read_json(model_path, "model")
     decisions, decisions_bytes = _read_json(decisions_path, "decisions file")
-    logits = score_decisions(Network(model), decisions)
-    doc = {
+    logits, values = score(Network(model), decisions)
+    doc: dict[str, Any] = {
         "schema": 1,
         "count": len(logits),
         "modelSha256": hashlib.sha256(model_bytes).hexdigest(),
         "decisionsSha256": hashlib.sha256(decisions_bytes).hexdigest(),
         "logits": logits,
     }
+    if values is not None:
+        doc["values"] = values
     Path(out_path).write_text(json.dumps(doc, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
     return len(logits)
 

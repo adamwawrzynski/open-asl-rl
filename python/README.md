@@ -98,6 +98,28 @@ uv run python -m asl_rl.parity --model <fork>/.../imitation-parity-v2/model.json
 `tests/test_parity_schema2.py` finds the fork checkout through `ASL_FORK_DIR_R5B` (default: the sibling `open-asl` worktree `r5b-features`) and skips the committed-fixture
 tests without it.
 
+### Policy-value model (R6, PPO-001)
+
+`CandidateScorer(..., value_hidden=[h1, ...])` adds an optional value head, a relu MLP over the output of the context encoder ending in one output
+(`forward_policy_value` returns `(logits, value)` from one context-encoder pass; without `value_hidden` the network and its random draws are the R5/R5b ones
+exactly). `train_bc.export_model` writes it as the top-level `value` section `{"hidden": [...], "layers": [{"weights": [[...]], "bias": [...]}, ...]}` (nested rows
+`[out][in]`, float32-exact; no `value` key without a head, byte-identical to before). `asl_rl.parity` scores a model with that section too and writes `values` (one
+per decision, computed from the exported JSON only) after `logits`; without the section the file is what it was.
+
+The fixture is `packages/bots/test/fixtures/imitation-parity-value/` of the fork (`model.json`, `config.json`, `decisions.json` = the schema 2 decisions, copied,
+`logits.json` with `values`, `README.md`). Regeneration, in this order:
+
+```
+# RL repo, python/tests: the model (schema 2, value head [8, 4], 40 full-batch AdamW steps on the decisions of the schema 2 fixture; see parity_value_fixture.py)
+PYTHONPATH=..:. uv run python parity_value_fixture.py <fork>/packages/bots/test/fixtures/imitation-parity-v2/decisions.json <fork>/packages/bots/test/fixtures/imitation-parity-value
+cp <fork>/packages/bots/test/fixtures/imitation-parity-v2/decisions.json <fork>/packages/bots/test/fixtures/imitation-parity-value/decisions.json
+# the Python logits and values of the exported JSON
+uv run python -m asl_rl.parity --model <fork>/.../imitation-parity-value/model.json --decisions <fork>/.../imitation-parity-value/decisions.json --out <fork>/.../imitation-parity-value/logits.json
+```
+
+`tests/test_policy_value.py` and `tests/test_parity_value.py` find the fork checkout through `ASL_FORK_DIR_R6` (default: the sibling `open-asl` worktree `r6-ppo`) and
+skip the committed-fixture and Node tests without it.
+
 `tests/test_parity.py` (when the fork checkout is found, see above) fails when the committed `logits.json` differs from what step 3 produces from the committed
 `model.json` and `decisions.json`. The committed model is trained on 60 samples with `stdFloor` 0.01 (in `config.json`); the tests of both repos check that the fixture is not degenerate (max |normalised
 input| and max |logit| below 1e3; measured 262 and 6.4).

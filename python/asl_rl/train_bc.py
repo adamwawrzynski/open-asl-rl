@@ -262,7 +262,7 @@ def export_model(model: CandidateScorer, manifest: dict[str, Any], provenance: d
     weights["typeEmbedding.weight"] = _tensor(model.type_embedding.weight)
     dense("candidateEncoder", model.candidate_encoder)
     dense("head", model.head)
-    return {
+    doc: dict[str, Any] = {
         "schema": 1,
         "featureSchema": manifest["featureSchema"],
         "actionTypes": list(manifest["actionTypes"]),
@@ -274,8 +274,16 @@ def export_model(model: CandidateScorer, manifest: dict[str, Any], provenance: d
         },
         "architecture": model.architecture(),
         "weights": weights,
-        "provenance": provenance,
     }
+    if (
+        model.value_head is not None
+    ):  # PPO-001: the optional value head, nested rows [out][in] as the loader reads it; absent without a head
+        doc["value"] = {
+            "hidden": list(model.value_hidden or []),
+            "layers": [{"weights": [_f32_list(row) for row in layer.weight], "bias": _f32_list(layer.bias)} for layer in model.value_head],
+        }
+    doc["provenance"] = provenance
+    return doc
 
 
 def load_exported(doc: dict[str, Any]) -> CandidateScorer:
@@ -289,7 +297,14 @@ def load_exported(doc: dict[str, Any]) -> CandidateScorer:
             "headHidden": [layer["out"] for layer in arch["head"][:-1]],
         }
     )
-    model = CandidateScorer(config, len(doc["contextFeatureNames"]), len(doc["candidateFeatureNames"]), arch["typeEmbedding"]["vocab"])
+    value = doc.get("value")
+    model = CandidateScorer(
+        config,
+        len(doc["contextFeatureNames"]),
+        len(doc["candidateFeatureNames"]),
+        arch["typeEmbedding"]["vocab"],
+        value_hidden=None if value is None else list(value["hidden"]),
+    )
 
     def put(param: torch.Tensor, name: str) -> None:
         t = doc["weights"][name]
@@ -300,6 +315,10 @@ def load_exported(doc: dict[str, Any]) -> CandidateScorer:
             put(layer.weight, f"{prefix}.{i}.weight")
             put(layer.bias, f"{prefix}.{i}.bias")
     put(model.type_embedding.weight, "typeEmbedding.weight")
+    if value is not None:
+        for layer, raw in zip(model.value_head, value["layers"]):
+            layer.weight.data.copy_(torch.tensor(raw["weights"], dtype=torch.float32))
+            layer.bias.data.copy_(torch.tensor(raw["bias"], dtype=torch.float32))
     n = doc["normalization"]
     model.set_normalization(*(torch.tensor(n[w][s], dtype=torch.float32) for w in ("context", "candidate") for s in ("mean", "std")))
     return model

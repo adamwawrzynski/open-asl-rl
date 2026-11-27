@@ -9,6 +9,9 @@ For every decision the network scores each legal candidate and the softmax runs 
 The layer layout, the concatenation order and the normalisation are the model JSON format of `packages/bots/src/imitation/model.ts` of the fork (the single
 source of truth); `architecture()` describes this network in exactly that format. Every candidate is scored independently of the others, so the logits are
 permutation-equivariant by construction, and padded slots are removed (logit -inf) before the softmax.
+
+R6 (PPO-001) adds an OPTIONAL value head: a relu MLP over the output of the context encoder (the vector the scoring head consumes), ending in one output, so the
+value of a decision depends on its context only (never on the candidates). Without it (`value_hidden=None`) the network is the R5/R5b network exactly.
 """
 
 from __future__ import annotations
@@ -149,10 +152,18 @@ def _layout(config: Config, context_dim: int, numeric_dim: int) -> dict[str, lis
     return {"contextEncoder": ctx, "candidateEncoder": cand, "head": head}
 
 
-def count_weights(config: Config, context_dim: int, numeric_dim: int, n_types: int) -> int:
-    """Number of weights, biases and embedding values of the network this configuration builds (the quantity IMP-005 limits)."""
+def _value_specs(config: Config, value_hidden: list[int]) -> list[tuple[int, int]]:
+    """(in, out) of the layers of the value head: context encoder output -> value_hidden... -> 1."""
+    return _dense_specs(config.context_hidden[-1], (*value_hidden, 1))
+
+
+def count_weights(config: Config, context_dim: int, numeric_dim: int, n_types: int, value_hidden: list[int] | None = None) -> int:
+    """Number of weights, biases and embedding values of the network this configuration builds (the quantity IMP-005 limits), the value head included."""
     layers = _layout(config, context_dim, numeric_dim)
-    return n_types * config.embedding_dim + sum(o * i + o for specs in layers.values() for i, o in specs)
+    n = n_types * config.embedding_dim + sum(o * i + o for specs in layers.values() for i, o in specs)
+    if value_hidden is not None and config.use_context:
+        n += sum(o * i + o for i, o in _value_specs(config, value_hidden))
+    return n
 
 
 def _mlp(specs: list[tuple[int, int]]) -> nn.ModuleList:
@@ -162,15 +173,24 @@ def _mlp(specs: list[tuple[int, int]]) -> nn.ModuleList:
 class CandidateScorer(nn.Module):
     """Context encoder, type embedding plus candidate encoder, and a scoring head giving one logit per candidate (module doc)."""
 
-    def __init__(self, config: Config, context_dim: int, numeric_dim: int, n_types: int) -> None:
+    def __init__(self, config: Config, context_dim: int, numeric_dim: int, n_types: int, value_hidden: list[int] | None = None) -> None:
+        """`value_hidden` (default None: no head) are the widths of the hidden layers of the value head (may be empty: one linear layer)."""
         super().__init__()
+        if value_hidden is not None:
+            if not config.use_context:
+                raise ValueError("a value head needs the context encoder (useContext is false)")
+            if not isinstance(value_hidden, (list, tuple)) or not all(_is_int(w) and w >= 1 for w in value_hidden):
+                raise ValueError(f"value_hidden must be a list of positive integers, got {value_hidden!r}")
         self.config = config
+        self.value_hidden: list[int] | None = None if value_hidden is None else list(value_hidden)
         self.context_dim, self.numeric_dim, self.n_types = context_dim, numeric_dim, n_types
         layers = _layout(config, context_dim, numeric_dim)
         self.context_encoder = _mlp(layers["contextEncoder"]) if config.use_context else None
         self.type_embedding = nn.Embedding(n_types, config.embedding_dim)
         self.candidate_encoder = _mlp(layers["candidateEncoder"])
         self.head = _mlp(layers["head"])
+        # created after every policy parameter: the draws of the policy parameters are the same with and without the head
+        self.value_head = None if value_hidden is None else _mlp(_value_specs(config, self.value_hidden))
         self.register_buffer("norm_context_mean", torch.zeros(context_dim))
         self.register_buffer("norm_context_std", torch.ones(context_dim))
         self.register_buffer("norm_candidate_mean", torch.zeros(numeric_dim))
@@ -200,14 +220,17 @@ class CandidateScorer(nn.Module):
             "head": spec(layers["head"]),
         }
 
-    def forward(self, context: torch.Tensor, types: torch.Tensor, numeric: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """context [B, C], types [B, M] int64, numeric [B, M, K], mask [B, M] bool -> logits [B, M]; masked (padded) slots are -inf."""
+    def _run(
+        self, context: torch.Tensor, types: torch.Tensor, numeric: torch.Tensor, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """(logits [B, M], the context encoder output [B, E] or None without a context encoder). The context encoder runs once."""
         b, m = types.shape
         x = numeric
         x = (x - self.norm_candidate_mean) / self.norm_candidate_std
         for layer in self.candidate_encoder:
             x = torch.relu(layer(x))
         parts = [self.type_embedding(types), x]
+        c = None
         if self.context_encoder is not None:
             c = (context - self.norm_context_mean) / self.norm_context_std
             for layer in self.context_encoder:
@@ -218,7 +241,26 @@ class CandidateScorer(nn.Module):
             h = layer(h)
             if i < len(self.head) - 1:
                 h = torch.relu(h)
-        return h.squeeze(-1).masked_fill(~mask, float("-inf"))
+        return h.squeeze(-1).masked_fill(~mask, float("-inf")), c
+
+    def forward(self, context: torch.Tensor, types: torch.Tensor, numeric: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """context [B, C], types [B, M] int64, numeric [B, M, K], mask [B, M] bool -> logits [B, M]; masked (padded) slots are -inf."""
+        return self._run(context, types, numeric, mask)[0]
+
+    def forward_policy_value(
+        self, context: torch.Tensor, types: torch.Tensor, numeric: torch.Tensor, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """(logits [B, M] exactly as `forward`, value [B]): the value head reads the context encoder output that the same pass computed for the logits."""
+        if self.value_head is None:
+            raise RuntimeError("this network has no value head (construct it with value_hidden)")
+        logits, c = self._run(context, types, numeric, mask)
+        assert c is not None
+        v = c
+        for i, layer in enumerate(self.value_head):
+            v = layer(v)
+            if i < len(self.value_head) - 1:
+                v = torch.relu(v)
+        return logits, v.squeeze(-1)
 
     def loss(
         self, context: torch.Tensor, types: torch.Tensor, numeric: torch.Tensor, mask: torch.Tensor, chosen: torch.Tensor
