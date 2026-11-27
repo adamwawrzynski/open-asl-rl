@@ -48,6 +48,6 @@
 
 ## 8. Verify
 
-- [ ] 8.1 `pnpm test` and `pnpm typecheck` in both repos, `uv run pytest` and `uv run ruff check` in `python/`
-- [ ] 8.2 Requirement coverage for PPO-001..008 (TypeScript and Python tests) clean, `openspec validate r6-ppo --strict`
+- [x] 8.1 `pnpm test` and `pnpm typecheck` in both repos, `uv run pytest` and `uv run ruff check` in `python/`
+- [x] 8.2 Requirement coverage for PPO-001..008 (TypeScript and Python tests) clean, `openspec validate r6-ppo --strict`
 - [ ] 8.3 Commit locally on the two branches (explicit `git add`, never `git add -A`; the fork `.gitignore` local modification is not staged); the user pushes
