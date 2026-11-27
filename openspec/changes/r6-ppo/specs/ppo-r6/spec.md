@@ -6,7 +6,7 @@ output of the context encoder, the same vector the policy head consumes), `{ "hi
 (the state value, a float). `weights` of a layer SHALL be nested rows `[out][in]` (row j is output j, the encoding of the existing tensors), `bias` a list of `out` numbers; `hidden` SHALL equal the layer widths
 (`layers.length == hidden.length + 1`, layer k has `hidden[k]` outputs, the last has one; `hidden: []` is a linear head). A model with no `value` section SHALL load and play exactly as before (same actions, same `describe()` hash);
 `model.hash` SHALL cover the value head when there is one, and a model without one keeps its hash. The loader SHALL
-refuse a `value` section whose first layer width differs from the context embedding width, whose last layer does not have one output, whose `hidden` does not match its layers, or with a non-finite
+refuse a `value` section whose first layer width differs from the context embedding width (the INPUT width of the first layer, rows being `[out][in]`), whose last layer does not have one output, whose `hidden` does not match its layers, or with a non-finite
 number, naming the first difference. The TypeScript forward pass SHALL expose `{ logits, value }` for a decision, where `logits` are those of the policy head
 (unchanged) and `value` is `null` when the model has no value head. The `imit` bot SHALL ignore the value head. The Python model SHALL export the value
 head with the policy, and the Python forward (numpy, float64 on the float32 values) and the TypeScript forward SHALL agree within 1e-4 absolute on every logit and
@@ -39,11 +39,11 @@ the shaping potential, `gamma` is the discount of the trainer, `s` is the state 
 `terminal` is added only at the last transition. The potential SHALL be `Phi(s) = victoryFrac(s)` of the learner's side computed on the FULL game state (the
 mean over the learner's victory observations of `min(1, current / required)` of their first metric, as `victoryFrac` of schema 2), and `Phi` of a terminal state SHALL be 0 (the potential
 of the absorbing state, so that the shaping telescopes and leaves the optimal policy unchanged); the end of an episode, whether by the scenario's end or by the step limit, is terminal. `terminal` SHALL be +1 for a win of the learner's side, -1
-for a loss and -1 for a game stopped by the step limit (`capped`, so that stalling never pays), and 0 for a draw. The step limit is the arena's (6000 actions). An episode in which the learner makes no decision has no transitions and SHALL be counted (`counts.emptyEpisodes` of the manifest).
+for a loss and -1 for a game stopped by the step limit (`capped`, so that stalling never pays), and 0 for a draw. The step limit is the arena's (6000 actions by default; the rollout command's `--max-steps` overrides it, a test hook recorded in the manifest). An episode in which the learner makes no decision has no transitions and SHALL be counted (`counts.emptyEpisodes` of the manifest).
 
 #### Scenario: Forced decisions are flagged, not trained on
 - **WHEN** a game contains decisions with a single legal action
-- **THEN** each is present in the shards with the forced flag set and its reward counted in the return, and the trainer's loss mask excludes it
+- **THEN** each is present in the shards with the forced flag set and its reward counted in the return, and the trainer's policy and entropy masks exclude it (its value is still trained, PPO-004)
 
 #### Scenario: Shaping telescopes to minus the potential of the start
 - **WHEN** the shaped rewards of an episode are summed with `gamma` 1 and the terminal reward is excluded
@@ -110,21 +110,21 @@ The trainer SHALL be deterministic on CPU for a given seed and input.
 - **THEN** that sample contributes no policy gradient
 
 #### Scenario: Stale behaviour log-probabilities abort the iteration
-- **WHEN** the stored log-probabilities do not match the log-probabilities of the model at the first epoch by more than the tolerance
+- **WHEN** the stored log-probabilities do not match the log-probabilities of the model, before the first update step, by more than the 1e-3 tolerance on the mean absolute log-ratio
 - **THEN** the trainer exits with code 2 naming the mean absolute log-ratio over the non-forced decisions and writes no model
 
 ### Requirement: PPO-005 — Loop, configuration, seed families and provenance
 `arena ppo-train --config <file> --out <run dir> [--resume] [--pilot] [--workers <n>] [--mlflow] [--python-cmd <cmd>]` (a TypeScript driver that runs the Python trainer as a subprocess; the interface is: one configuration file, one output directory) SHALL run the loop: for each iteration
 `k` it plays `games` episodes with the current model on the seeds of that iteration (`r6trn-<k>-<i>`: never reused across iterations of one run; two runs of the same configuration play the same seed sequence on purpose, which is what makes a rerun and a resume comparable),
 trains one update, exports `models/iter-<k>.json` (the PPO-001 format) plus the optimiser state, appends the iteration's diagnostics to `metrics.jsonl`, and deletes the shards
-unless the configuration keeps them. Every `selectEvery` iterations of a full run it evaluates the current model as in PPO-007 on the selection seeds (a pilot, PPO-006, runs no selection evaluation); `iterations` SHALL be a multiple of `selectEvery`. The loop SHALL be resumable from the last
+unless the configuration keeps them. Every `selectEvery` iterations of a full run it evaluates the current model as in PPO-007 on the selection seeds (a pilot, PPO-006, runs no in-loop selection evaluation; it times one separate evaluation for its projection); `iterations` SHALL be a multiple of `selectEvery`. The loop SHALL be resumable from the last
 finished iteration (the run directory is the state) and the resumed run SHALL produce the same models as an uninterrupted one. The configuration (`experiments/r6-ppo-<cell>.json`)
 SHALL be frozen BEFORE the first iteration and hashed: scenario, side, opponent spec, initial model (a path and its sha256, or `scratch` with a seed), `gamma`, `lambda`, `epsilon`,
 the entropy and value coefficients, learning rate, `epochs`, minibatch size, gradient clip, games per iteration, number of iterations (so a longer run is a new configuration, never an edit of a run's configuration), `selectEvery`, the selection games, the acceptance games, the
 seed prefixes, workers, and the engine pin. The run directory SHALL record the config hash, the repo commits (RL and fork), the command, the local diff and the sha256 of the model
 of every iteration. Every iteration's metrics and every evaluation SHALL be logged to MLflow when it is enabled, live after each iteration into one MLflow run whose id is stored in `run.json` (`mlflowRunId`) and continued on resume; an MLflow failure never fails the run.
 The whole output of the trainer subprocess SHALL be kept in `<run>/logs/trainer.log`. The seed families are `r6trn`
-(rollouts: accepted only by the rollout and train commands), `r6sel` (selection: accepted only by the selection evaluation) and `r6acc` (acceptance: accepted only by the acceptance
+(rollouts: accepted only by the rollout, train and pilot commands; `r6trn-pilot-...` seeds belong to the pilot), `r6sel` (selection: accepted only by the selection evaluation, which the train command runs in a full run and the pilot runs once, timed) and `r6acc` (acceptance: accepted only by the acceptance
 command); the checks are `startsWith`, so `r6trn-pilot-...` belongs to the first family, disjoint from every earlier family (`r5trn-`, `r5acc-`, `r5bacc-`, the leaderboard and calibration families); every other command SHALL refuse them and each of these
 commands SHALL refuse the others', before any game is played. The training games are reproducible from `(seed, model sha256, opponent)` and are not stored as game records (a stored record of
 every training game would be gigabytes); the evaluation games are stored as full records with provenance, like every other bot game of the repo.
@@ -142,7 +142,7 @@ every training game would be gigabytes); the evaluation games are stored as full
 - **THEN** the driver refuses (exit 2) before any game
 
 ### Requirement: PPO-006 — Pilot checks before the full run
-Before the full run of a cell the controller SHALL run a PILOT of the same configuration with `arena ppo-pilot --config <file> --out <dir> [--workers <n>] [--mlflow] [--python-cmd <cmd>]` (3 iterations of the configured size, in an output directory of its own, on seeds of
+Before the full run of a cell the controller SHALL run a PILOT of the same configuration with `arena ppo-pilot --config <file> --out <dir> [--workers <n>] [--mlflow] [--python-cmd <cmd>]` (it drives the `--pilot` mode of the loop of PPO-005 and adds the verdict and the no-repeat refusal; `arena ppo-train --pilot` alone only runs the three iterations and is NOT the pilot of this requirement) (3 iterations of the configured size, in an output directory of its own, on seeds of
 the training family) and the run SHALL start only if checks (1) to (4) pass (the verdict is a pass only then; a check that was not measured is not a pass): (1) every iteration finishes with finite losses; (2) the importance ratio check of PPO-004
 holds before the first step of every iteration (read from the trainer's `ratioCheck.meanAbsLogRatio`, at most 1e-3); (3) the rollouts of the first iteration repeat byte-identically on one worker (PPO-003); (4) the measured wall time
 projects a full run of one arm of at most 8 hours on the machine at the configured workers, the projection being `(iterations * meanIterationMs + (iterations / selectEvery) * selectionMs) / 3.6e6` hours with `meanIterationMs` the mean of the three pilot iterations and
