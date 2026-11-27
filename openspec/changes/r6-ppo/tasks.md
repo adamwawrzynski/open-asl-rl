@@ -33,7 +33,7 @@
 
 ## 6. Delivery code (PPO-008)
 
-- [ ] 6.1 Write the failing registry identity test and the `supports` test of a model-bound bot; implement the registration path WITHOUT registering any model (registration happens only after a passing acceptance, task 7.8)
+- [x] 6.1 Write the failing registry identity test and the `supports` test of a model-bound bot; implement the registration path WITHOUT registering any model (registration happens only after a passing acceptance, task 7.8)
 
 ## 7. Experiment (controller; one timed job at a time, nothing heavy while a timed job runs)
 
