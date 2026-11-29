@@ -42,7 +42,7 @@
 - [x] 7.3 Run the full training of `am` (both arms) one after the other; monitor the metrics (no polling with sleep; background command and notifications)
 - [x] 7.4 Run the full training of `ge` (both arms)
 - [x] 7.5 Choose the arm and checkpoint per cell on the selection seeds (one `arena ppo-select` per cell listing all its arms; it records `chosen.json` in every run directory); apply the no-learning-signal rule of D5
-- [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun the same `--out` only when a game has no record (`insufficient`), never to change a decided PA1 (NOT RUN: user decision 2026-11-29 after "no learning signal" in the am cell and a ceiling in the ge cell, see runs/r6-ppo-report.md)
+- [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun the same `--out` only when a game has no record (`insufficient`), never to change a decided PA1 (NOT RUN: user decision 2026-11-29; the ge cell is a ceiling and the am cell learns (student 24 -> 85/100 at iteration 25) and then drifts to 0; the D5 "no learning signal" reading was an artefact of its baseline, corrected in runs/r6-ppo-report.md; ablations of entropy, lr, gamma, epochs and shaping only change the speed of the drift)
 - [x] 7.7 Report (`runs/`, untracked): cells, arms, curves, acceptance table with the references, wall time
 - [ ] 7.8 Only for a cell that passes PA1: register the model-bound bot (task 6.1 path) with its embedded model, after the failing registry test (NOT RUN: no cell passed PA1, no acceptance was run)
 
