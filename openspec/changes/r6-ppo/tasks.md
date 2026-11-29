@@ -41,13 +41,13 @@
 - [x] 7.2 Run the pilot of one cell (PPO-006) and read the verdict; STOP and report on a failed check (`M1-r6-pilot.md`, untracked)
 - [x] 7.3 Run the full training of `am` (both arms) one after the other; monitor the metrics (no polling with sleep; background command and notifications)
 - [x] 7.4 Run the full training of `ge` (both arms)
-- [ ] 7.5 Choose the arm and checkpoint per cell on the selection seeds (one `arena ppo-select` per cell listing all its arms; it records `chosen.json` in every run directory); apply the no-learning-signal rule of D5
-- [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun the same `--out` only when a game has no record (`insufficient`), never to change a decided PA1
-- [ ] 7.7 Report (`runs/`, untracked): cells, arms, curves, acceptance table with the references, wall time
-- [ ] 7.8 Only for a cell that passes PA1: register the model-bound bot (task 6.1 path) with its embedded model, after the failing registry test
+- [x] 7.5 Choose the arm and checkpoint per cell on the selection seeds (one `arena ppo-select` per cell listing all its arms; it records `chosen.json` in every run directory); apply the no-learning-signal rule of D5
+- [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun the same `--out` only when a game has no record (`insufficient`), never to change a decided PA1 (NOT RUN: user decision 2026-11-29 after "no learning signal" in the am cell and a ceiling in the ge cell, see runs/r6-ppo-report.md)
+- [x] 7.7 Report (`runs/`, untracked): cells, arms, curves, acceptance table with the references, wall time
+- [ ] 7.8 Only for a cell that passes PA1: register the model-bound bot (task 6.1 path) with its embedded model, after the failing registry test (NOT RUN: no cell passed PA1, no acceptance was run)
 
 ## 8. Verify
 
 - [x] 8.1 `pnpm test` and `pnpm typecheck` in both repos, `uv run pytest` and `uv run ruff check` in `python/`
 - [x] 8.2 Requirement coverage for PPO-001..008 (TypeScript and Python tests) clean, `openspec validate r6-ppo --strict`
-- [ ] 8.3 Commit locally on the two branches (explicit `git add`, never `git add -A`; the fork `.gitignore` local modification is not staged); the user pushes
+- [x] 8.3 Commit locally on the two branches (explicit `git add`, never `git add -A`; the fork `.gitignore` local modification is not staged); the user pushes
