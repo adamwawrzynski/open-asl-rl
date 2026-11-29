@@ -39,8 +39,8 @@
 
 - [x] 7.1 Freeze the four configurations (`experiments/r6-ppo-sk-s7-am-init.json`, `-am-scratch.json`, `-ge-init.json`, `-ge-scratch.json`) with the engine pin, the R5b model hash, the seed prefixes and the defaults of D5, and commit them BEFORE the pilot
 - [x] 7.2 Run the pilot of one cell (PPO-006) and read the verdict; STOP and report on a failed check (`M1-r6-pilot.md`, untracked)
-- [ ] 7.3 Run the full training of `am` (both arms) one after the other; monitor the metrics (no polling with sleep; background command and notifications)
-- [ ] 7.4 Run the full training of `ge` (both arms)
+- [x] 7.3 Run the full training of `am` (both arms) one after the other; monitor the metrics (no polling with sleep; background command and notifications)
+- [x] 7.4 Run the full training of `ge` (both arms)
 - [ ] 7.5 Choose the arm and checkpoint per cell on the selection seeds (one `arena ppo-select` per cell listing all its arms; it records `chosen.json` in every run directory); apply the no-learning-signal rule of D5
 - [ ] 7.6 Run the acceptance once per cell (`M1-r6-validation.md`, untracked); read the verdict, rerun the same `--out` only when a game has no record (`insufficient`), never to change a decided PA1
 - [ ] 7.7 Report (`runs/`, untracked): cells, arms, curves, acceptance table with the references, wall time
