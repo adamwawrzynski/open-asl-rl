@@ -1,0 +1,41 @@
+{
+  "scenarioId": "sk-s7",
+  "side": "ge",
+  "opponent": "heuristic",
+  "initialModel": {
+    "scratch": true,
+    "normalisationFrom": "/Users/adam.wawrzynski/Prywatne/open-asl-ai-engine/runs/r5b-student/model.json"
+  },
+  "hyper": {
+    "gamma": 0.999,
+    "lambda": 0.95,
+    "epsilon": 0.2,
+    "entropyCoef": 0.01,
+    "valueCoef": 0.5,
+    "lr": 0.0003,
+    "epochs": 4,
+    "minibatch": 1024,
+    "gradClip": 0.5,
+    "seed": 0,
+    "threads": 1,
+    "network": {
+      "valueHidden": [
+        32
+      ]
+    }
+  },
+  "gamesPerIteration": 64,
+  "iterations": 250,
+  "selectEvery": 25,
+  "selectGames": 100,
+  "acceptGames": 200,
+  "seedPrefixes": {
+    "train": "r6trn-ge-scratch",
+    "select": "r6sel-ge",
+    "accept": "r6acc-ge"
+  },
+  "workers": 6,
+  "enginePin": "241c3739a7ff3450caa60bd12a95f195f6013380",
+  "keepRollouts": false,
+  "mlflow": true
+}

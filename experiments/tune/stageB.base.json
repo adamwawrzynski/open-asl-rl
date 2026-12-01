@@ -1,0 +1,5 @@
+{
+  "base": "default",
+  "note": "Base vector held by stageB.space.json: the DEFAULT_PARAMS2 of the pinned engine (53dda1f). Replace the fixed block of the space file and this record together when the Stage A vector is accepted (tasks 5.1).",
+  "hash": "f11ce67db8df444cffff8ab01caaad18aeff8e06b15b31e3b2cd08dcf271b5c1"
+}

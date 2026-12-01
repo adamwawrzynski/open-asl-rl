@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "lambdas": [
+    0.1,
+    1,
+    10,
+    100,
+    1000,
+    10000
+  ],
+  "validationModulo": 5,
+  "enginePin": "afb82c606342f08b3571379d50d50d0277d4b0c8",
+  "derivedFrom": "experiments/r4-value.json (R4, closed: not accepted, nothing registered); only enginePin and pinNote differ, the R4 record itself is untouched",
+  "pinNote": "R5 runs at the fork commit that adds the imit bot; the search code is unchanged there (diff 35a3629..afb82c6 outside packages/bots/src/imitation is two export lines in packages/bots/src/index.ts, and 078a6ff..35a3629 changed search/{mcts,sim,eval}.ts only for the optional value, default path unchanged)"
+}

@@ -1,0 +1,30 @@
+{
+  "primaryBudget": 16,
+  "grid": [
+    8,
+    16,
+    128
+  ],
+  "p90CoreSecondsPerGame": {
+    "4": 73.53287200000044,
+    "8": 164.08683199999948,
+    "16": 281.4716753750006,
+    "32": 485.330366041,
+    "128": 1963.394388292
+  },
+  "maxP90CoreSeconds": 300,
+  "enginePin": "afb82c606342f08b3571379d50d50d0277d4b0c8",
+  "seedPrefix": "scal",
+  "gamesPerCell": 10,
+  "scenarios": [
+    "sk-s7",
+    "sk-s28",
+    "lma-6",
+    "lma-8",
+    "demo-crossroads"
+  ],
+  "partial": false,
+  "derivedFrom": "experiments/r3-config-at-r4-pin.json (itself derived from experiments/r3-search.json of branch feat/r3-search, commit 131ec1e); only enginePin and pinNote differ",
+  "r3EnginePin": "078a6ff674d93cf7109f9d547703fc45845ba19d",
+  "pinNote": "R5 runs at the fork commit that adds the imit bot; the search code is unchanged there (diff 35a3629..afb82c6 outside packages/bots/src/imitation is two export lines in packages/bots/src/index.ts, and 078a6ff..35a3629 changed search/{mcts,sim,eval}.ts only for the optional value, default path unchanged)"
+}

@@ -1,0 +1,30 @@
+{
+  "primaryBudget": 16,
+  "grid": [
+    8,
+    16,
+    128
+  ],
+  "p90CoreSecondsPerGame": {
+    "4": 73.53287200000044,
+    "8": 164.08683199999948,
+    "16": 281.4716753750006,
+    "32": 485.330366041,
+    "128": 1963.394388292
+  },
+  "maxP90CoreSeconds": 300,
+  "enginePin": "a7d554dd21c8c27a22aecfd73f161786e78494dc",
+  "seedPrefix": "scal",
+  "gamesPerCell": 10,
+  "scenarios": [
+    "sk-s7",
+    "sk-s28",
+    "lma-6",
+    "lma-8",
+    "demo-crossroads"
+  ],
+  "partial": false,
+  "derivedFrom": "experiments/r3-config-at-r5-pin.json; only enginePin, derivedFrom and pinNote differ",
+  "r3EnginePin": "078a6ff674d93cf7109f9d547703fc45845ba19d",
+  "pinNote": "R5b runs at the fork commit that adds the schema 2 features and the featcost sampler; the search code and the teacher spec are unchanged there: diff afb82c6..a7d554d outside packages/bots/src/imitation, test and eval is the delivery of mcts2 in registry.ts (a registry entry) and its default sims 16 in search/mcts.ts (every arm of this experiment names `sims` explicitly in its spec, `mcts2+eyJzaW1zIjoxNn0`, so the default is not used); the earlier diffs are the ones of experiments/r3-config-at-r5-pin.json"
+}

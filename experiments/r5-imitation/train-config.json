@@ -1,0 +1,14 @@
+{
+  "contextHidden": [64, 32],
+  "candidateHidden": [64, 32],
+  "embeddingDim": 8,
+  "headHidden": [64],
+  "lr": 0.001,
+  "batchSize": 64,
+  "maxEpochs": 50,
+  "patience": 5,
+  "weightDecay": 0.0001,
+  "seed": 0,
+  "useContext": true,
+  "stdFloor": 0.01
+}

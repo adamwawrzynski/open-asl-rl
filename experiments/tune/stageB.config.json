@@ -1,0 +1,42 @@
+{
+  "train": [
+    "demo-armor",
+    "demo-crossroads",
+    "demo-gun-line",
+    "demo-jungle",
+    "demo-pacific",
+    "lma-2",
+    "lma-4",
+    "lma-6",
+    "lma-7",
+    "lma-8",
+    "lma-9",
+    "sk-s7",
+    "sk-s8",
+    "sk-s17",
+    "sk-s18",
+    "sk-s19",
+    "sk-s29",
+    "sk-s30",
+    "sk-s31",
+    "sk-s33"
+  ],
+  "opponents": [
+    {
+      "spec": "heuristic2",
+      "role": "attacker",
+      "weight": 0.5,
+      "gamesPerScenario": 16
+    },
+    {
+      "spec": "heuristic2+eyJmaXJlRW5kQmVsb3ciOjAuMDMwNTY1NDkwNDAwNiwicEFsbEluVHVybnMiOjIuNjQ3ODE4MDUzNTUsInBBbHJlYWR5U3VwcHJlc3NlZCI6MC4zNTM2NDY1MzQzNDgsInBCbG9ja2VyUmFuZ2VGYWN0b3IiOjEuMjM5NTE2NjEzMDUsInBNYW5ldXZlclN1cnBsdXMiOjEuOTE4NjMwNjkyOSwicE1pblN1cHBvcnRTaGFyZSI6MC4zMjk0NzgwMTU0OTEsInBTcGFyZVRhcmdldHMiOjIsInBTdG9wVGhyZWF0IjoyLjA0NjUyNjgwOTkzLCJwU3dpdGNoTWFyZ2luIjowLjU0NjI3NTkzOTU4NSwid0Jsb2NrZXIiOjEuNjc3MDAwNDY0ODMsIndCcmVhayI6MC43MTYwMTcyMTE0Niwid0ZpcmVPcHBvcnR1bml0eSI6MC40OTc1NzIxMDQ4MzUsIndIb2xkZXIiOjAuMTczMTk2MjM1MDU4LCJ3S2lsbCI6Mi4zMDA2NzI1MDg5NCwid0tpbGxWcCI6MC41MTE4NzM2Njg3NDUsIndMb3NzUmF0aW8iOjEuMDc2NzM3NzM2ODMsIndPdGhlclRhcmdldCI6MS4zNDg2Njc1MzI2OSwid1BhdGhDb3ZlciI6MC44OTYyNDIyMTg3NzQsIndQYXRoRXhwb3N1cmUiOjAuODE2NTI5NTAzNjE2LCJ3UGluIjowLjYxMjUxNzMxMTgwNCwid1VyZ2VuY3kiOjAuMzg0MDQ2OTY3NTg1LCJ3VmV0b1Jpc2siOjEuNzM4ODEwNDQ0ODF9",
+      "role": "attacker",
+      "weight": 0.5,
+      "gamesPerScenario": 16
+    }
+  ],
+  "seedPrefix": "tune-d",
+  "maxSteps": 3000,
+  "taskTimeoutMs": 120000,
+  "workers": 5
+}

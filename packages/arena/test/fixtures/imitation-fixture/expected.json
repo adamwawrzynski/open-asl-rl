@@ -1,0 +1,11 @@
+{
+  "samples": 60,
+  "candidates": 775,
+  "perSplit": {
+    "train": 30,
+    "validation": 15,
+    "test": 15
+  },
+  "valueChecksum": "30210.257219071649",
+  "chosenChecksum": 11523
+}

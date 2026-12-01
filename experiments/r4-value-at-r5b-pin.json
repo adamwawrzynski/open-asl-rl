@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "lambdas": [
+    0.1,
+    1,
+    10,
+    100,
+    1000,
+    10000
+  ],
+  "validationModulo": 5,
+  "enginePin": "a7d554dd21c8c27a22aecfd73f161786e78494dc",
+  "derivedFrom": "experiments/r4-value-at-r5-pin.json; only enginePin, derivedFrom and pinNote differ",
+  "pinNote": "R5b runs at the fork commit that adds the schema 2 features and the featcost sampler; the search code and the teacher spec are unchanged there: diff afb82c6..a7d554d outside packages/bots/src/imitation, test and eval is the delivery of mcts2 in registry.ts (a registry entry) and its default sims 16 in search/mcts.ts (every arm of this experiment names `sims` explicitly in its spec, `mcts2+eyJzaW1zIjoxNn0`, so the default is not used); the earlier diffs are the ones of experiments/r3-config-at-r5-pin.json"
+}

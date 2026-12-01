@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "teacher": {
+    "id": "mcts2",
+    "spec": "mcts2+eyJzaW1zIjoxNn0",
+    "reason": "mcts2 at the primary budget 16 simulations: the R3 verdict of SEA-004 is accepted",
+    "source": "R3 accepted verdict: runs/sval-r3/validation.json (run 20261125-065138-7b87), primary budget of experiments/r3-search.json"
+  },
+  "seedsPerScenario": 10,
+  "budgetCoreSeconds": 170000,
+  "enginePin": "afb82c606342f08b3571379d50d50d0277d4b0c8",
+  "student": {
+    "modelPath": "experiments/r5-imitation/model.json",
+    "modelHash": "19a3c1564297c4e6a63505c507ca36c1c0df4b0146fe308ee24ecc3b8a5ce032",
+    "datasetHash": "6edec130f8051a67742662525cc279153aea6186f75f910ab3d6708d3ebf8ee3",
+    "gateRecord": "experiments/r5-imitation/gate.json"
+  }
+}
